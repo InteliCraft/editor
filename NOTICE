@@ -1,0 +1,23 @@
+Intelicraft
+Copyright 2026 The Intelicraft contributors
+
+Intelicraft's own source code is licensed under either of the MIT license
+(LICENSE-MIT) or the Apache License, Version 2.0 (LICENSE-APACHE), at your
+option.
+
+This product includes data from IntelliJ Community
+(https://github.com/JetBrains/intellij-community), Copyright 2000-2026
+JetBrains s.r.o. and contributors, licensed under the Apache License,
+Version 2.0. It is imported unmodified by `cargo xtask import-ij` from commit
+9c02fc96fb332d690f5827141cf5bcccb4fbc327 into assets/ij/: UI themes, editor
+color schemes, New UI icons and keymaps. See assets/ij/LICENSE.txt and
+assets/ij/NOTICE.txt.
+
+This product bundles the Inter typeface, Copyright (c) 2016 The Inter Project
+Authors, and the JetBrains Mono typeface, Copyright 2020 The JetBrains Mono
+Project Authors, both licensed under the SIL Open Font License, Version 1.1
+(LICENSES/OFL-1.1.txt).
+
+Intelicraft is an independent project. It is not affiliated with, endorsed
+by, or sponsored by JetBrains s.r.o. IntelliJ and JetBrains are trademarks of
+JetBrains s.r.o.

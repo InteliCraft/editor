@@ -1,0 +1,6 @@
+/target
+/tests/visual/actual/
+/tests/visual/diff/
+/.cache/
+/.agents/
+/.claude/skills/

@@ -1,0 +1,19 @@
+[package]
+name = "intelicraft"
+description = "A native IDE with the IntelliJ New UI look, built on GPUI Kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "intelicraft"
+path = "src/main.rs"
+
+[features]
+driver = ["gpui-kit/driver"]
+
+[dependencies]
+gpui-kit.workspace = true
+anyhow.workspace = true
