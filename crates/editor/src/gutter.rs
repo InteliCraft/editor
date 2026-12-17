@@ -1,16 +1,26 @@
-//! Gutter state: line breakpoints and their icons.
+//! The gutter: line breakpoints and the full-color icons drawn over the
+//! engine's gutter.
+//!
+//! The engine paints gutter icons as one-color masks in a column of their
+//! own. IntelliJ's New UI draws breakpoints over the line numbers and run
+//! markers in their own colors, so the editor reserves the engine's icon
+//! column ([`LineMarkerArea`]) and paints every icon itself
+//! ([`gutter_overlay`]).
 
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::base::input::{
-    InputEdit, LineDecoration, LineDecorationProvider, Rope, RopeExt as _,
+    EditorState, InputEdit, LineDecoration, LineDecorationProvider, Rope, RopeExt as _,
 };
-use gpui_kit::component::ThemeMode;
-use gpui_kit::{App, Hsla, SharedString};
-use ij_assets::{IconSize, icons};
-use ij_theme::ActiveIjTheme as _;
+use gpui_kit::{
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, IntoElement, Pixels, Styled as _,
+    WeakEntity, canvas, point,
+};
+use ij_assets::{IconKey, IjIcon, icons};
+
+use crate::style::LineNumberLane;
 
 /// Line breakpoints, anchored to line-start byte offsets so they follow
 /// edits as IntelliJ's range markers do.
@@ -80,8 +90,9 @@ impl Breakpoints {
     }
 }
 
-/// The rows the breakpoint provider paints, shared with the view that owns
-/// the breakpoints.
+/// The rows with a breakpoint, shared between the view that owns the
+/// breakpoints, the line number renderer (which hides their numbers) and the
+/// gutter overlay (which draws the breakpoints).
 #[derive(Clone, Default)]
 pub(crate) struct BreakpointRows(Rc<RefCell<Vec<usize>>>);
 
@@ -89,46 +100,135 @@ impl BreakpointRows {
     pub(crate) fn set(&self, rows: Vec<usize>) {
         *self.0.borrow_mut() = rows;
     }
-}
 
-/// Paints the breakpoint icon in the gutter's icon column.
-pub(crate) struct BreakpointProvider {
-    rows: BreakpointRows,
-}
+    pub(crate) fn contains(&self, row: usize) -> bool {
+        self.0.borrow().binary_search(&row).is_ok()
+    }
 
-impl BreakpointProvider {
-    pub(crate) fn new(rows: BreakpointRows) -> Self {
-        Self { rows }
+    fn rows(&self) -> Vec<usize> {
+        self.0.borrow().clone()
     }
 }
 
-fn breakpoint_icon(cx: &App) -> (SharedString, Hsla) {
-    let mode = if cx.ij_theme().is_dark() {
-        ThemeMode::Dark
-    } else {
-        ThemeMode::Light
-    };
-    let path = icons::breakpoints::BREAKPOINT.asset_path(IconSize::Small, mode);
-    let color = Hsla::from(cx.ij_tokens().code_editor().breakpoint_color());
-    (path.into(), color)
-}
+/// Keeps the engine's gutter icon column, IntelliJ's line marker area,
+/// reserved. The engine would paint icons there as one-color masks, so it
+/// gets none: the [`gutter_overlay`] draws every gutter icon in full color.
+pub(crate) struct LineMarkerArea;
 
-impl LineDecorationProvider for BreakpointProvider {
-    fn line_decorations(&self, rows: Range<usize>, cx: &App) -> Vec<LineDecoration> {
-        let (icon, color) = breakpoint_icon(cx);
-        self.rows
-            .0
-            .borrow()
-            .iter()
-            .filter(|row| rows.contains(row))
-            .map(|&row| LineDecoration::new(row).with_gutter_icon(icon.clone(), color))
-            .collect()
+impl LineDecorationProvider for LineMarkerArea {
+    fn line_decorations(&self, _: Range<usize>, _: &App) -> Vec<LineDecoration> {
+        Vec::new()
     }
 
     fn has_gutter_icons(&self) -> bool {
-        // The icon column stays reserved, as IntelliJ's line marker area.
         true
     }
+}
+
+/// Where a gutter icon sits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GutterLane {
+    /// Over the line number, right-aligned in its lane: the New UI's
+    /// breakpoints (`UISettingsState.showBreakpointsOverLineNumbers`,
+    /// `GutterIconRenderer.Alignment.LINE_NUMBERS`).
+    LineNumbers,
+    /// The line marker area after the numbers: run markers and the like.
+    Markers,
+}
+
+/// One full-color icon in the gutter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GutterMark {
+    row: usize,
+    icon: IconKey,
+    lane: GutterLane,
+}
+
+#[cfg(test)]
+impl GutterMark {
+    pub(crate) fn icon(&self) -> IconKey {
+        self.icon
+    }
+
+    pub(crate) fn lane(&self) -> GutterLane {
+        self.lane
+    }
+}
+
+/// The breakpoint glyph, `expui/breakpoints/breakpoint.svg`, drawn with its
+/// own colors.
+pub(crate) const BREAKPOINT_ICON: IconKey = icons::breakpoints::BREAKPOINT;
+
+/// The gutter icons of the breakpoints and line markers, in paint order.
+pub(crate) fn gutter_marks(
+    breakpoints: &BreakpointRows,
+    line_markers: &[(usize, IconKey)],
+) -> Vec<GutterMark> {
+    let mut marks: Vec<GutterMark> = breakpoints
+        .rows()
+        .into_iter()
+        .map(|row| GutterMark {
+            row,
+            icon: BREAKPOINT_ICON,
+            lane: GutterLane::LineNumbers,
+        })
+        .collect();
+    marks.extend(line_markers.iter().map(|&(row, icon)| GutterMark {
+        row,
+        icon,
+        lane: GutterLane::Markers,
+    }));
+    marks
+}
+
+/// Paints the gutter icons over the engine's gutter, from the engine's
+/// current-frame layout: [`EditorState::row_bounds`] for the row, the input
+/// bounds' left edge and the line-number lane for the column. Place it after
+/// the editor element.
+pub(crate) fn gutter_overlay(
+    state: WeakEntity<EditorState>,
+    marks: Vec<GutterMark>,
+    lane: LineNumberLane,
+) -> impl IntoElement {
+    canvas(
+        move |_, window, cx| {
+            let Some(state) = state.upgrade() else {
+                return (Bounds::default(), Vec::new());
+            };
+            let editor = state.read(cx);
+            let input = editor.input_bounds();
+            let rows: Vec<_> = marks
+                .iter()
+                .filter_map(|mark| Some((*mark, editor.row_bounds(mark.row)?)))
+                .collect();
+            let numbers_right = input.origin.x + lane.width();
+            let mut icons = Vec::with_capacity(rows.len());
+            for (mark, row) in rows {
+                let mut icon = IjIcon::new(mark.icon).into_any_element();
+                let icon_size = icon.layout_as_root(AvailableSpace::min_size(), window, cx);
+                let x = match mark.lane {
+                    // `iconX = lineNumberAreaOffset + lineNumberAreaWidth - iconWidth`.
+                    GutterLane::LineNumbers => numbers_right - icon_size.width,
+                    GutterLane::Markers => numbers_right,
+                };
+                let y = row.top() + (row.size.height - icon_size.height) / 2.;
+                icon.prepaint_at(point(x, y), window, cx);
+                icons.push(icon);
+            }
+            (input, icons)
+        },
+        |_, (input, mut icons): (Bounds<Pixels>, Vec<AnyElement>), window, cx| {
+            window.with_content_mask(Some(ContentMask { bounds: input }), |window| {
+                for icon in &mut icons {
+                    icon.paint(window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 #[cfg(test)]
@@ -169,5 +269,27 @@ mod tests {
 
         assert!(!breakpoints.toggle(2, &text));
         assert!(breakpoints.is_empty());
+    }
+
+    #[test]
+    fn breakpoints_are_full_color_icons_over_the_line_numbers() {
+        let rows = BreakpointRows::default();
+        rows.set(vec![4]);
+        let marks = gutter_marks(&rows, &[(1, icons::gutter::RUN)]);
+        assert_eq!(marks.len(), 2);
+        let breakpoint = marks[0];
+        assert_eq!(breakpoint.lane(), GutterLane::LineNumbers);
+        // The ij-assets SVG itself, drawn by `IjIcon` with its own fills, not
+        // a mask tinted with a token color.
+        assert_eq!(breakpoint.icon(), icons::breakpoints::BREAKPOINT);
+        assert_eq!(
+            breakpoint.icon().asset_path(
+                ij_assets::IconSize::Small,
+                gpui_kit::component::ThemeMode::Dark
+            ),
+            "ij/icons/breakpoints/breakpoint_dark.svg"
+        );
+        assert_eq!(marks[1].lane(), GutterLane::Markers);
+        assert!(rows.contains(4) && !rows.contains(1));
     }
 }

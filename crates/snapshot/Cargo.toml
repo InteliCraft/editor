@@ -18,6 +18,7 @@ project = { path = "../project" }
 welcome = { path = "../welcome" }
 workspace = { path = "../workspace" }
 lang-api = { path = "../lang-api" }
+lsp-types = { version = "0.97.0", features = ["proposed"] }
 search = { path = "../search" }
 settings = { path = "../settings" }
 intelicraft = { path = "../app" }

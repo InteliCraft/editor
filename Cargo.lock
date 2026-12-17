@@ -1776,12 +1776,16 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 name = "editor"
 version = "0.1.0"
 dependencies = [
+ "actions",
  "anyhow",
+ "futures",
  "gpui-kit",
  "ij-assets",
  "ij-theme",
+ "ij-ui",
  "lang-api",
  "lang-lsp",
+ "lsp-types",
  "tree-sitter",
 ]
 
@@ -7337,6 +7341,7 @@ dependencies = [
  "ij-ui",
  "intelicraft",
  "lang-api",
+ "lsp-types",
  "project",
  "search",
  "settings",

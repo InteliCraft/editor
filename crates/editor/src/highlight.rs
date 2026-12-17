@@ -10,6 +10,11 @@
 //! [`SchemeHighlightStyles`] is the [`HighlightStyleResolver`] the editor
 //! engine asks for every name it paints. It is rebuilt whenever the IntelliJ
 //! theme changes.
+//!
+//! Semantic tokens arrive named by `lang_lsp`'s bridge as
+//! `lsp:<type>+<modifier>…` ([`lang_lsp::semantic_token_name`]): the engine
+//! drops LSP modifiers, so the bridge folds them into the name, and the
+//! resolver maps them with [`semantic_token_key_with_modifiers`].
 
 use std::collections::HashMap;
 
@@ -269,9 +274,8 @@ pub fn semantic_token_key(token_type: &str) -> Option<&'static str> {
 /// a function declaration, a `static` method a static method, a `readonly`
 /// variable a constant, a `documentation` comment a doc comment.
 ///
-/// The gpui-base engine (1.0) hands only the token type to the resolver, so
-/// the editor's painting uses [`semantic_token_key`]; this is the mapping a
-/// modifier-aware engine will use.
+/// The editor paints semantic tokens with this mapping: the bridge names
+/// each token with its type and modifiers (`lsp:method+static`).
 pub fn semantic_token_key_with_modifiers(
     token_type: &str,
     modifiers: &[&str],
@@ -294,6 +298,20 @@ pub fn semantic_token_key_with_modifiers(
     };
     refined.or_else(|| semantic_token_key(token_type))
 }
+
+/// The keys [`semantic_token_key_with_modifiers`] refines token types to.
+const REFINED_SEMANTIC_KEYS: &[&str] = &[
+    "DEFAULT_FUNCTION_DECLARATION",
+    "DEFAULT_PREDEFINED_SYMBOL",
+    "DEFAULT_STATIC_METHOD",
+    "DEFAULT_INSTANCE_METHOD",
+    "DEFAULT_STATIC_FIELD",
+    "DEFAULT_CONSTANT",
+    "DEFAULT_GLOBAL_VARIABLE",
+    "DEFAULT_REASSIGNED_PARAMETER",
+    "DEFAULT_REASSIGNED_LOCAL_VARIABLE",
+    "DEFAULT_DOC_COMMENT",
+];
 
 /// The attributes of `key` in `scheme`, following the scheme's own
 /// `baseAttributes` fallbacks and then [`default_key_fallback`]. `None` when
@@ -376,6 +394,8 @@ pub fn attributes_style(attributes: &TextAttributes, metrics: EffectMetrics) -> 
 #[derive(Clone, Debug, Default)]
 pub struct SchemeHighlightStyles {
     styles: HashMap<&'static str, HighlightStyle>,
+    /// Semantic token styles by IntelliJ key.
+    semantic: HashMap<&'static str, HighlightStyle>,
 }
 
 impl SchemeHighlightStyles {
@@ -405,7 +425,25 @@ impl SchemeHighlightStyles {
                 },
             );
         }
-        Self { styles }
+        let semantic = SEMANTIC_KEYS
+            .iter()
+            .map(|(_, key)| *key)
+            .chain(REFINED_SEMANTIC_KEYS.iter().copied())
+            .filter_map(|key| {
+                let attributes = resolve_attributes(scheme, key)?;
+                Some((key, attributes_style(&attributes, metrics)))
+            })
+            .collect();
+        Self { styles, semantic }
+    }
+
+    /// The style of a semantic token named by the LSP bridge
+    /// (`lsp:function+declaration`). `None` for other names, and for tokens
+    /// that keep the default text style.
+    pub fn semantic_token(&self, name: &str) -> Option<HighlightStyle> {
+        let (token_type, modifiers) = lang_lsp::parse_semantic_token_name(name)?;
+        let key = semantic_token_key_with_modifiers(token_type, &modifiers)?;
+        self.semantic.get(key).copied()
     }
 
     /// The style of one highlight name, with the dotted prefix fallback.
@@ -424,6 +462,9 @@ impl HighlightStyleResolver for SchemeHighlightStyles {
     fn style(&self, name: &str) -> Option<HighlightStyle> {
         if name.is_empty() {
             return None;
+        }
+        if name.starts_with(lang_lsp::SEMANTIC_TOKEN_PREFIX) {
+            return self.semantic_token(name);
         }
         self.lookup(name)
     }
@@ -558,6 +599,19 @@ mod tests {
         assert_eq!(constant.font_style, Some(FontStyle::Italic));
         // Prefix fallback.
         assert_eq!(styles.style("keyword.import"), styles.style("keyword"));
+        // Semantic tokens with modifiers, as the LSP bridge names them: a
+        // function declaration is not a call.
+        let declared = styles.style("lsp:function+declaration").unwrap();
+        assert_eq!(declared.color, Some(hsla("56a8f5")));
+        assert_eq!(
+            styles.style("lsp:comment+documentation"),
+            styles.style("comment.doc")
+        );
+        assert_ne!(
+            styles.style("lsp:function+declaration"),
+            styles.style("lsp:function")
+        );
+        assert_eq!(styles.style("lsp:"), None);
     }
 
     #[test]

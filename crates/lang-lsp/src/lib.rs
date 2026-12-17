@@ -26,7 +26,10 @@ pub mod service;
 #[cfg(feature = "test-support")]
 pub mod testing;
 
-pub use bridge::{EditorLspAttachment, apply_text_edits, attach_to_editor};
+pub use bridge::{
+    EditorLspAttachment, SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_PREFIX, apply_text_edits,
+    attach_to_editor, parse_semantic_token_name, semantic_token_name,
+};
 pub use manager::{
     LspManagerEvent, LspServerManager, ProgressState, ServerKey, ServerLauncher, ServerStatus,
 };

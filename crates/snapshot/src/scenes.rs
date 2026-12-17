@@ -64,6 +64,12 @@ pub const SCENES: &[Scene] = &[
         build: crate::editor_scene::build,
     },
     Scene {
+        name: "editor-popups",
+        about: "the editor while typing: the completion list and a documentation popup",
+        size: (1000, 700),
+        build: crate::editor_scene::build_popups,
+    },
+    Scene {
         name: "project-view",
         about: "the Project tool window over a fixture Rust workspace",
         size: (1280, 800),

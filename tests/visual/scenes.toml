@@ -57,3 +57,8 @@ themes = ["dark", "light"]
 name = "app"
 size = "1280x800"
 themes = ["dark", "light"]
+
+[[scene]]
+name = "editor-popups"
+size = "1000x700"
+themes = ["dark", "light"]

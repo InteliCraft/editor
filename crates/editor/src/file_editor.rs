@@ -4,14 +4,16 @@ use std::hash::{Hash as _, Hasher as _};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
+use actions::RunAction;
 use anyhow::{Context as _, Result, anyhow};
 use gpui_kit::base::input::{
     Diagnostic, DiagnosticSeverity, Editor, EditorState, FoldPlaceholderRenderer, GutterColumn,
-    InputEditsEvent, InputEvent, InputHitArea, LineDecorationCollection, OverviewRulerDecoration,
-    OverviewRulerDecorationCollection, OverviewRulerLane, RangeDecoration,
-    RangeDecorationCollection, RangeDecorationStyle, Rope, TabSize, TextDecoration,
-    TextDecorationCollection,
+    IndentInline, InputEditsEvent, InputEvent, InputHitArea, LineDecorationCollection,
+    OverviewRulerDecoration, OverviewRulerDecorationCollection, OverviewRulerLane, RangeDecoration,
+    RangeDecorationCollection, RangeDecorationStyle, Rope, RopeExt as _, TabSize, TextDecoration,
+    TextDecorationCollection, ToggleCodeActions,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::component::input::default_context_menu;
@@ -23,16 +25,21 @@ use gpui_kit::{
     ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription, Task, Window,
     canvas, div, fill, point, size,
 };
-use ij_assets::EDITOR_FONT_FAMILY;
+use ij_assets::{EDITOR_FONT_FAMILY, IconKey, IjIcon};
 use ij_theme::{ActiveIjTheme as _, ij_px};
 use lang_api::{DocumentId, LanguageConfig, SharedLanguageService};
 use lang_lsp::EditorLspAttachment;
 
+use crate::caret::{CaretBlink, CaretLook, caret_overlay};
 use crate::document::{LineSeparator, TextDocument};
-use crate::gutter::{BreakpointProvider, BreakpointRows, Breakpoints};
+use crate::gutter::{BreakpointRows, Breakpoints, LineMarkerArea, gutter_marks, gutter_overlay};
 use crate::inspection::{InspectionWidget, ProblemCounts};
 use crate::languages;
-use crate::style::{EditorLook, EditorMetrics};
+use crate::popup::{
+    DocumentationView, EditorPopups, IntentionsView, LookupView, Placement, anchored_popup,
+    bulb_icon, install_action_handler, new_popups,
+};
+use crate::style::{EditorLook, EditorMetrics, LineNumberLane};
 use crate::syntax::{Breadcrumb, SyntaxTree};
 
 /// What a [`FileEditor`] reports to the views around it: the tab (dirty
@@ -96,7 +103,16 @@ pub struct FileEditor {
     selection: Vec<Range<usize>>,
     diagnostic_decorations: TextDecorationCollection,
     error_stripe: OverviewRulerDecorationCollection,
-    _breakpoint_decorations: LineDecorationCollection,
+    _line_marker_area: LineDecorationCollection,
+    line_number_lane: LineNumberLane,
+    line_markers: Vec<(usize, IconKey)>,
+    caret_blink: Entity<CaretBlink>,
+    popups: Entity<EditorPopups>,
+    /// The intention light bulb: its row and icon.
+    bulb: Option<(usize, IconKey)>,
+    /// The caret the light bulb was last looked for at.
+    probed_caret: Option<(usize, usize)>,
+    _intentions_probe: Task<()>,
     lsp: Option<EditorLspAttachment>,
     _load: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -177,18 +193,27 @@ impl FileEditor {
         let look = EditorLook::resolve(cx);
         install_fold_placeholder(&state, &look, &syntax, cx);
         let breakpoint_rows = BreakpointRows::default();
+        let editor_tokens = *cx.ij_tokens().code_editor();
+        let caret_blink = cx.new(|_| {
+            CaretBlink::new(Duration::from_millis(
+                editor_tokens.caret_blink_period_ms().max(0) as u64,
+            ))
+        });
+        let popups = new_popups(
+            Duration::from_millis(editor_tokens.tooltip_delay_ms().max(0) as u64),
+            cx,
+        );
+        install_action_handler(&state, &popups, cx);
+        let focus = state.focus_handle(cx);
         let (
-            breakpoint_decorations,
+            line_marker_area,
             brace_decorations,
             diagnostic_decorations,
             selection_mirror,
             error_stripe,
         ) = state.update(cx, |state, cx| {
             (
-                state.create_line_decorations_collection(
-                    Rc::new(BreakpointProvider::new(breakpoint_rows.clone())),
-                    cx,
-                ),
+                state.create_line_decorations_collection(Rc::new(LineMarkerArea), cx),
                 state.create_decorations_collection(Vec::new(), cx),
                 state.create_decorations_collection(Vec::new(), cx),
                 state.create_range_decorations_collection(Vec::new(), cx),
@@ -205,8 +230,22 @@ impl FileEditor {
             cx.subscribe(&state, |this, _, event: &InputEditsEvent, cx| {
                 this.on_edits(event, cx);
             }),
-            cx.observe(&state, |this, _, cx| this.on_state_changed(cx)),
+            cx.observe_in(&state, window, |this, _, window, cx| {
+                this.on_state_changed(cx);
+                if this.probed_caret != Some(this.caret) {
+                    this.probed_caret = Some(this.caret);
+                    this.probe_intentions(window, cx);
+                }
+            }),
             cx.observe_global::<Theme>(|this, cx| this.sync_look(cx)),
+            cx.observe(&caret_blink, |_, _, cx| cx.notify()),
+            cx.observe(&popups, |_, _, cx| cx.notify()),
+            cx.on_focus(&focus, window, |this, _, cx| {
+                this.caret_blink.update(cx, |blink, cx| blink.start(cx));
+            }),
+            cx.on_blur(&focus, window, |this, _, cx| {
+                this.caret_blink.update(cx, |blink, cx| blink.stop(cx));
+            }),
         ];
 
         Self {
@@ -229,7 +268,14 @@ impl FileEditor {
             selection: Vec::new(),
             diagnostic_decorations,
             error_stripe,
-            _breakpoint_decorations: breakpoint_decorations,
+            _line_marker_area: line_marker_area,
+            line_number_lane: LineNumberLane::default(),
+            line_markers: Vec::new(),
+            caret_blink,
+            popups,
+            bulb: None,
+            probed_caret: None,
+            _intentions_probe: Task::ready(()),
             lsp: None,
             _load: None,
             _subscriptions: subscriptions,
@@ -470,6 +516,7 @@ impl FileEditor {
     }
 
     fn on_edits(&mut self, event: &InputEditsEvent, cx: &mut Context<Self>) {
+        self.caret_blink.update(cx, |blink, cx| blink.restart(cx));
         if self.breakpoints.is_empty() {
             return;
         }
@@ -486,7 +533,70 @@ impl FileEditor {
         }
     }
 
+    /// Sets the line markers: full-color icons in the gutter's line marker
+    /// area after the line numbers, such as run markers
+    /// (`icons::gutter::RUN`). Rows are zero-based; the caller refreshes the
+    /// markers after edits, as a language service would.
+    pub fn set_line_markers(
+        &mut self,
+        markers: impl IntoIterator<Item = (usize, IconKey)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.line_markers = markers.into_iter().collect();
+        cx.notify();
+    }
+
+    /// Shows documentation for the symbol at `symbol` (byte offsets) at once,
+    /// as Quick Documentation does for the symbol at the caret. The popup
+    /// closes on the next edit, caret move or Escape.
+    pub fn show_documentation(
+        &mut self,
+        symbol: Range<usize>,
+        documentation: lsp_types::Hover,
+        cx: &mut Context<Self>,
+    ) {
+        let cursor = self.state.read(cx).cursor();
+        self.popups
+            .update(cx, |popups, _| popups.request_quick_doc(cursor));
+        self.state.update(cx, |state, cx| {
+            state.present_hover(symbol, documentation, cx)
+        });
+    }
+
+    /// The labels the completion list shows, in order; empty while it is
+    /// closed.
+    pub fn completion_labels(&self, cx: &App) -> Vec<SharedString> {
+        self.popups
+            .read(cx)
+            .lookup()
+            .map(|lookup| lookup.labels())
+            .unwrap_or_default()
+    }
+
+    /// The titles the intentions list shows; empty while it is closed.
+    pub fn intention_titles(&self, cx: &App) -> Vec<SharedString> {
+        self.popups
+            .read(cx)
+            .intentions()
+            .map(|intentions| intentions.titles())
+            .unwrap_or_default()
+    }
+
+    /// Whether the documentation popup shows.
+    pub fn is_documentation_shown(&self, cx: &App) -> bool {
+        self.popups.read(cx).documentation().is_some()
+    }
+
+    /// The intention light bulb on the caret line, if code actions are
+    /// available there: its zero-based row and icon.
+    pub fn intention_bulb(&self) -> Option<(usize, IconKey)> {
+        self.bulb
+    }
+
+    /// Mirrors the engine's state.
     fn on_state_changed(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        self.popups.update(cx, |popups, cx| popups.sync(&state, cx));
         let (caret, offset, signature, selection) = {
             let state = self.state.read(cx);
             let position = state.cursor_position();
@@ -511,6 +621,7 @@ impl FileEditor {
         if caret != self.caret {
             self.caret = caret;
             self.update_matched_braces(offset, cx);
+            self.caret_blink.update(cx, |blink, cx| blink.restart(cx));
             cx.emit(FileEditorEvent::CaretMoved {
                 line: caret.0,
                 column: caret.1,
@@ -519,6 +630,82 @@ impl FileEditor {
         if signature != self.diagnostics_signature {
             self.diagnostics_signature = signature;
             self.sync_diagnostics(cx);
+        }
+    }
+
+    /// Looks for code actions at the caret once it rests, as IntelliJ's
+    /// daemon does, to show the light bulb.
+    fn probe_intentions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bulb.take().is_some() {
+            cx.notify();
+        }
+        let providers = self.state.read(cx).lsp().code_action_providers.clone();
+        if providers.is_empty() {
+            self._intentions_probe = Task::ready(());
+            return;
+        }
+        let delay =
+            Duration::from_millis(cx.ij_tokens().code_editor().daemon_delay_ms().max(0) as u64);
+        let state = self.state.clone();
+        self._intentions_probe = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let Ok((row, requests)) = this.update_in(cx, |this, window, cx| {
+                let editor = this.state.read(cx);
+                let range = editor.selected_range();
+                let row = editor.cursor_position().line as usize;
+                let requests: Vec<_> = providers
+                    .iter()
+                    .map(|provider| provider.code_actions(state.clone(), range.clone(), window, cx))
+                    .collect();
+                (row, requests)
+            }) else {
+                return;
+            };
+            let mut actions = Vec::new();
+            for request in requests {
+                if let Ok(found) = request.await {
+                    actions.extend(found);
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.bulb = bulb_icon(&actions).map(|icon| (row, icon));
+                cx.notify();
+            });
+        });
+    }
+
+    /// IntelliJ's editor actions that open the language popups.
+    fn on_run_action(&mut self, action: &RunAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action.id().as_str() {
+            "CodeCompletion" => self
+                .state
+                .update(cx, |state, cx| state.show_completions(window, cx)),
+            "ShowIntentionActions" => {
+                let focus = self.state.focus_handle(cx);
+                window.focus(&focus, cx);
+                window.dispatch_action(Box::new(ToggleCodeActions), cx);
+            }
+            "QuickJavaDoc" => {
+                let cursor = self.state.read(cx).cursor();
+                self.popups
+                    .update(cx, |popups, _| popups.request_quick_doc(cursor));
+                self.state
+                    .update(cx, |state, cx| state.show_hover(window, cx));
+            }
+            _ => cx.propagate(),
+        }
+    }
+
+    /// Tab in the completion list inserts the item over the rest of the
+    /// identifier (`EditorChooseLookupItemReplace`). The engine binds Tab to
+    /// indenting, so the editor takes it first while the list shows.
+    fn on_indent_inline(&mut self, _: &IndentInline, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let confirmed = self.popups.update(cx, |popups, cx| {
+            popups.lookup().is_some() && popups.confirm_lookup(None, true, state, window, cx)
+        });
+        if confirmed {
+            cx.stop_propagation();
         }
     }
 
@@ -680,6 +867,128 @@ impl FileEditor {
         )
     }
 
+    /// The light bulb in the text area at the caret line's start, on the
+    /// line when its indent leaves room, else on the line above
+    /// (`IntentionHintComponent.LightBulbPanel.getPositionMultiLine`).
+    fn render_bulb(&self, cx: &App) -> Option<impl IntoElement> {
+        let (row, icon) = self.bulb?;
+        let state = self.state.downgrade();
+        let border = ij_px(cx.ij_tokens().code_editor().intention_bulb_border(), cx);
+        Some(
+            canvas(
+                move |_, window, cx| {
+                    let state = state.upgrade()?;
+                    let editor = state.read(cx);
+                    let text = editor.text();
+                    if row >= text.lines_len() {
+                        return None;
+                    }
+                    let line_start = text.line_start_offset(row);
+                    let indent = text
+                        .slice_line(row)
+                        .chars()
+                        .take_while(|ch| ch.is_whitespace())
+                        .map(char::len_utf8)
+                        .sum::<usize>();
+                    let line = editor.range_to_bounds(&(line_start..line_start + indent))?;
+                    let input = editor.input_bounds();
+                    let text_left = input.origin.x + editor.line_number_width();
+                    let mut bulb = div()
+                        .id("intention-bulb")
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            cx.stop_propagation();
+                            window.dispatch_action(Box::new(ToggleCodeActions), cx);
+                        })
+                        .child(IjIcon::new(icon))
+                        .into_any_element();
+                    let size =
+                        bulb.layout_as_root(gpui_kit::AvailableSpace::min_size(), window, cx);
+                    let panel = size.height + border * 2.;
+                    let fits = line.size.width >= size.width + border * 2.;
+                    let top = if fits {
+                        line.top() + (line.size.height - size.height) / 2.
+                    } else {
+                        line.top() - panel + border
+                    };
+                    bulb.prepaint_at(point(text_left + border, top), window, cx);
+                    Some((input, bulb))
+                },
+                |_, bulb: Option<(Bounds<Pixels>, gpui_kit::AnyElement)>, window, cx| {
+                    if let Some((input, mut bulb)) = bulb {
+                        window.with_content_mask(
+                            Some(gpui_kit::ContentMask { bounds: input }),
+                            |window| bulb.paint(window, cx),
+                        );
+                    }
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+    }
+
+    /// The completion, intentions and documentation popups.
+    fn render_popups(
+        &self,
+        metrics: EditorMetrics,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui_kit::AnyElement> {
+        let popups = self.popups.read(cx);
+        let weak_popups = self.popups.downgrade();
+        let weak_state = self.state.downgrade();
+        let mut elements = Vec::new();
+        if let Some(lookup) = popups.lookup() {
+            let start = lookup.start();
+            let view = LookupView::new(lookup, weak_popups.clone(), weak_state.clone(), metrics);
+            elements.push(
+                anchored_popup(
+                    &self.state,
+                    start..start,
+                    LookupView::text_indent(window, cx),
+                    Placement::BelowLine,
+                    view.into_any_element(),
+                )
+                .into_any_element(),
+            );
+        }
+        if let Some(intentions) = popups.intentions() {
+            let editor = self.state.read(cx);
+            let row = editor.cursor_position().line as usize;
+            let line_start = editor.text().line_start_offset(row);
+            let view = IntentionsView::new(intentions, weak_popups, weak_state);
+            elements.push(
+                anchored_popup(
+                    &self.state,
+                    line_start..line_start,
+                    Pixels::ZERO,
+                    Placement::BelowLine,
+                    view.into_any_element(),
+                )
+                .into_any_element(),
+            );
+        }
+        if let Some(documentation) = popups.documentation()
+            && let Some(view) =
+                DocumentationView::new(documentation.hover(), self.look.clone(), metrics)
+        {
+            elements.push(
+                anchored_popup(
+                    &self.state,
+                    documentation.symbol().clone(),
+                    Pixels::ZERO,
+                    Placement::BelowLine,
+                    view.into_any_element(),
+                )
+                .into_any_element(),
+            );
+        }
+        elements
+    }
+
     fn render_inspection_widget(&self, cx: &App) -> impl IntoElement {
         let tokens = cx.ij_tokens();
         let inset = ij_px(tokens.code_editor().inspection_widget_inset(), cx);
@@ -760,6 +1069,15 @@ impl Render for FileEditor {
                 ..Edges::default()
             });
         });
+        let caret = CaretLook::resolve(&self.look, &metrics, window, cx);
+        let breakpoints = self.breakpoint_rows.clone();
+        let covered: Rc<dyn Fn(usize) -> bool> = Rc::new(move |row| breakpoints.contains(row));
+        let line_numbers = self
+            .look
+            .line_numbers(&metrics, covered, self.line_number_lane.clone());
+        let marks = gutter_marks(&self.breakpoint_rows, &self.line_markers);
+        let caret_shown = self.caret_blink.read(cx).visible();
+        let popups = self.render_popups(metrics, window, cx);
         div()
             .id("file-editor")
             .relative()
@@ -774,11 +1092,20 @@ impl Render for FileEditor {
             .text_size(metrics.font_size())
             .line_height(line_height)
             .capture_any_mouse_down(cx.listener(Self::on_gutter_mouse_down))
-            .child(
-                Editor::new(&self.state)
-                    .with_line_number_renderer(self.look.line_numbers(&metrics)),
-            )
+            .capture_action(cx.listener(Self::on_indent_inline))
+            .on_action(cx.listener(Self::on_run_action))
+            .child(Editor::new(&self.state).with_line_number_renderer(line_numbers))
             .children(self.render_right_margin(metrics, cx))
+            .child(gutter_overlay(
+                self.state.downgrade(),
+                marks,
+                self.line_number_lane.clone(),
+            ))
+            .when(caret_shown, |this| {
+                this.child(caret_overlay(self.state.downgrade(), caret))
+            })
+            .children(self.render_bulb(cx))
+            .children(popups)
             .when(self.load_state == LoadState::Loaded, |this| {
                 this.child(self.render_inspection_widget(cx))
             })

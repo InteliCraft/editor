@@ -7,8 +7,13 @@
 //! - Highlighting is driven by the active IntelliJ editor color scheme:
 //!   tree-sitter captures and LSP semantic token types map to IntelliJ's
 //!   `DefaultLanguageHighlighterColors` keys ([`highlight`]).
+//! - The completion list, the documentation popup and the intentions list
+//!   with its light bulb are drawn over the engine from its public popup
+//!   state; so are IntelliJ's 2px caret and the full-color gutter icons
+//!   (see `docs/editor-fork-gate.md`).
 //! - Call [`init`] once at startup, after `ij_theme::init`.
 
+mod caret;
 mod document;
 mod file_editor;
 mod grammar;
@@ -16,6 +21,7 @@ mod gutter;
 pub mod highlight;
 mod inspection;
 mod languages;
+mod popup;
 mod style;
 mod syntax;
 

@@ -1041,8 +1041,8 @@ token_group! {
         gutter_gap_between_areas: i32,
         /// The fill of the breakpoint glyph, `expui/breakpoints/breakpoint.svg`
         /// (light `#E55765`) and `breakpoint_dark.svg` (dark `#DB5C5C`). The
-        /// editor paints gutter icons as one-color masks, so the color is a
-        /// token.
+        /// editor draws the SVG itself in full color; this is for one-color
+        /// renderings of a breakpoint.
         breakpoint_color: IjColor,
         /// The fold markers, `expui/gutter/fold.svg` and `unfold.svg`: 9px
         /// glyphs (`EditorGutterComponentImpl.getFoldingAnchorWidth`).
@@ -1067,6 +1067,101 @@ token_group! {
         /// default `UIUtil.getContextHelpForeground()` (`Label.infoForeground`,
         /// default `JBColor(Gray.x78, Gray.x8C)`).
         inspection_widget_foreground: IjColor,
+        /// The line caret's width: the registry key `editor.caret.width`,
+        /// default 2 (`platform/util/resources/misc/registry.properties`),
+        /// read by `EditorUtil.getDefaultCaretWidth` into
+        /// `EditorSettingsState.myLineCursorWidth` and painted by
+        /// `EditorCaretPainter.paintCaret`.
+        caret_width: i32,
+        /// How long the caret stays shown, then hidden, in milliseconds:
+        /// `EditorSettingsExternalizable.BLINKING_RANGE`, default 500.
+        caret_blink_period_ms: i32,
+        /// How long the pointer rests on a symbol before its documentation
+        /// pops up, in milliseconds: `EditorSettingsExternalizable.TOOLTIPS_DELAY_RANGE`,
+        /// default 500.
+        tooltip_delay_ms: i32,
+        /// How long after a caret move the editor looks for intentions, in
+        /// milliseconds: `DaemonCodeAnalyzerSettings.AUTOREPARSE_DELAY_DEFAULT`,
+        /// 300.
+        daemon_delay_ms: i32,
+        /// The invisible border around the intention light bulb,
+        /// `IntentionHintComponent.LightBulbPanel.NORMAL_BORDER_SIZE`, 6. The
+        /// bulb sits this far into the text area and shows on the caret line
+        /// when the line's indent fits the border, the 16px icon and the border
+        /// again.
+        intention_bulb_border: i32,
+    }
+}
+
+token_group! {
+    /// The code completion popup (`LookupImpl`, `LookupUi`,
+    /// `LookupCellRenderer` in `platform/lang-impl/src/com/intellij/codeInsight/lookup/impl/`).
+    /// The items use the editor font.
+    CompletionPopupTokens {
+        /// The scheme key `LOOKUP_COLOR`, then `CompletionPopup.background`,
+        /// default `JBColor(new Color(235, 244, 254), JBColor.background())`
+        /// (`LookupCellRenderer.BACKGROUND_COLOR`).
+        background: IjColor,
+        /// `CompletionPopup.foreground`, default the list foreground.
+        foreground: IjColor,
+        /// The matched part of an item, `CompletionPopup.matchForeground`,
+        /// default the link color (`LookupCellRenderer.MATCHED_FOREGROUND_COLOR`).
+        match_foreground: IjColor,
+        /// The tail and type text, `UIUtil.getContextHelpForeground()`
+        /// (`Label.infoForeground`; `LookupCellRenderer.getGrayedForeground`).
+        grayed_foreground: IjColor,
+        /// `CompletionPopup.selectionBackground`, default
+        /// `JBColor(0xc5dffc, 0x113a5c)`.
+        selection_background: IjColor,
+        /// `CompletionPopup.selectionInactiveBackground`, default
+        /// `JBColor(0xE0E0E0, 0x515457)`: the selection before the popup
+        /// takes the keyboard.
+        selection_inactive_background: IjColor,
+        /// `CompletionPopup.Body.insets`, default 4 on every side
+        /// (`LookupCellRenderer.bodyInsets`): around the rows, and the inset
+        /// of the selection shape from the popup edges.
+        body_insets: IjInsets,
+        /// `CompletionPopup.selectionInnerInsets`, default 2 on every side
+        /// (`JBUI.CurrentTheme.CompletionPopup.selectionInnerInsets`).
+        selection_inner_insets: IjInsets,
+        /// The space before an item's icon, `JBUI.insetsLeft(6)`
+        /// (`LookupCellRenderer.getIconInsets`).
+        icon_inset: i32,
+        /// The gap between an item's icon and its text, `setIconTextGap(scale(4))`.
+        icon_text_gap: i32,
+        /// The right padding of the tail and type text,
+        /// `JBUI.Borders.emptyRight(10)`.
+        text_right_padding: i32,
+        /// `UISettingsState.maxLookupListHeight`, default 11 rows.
+        max_visible_rows: i32,
+    }
+}
+
+token_group! {
+    /// The documentation popup: Quick Documentation and the hover popup
+    /// (`DocumentationHtmlUtil` in `platform/lang-impl/src/com/intellij/codeInsight/documentation/`).
+    DocumentationTokens {
+        /// The scheme key `DOCUMENTATION_COLOR`, default the popup
+        /// background (`DocumentationComponent.getColor`).
+        background: IjColor,
+        /// `DocumentationHtmlUtil.contentOuterPadding`, 14: the horizontal
+        /// padding of the content.
+        outer_padding: i32,
+        /// `DocumentationHtmlUtil.contentInnerPadding`, 2.
+        inner_padding: i32,
+        /// `JBHtmlPaneStyleConfiguration.defaultSpaceBeforeParagraph` and
+        /// `defaultSpaceAfterParagraph`, 4.
+        paragraph_space: i32,
+        /// `DocumentationHtmlUtil.docPopupPreferredMinWidth`, 300.
+        min_width: i32,
+        /// `DocumentationHtmlUtil.docPopupPreferredMaxWidth`, 500.
+        max_width: i32,
+        /// `DocumentationHtmlUtil.docPopupMaxHeight`, 500.
+        max_height: i32,
+        /// The definition separator and section titles: the tooltip's grayed
+        /// foreground (`JBUI.CurrentTheme.Tooltip.grayedForeground`), default
+        /// `Label.infoForeground`.
+        grayed_foreground: IjColor,
     }
 }
 
@@ -1213,6 +1308,8 @@ pub struct IjTokens {
     project_color: ProjectColorTokens,
     welcome: WelcomeTokens,
     code_editor: CodeEditorTokens,
+    completion_popup: CompletionPopupTokens,
+    documentation: DocumentationTokens,
     file_status: FileStatusTokens,
     search_everywhere: SearchEverywhereTokens,
     settings: SettingsTokens,
@@ -1273,6 +1370,8 @@ impl IjTokens {
             project_color: source.project_color(),
             welcome: source.welcome(),
             code_editor: source.code_editor(),
+            completion_popup: source.completion_popup(),
+            documentation: source.documentation(),
             file_status: source.file_status(),
             search_everywhere: source.search_everywhere(),
             settings: source.settings(),
@@ -1336,6 +1435,10 @@ impl IjTokens {
         welcome: WelcomeTokens,
         /// The code editor: gutter, inspection widget, editor defaults.
         code_editor: CodeEditorTokens,
+        /// The code completion popup.
+        completion_popup: CompletionPopupTokens,
+        /// The documentation popup.
+        documentation: DocumentationTokens,
         /// VCS file-status colors of tree and list text.
         file_status: FileStatusTokens,
         /// The Search Everywhere popup.
@@ -2071,6 +2174,72 @@ impl Source<'_> {
                 .scheme
                 .and_then(|scheme| scheme.color("ActionButton.iconTextForeground"))
                 .unwrap_or(context_help),
+            caret_width: 2,
+            caret_blink_period_ms: 500,
+            tooltip_delay_ms: 500,
+            daemon_delay_ms: 300,
+            intention_bulb_border: 6,
+        }
+    }
+
+    fn completion_popup(&self) -> CompletionPopupTokens {
+        let list_foreground = self.color(&["List.foreground"], self.label_foreground());
+        let link = self.color(
+            &["Link.activeForeground", "link.foreground"],
+            IjColor::from_rgb_u32(0x589DF6),
+        );
+        CompletionPopupTokens {
+            background: self
+                .scheme
+                .and_then(|scheme| scheme.color("LOOKUP_COLOR"))
+                .unwrap_or_else(|| {
+                    // `JBColor(new Color(235, 244, 254), JBColor.background())`.
+                    let default = if self.theme.is_dark() {
+                        self.panel_background()
+                    } else {
+                        IjColor::from_rgb_u32(0xEBF4FE)
+                    };
+                    self.color(&["CompletionPopup.background"], default)
+                }),
+            foreground: self.color(&["CompletionPopup.foreground"], list_foreground),
+            match_foreground: self.color(&["CompletionPopup.matchForeground"], link),
+            grayed_foreground: self.color(&["Label.infoForeground"], self.pick(0x787878, 0x8C8C8C)),
+            selection_background: self.color(
+                &["CompletionPopup.selectionBackground"],
+                self.pick(0xC5DFFC, 0x113A5C),
+            ),
+            selection_inactive_background: self.color(
+                &["CompletionPopup.selectionInactiveBackground"],
+                self.pick(0xE0E0E0, 0x515457),
+            ),
+            body_insets: self.insets("CompletionPopup.Body.insets", IjInsets::uniform(4)),
+            selection_inner_insets: self
+                .insets("CompletionPopup.selectionInnerInsets", IjInsets::uniform(2)),
+            icon_inset: 6,
+            icon_text_gap: 4,
+            text_right_padding: 10,
+            max_visible_rows: 11,
+        }
+    }
+
+    fn documentation(&self) -> DocumentationTokens {
+        let list_background = self.color(&["List.background"], self.pick(0xFFFFFF, 0x3C3F41));
+        let popup_background = self.color(&["Popup.background"], list_background);
+        DocumentationTokens {
+            background: self
+                .scheme
+                .and_then(|scheme| scheme.color("DOCUMENTATION_COLOR"))
+                .unwrap_or(popup_background),
+            outer_padding: 14,
+            inner_padding: 2,
+            paragraph_space: 4,
+            min_width: 300,
+            max_width: 500,
+            max_height: 500,
+            grayed_foreground: self.color(
+                &["ToolTip.grayedForeground", "Label.infoForeground"],
+                self.pick(0x787878, 0x8C8C8C),
+            ),
         }
     }
 
@@ -2722,6 +2891,14 @@ mod tests {
         assert_eq!(dark.right_margin_columns(), 120);
         assert_eq!(dark.gutter_gap_after_line_numbers(), 4);
         assert_eq!(dark.breakpoint_color(), hex("#DB5C5C"));
+        // `editor.caret.width=2`: the New UI's thick caret.
+        assert_eq!(dark.caret_width(), 2);
+        assert_eq!(dark.caret_blink_period_ms(), 500);
+        let islands_dark = tokens("Islands Dark", IjDensity::Default);
+        // `IslandSchemeDark.xml` sets `LOOKUP_COLOR` and `DOCUMENTATION_COLOR`.
+        assert_eq!(islands_dark.completion_popup().background(), hex("#27282B"));
+        assert_eq!(islands_dark.documentation().background(), hex("#27282B"));
+        assert_eq!(islands_dark.completion_popup().max_visible_rows(), 11);
         let light = tokens("Islands Light", IjDensity::Default).code_editor;
         assert_eq!(light.fold_icon_color(), hex("#A8ADBD"));
     }

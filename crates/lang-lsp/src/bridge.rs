@@ -295,7 +295,7 @@ fn install_providers(editor: &mut EditorState, adapter: &Adapter) {
     {
         lsp.semantic_tokens_provider = Some(Rc::new(LspSemanticTokensProvider {
             adapter: adapter.clone(),
-            legend,
+            encoding: ModifierEncoding::new(&legend),
         }));
     }
 }
@@ -631,14 +631,117 @@ impl InlayHintProvider for Adapter {
     }
 }
 
+/// Prefix of the token names the semantic tokens provider hands the editor.
+///
+/// The engine resolves a token by its legend name alone and drops the
+/// modifiers, so the provider folds the modifiers into the name:
+/// `lsp:function+declaration`. See [`semantic_token_name`].
+pub const SEMANTIC_TOKEN_PREFIX: &str = "lsp:";
+
+/// The token modifiers the provider keeps in token names: those that change
+/// how IntelliJ colors a token (a declaration, a static member, a constant,
+/// a reassigned variable, a doc comment, a library symbol). Other modifiers
+/// are dropped, so the expanded legend stays small.
+pub const SEMANTIC_TOKEN_MODIFIERS: &[&str] = &[
+    "declaration",
+    "definition",
+    "static",
+    "readonly",
+    "global",
+    "mutable",
+    "documentation",
+    "defaultLibrary",
+];
+
+/// The name the editor sees for a semantic token: `lsp:` followed by the
+/// type and each modifier after a `+`, as in `lsp:method+static`.
+pub fn semantic_token_name(token_type: &str, modifiers: &[&str]) -> String {
+    let mut name = format!("{SEMANTIC_TOKEN_PREFIX}{token_type}");
+    for modifier in modifiers {
+        name.push('+');
+        name.push_str(modifier);
+    }
+    name
+}
+
+/// Splits a name made by [`semantic_token_name`] into the token type and its
+/// modifiers. `None` for any other highlight name.
+pub fn parse_semantic_token_name(name: &str) -> Option<(&str, Vec<&str>)> {
+    let mut parts = name.strip_prefix(SEMANTIC_TOKEN_PREFIX)?.split('+');
+    let token_type = parts.next().filter(|token_type| !token_type.is_empty())?;
+    Some((token_type, parts.collect()))
+}
+
+/// The server's legend expanded so that each legend entry names a token type
+/// together with a set of [`SEMANTIC_TOKEN_MODIFIERS`]: entry
+/// `type * combinations + mask` is the type with the modifiers in `mask`.
+#[derive(Clone, Debug)]
+struct ModifierEncoding {
+    legend: SemanticTokensLegend,
+    /// For each kept modifier, its bit in the server's modifier bitset.
+    server_bits: Vec<u32>,
+}
+
+impl ModifierEncoding {
+    fn new(server: &SemanticTokensLegend) -> Self {
+        let kept: Vec<(u32, &str)> = SEMANTIC_TOKEN_MODIFIERS
+            .iter()
+            .filter_map(|&modifier| {
+                let bit = server
+                    .token_modifiers
+                    .iter()
+                    .position(|candidate| candidate.as_str() == modifier)?;
+                Some((bit as u32, modifier))
+            })
+            .collect();
+        let combinations = 1usize << kept.len();
+        let mut token_types = Vec::with_capacity(server.token_types.len() * combinations);
+        for token_type in &server.token_types {
+            for mask in 0..combinations {
+                let modifiers: Vec<&str> = kept
+                    .iter()
+                    .enumerate()
+                    .filter(|(ix, _)| mask & (1 << ix) != 0)
+                    .map(|(_, (_, modifier))| *modifier)
+                    .collect();
+                token_types.push(semantic_token_name(token_type.as_str(), &modifiers).into());
+            }
+        }
+        Self {
+            legend: SemanticTokensLegend {
+                token_types,
+                token_modifiers: server.token_modifiers.clone(),
+            },
+            server_bits: kept.into_iter().map(|(bit, _)| bit).collect(),
+        }
+    }
+
+    /// Rewrites each token's type to its entry in the expanded legend.
+    fn encode(&self, mut tokens: SemanticTokens) -> SemanticTokens {
+        let combinations = 1u32 << self.server_bits.len();
+        for token in &mut tokens.data {
+            let mask = self
+                .server_bits
+                .iter()
+                .enumerate()
+                .filter(|(_, bit)| {
+                    **bit < u32::BITS && token.token_modifiers_bitset & (1 << **bit) != 0
+                })
+                .fold(0, |mask, (ix, _)| mask | (1 << ix));
+            token.token_type = token.token_type.saturating_mul(combinations) + mask;
+        }
+        tokens
+    }
+}
+
 struct LspSemanticTokensProvider {
     adapter: Adapter,
-    legend: SemanticTokensLegend,
+    encoding: ModifierEncoding,
 }
 
 impl DocumentRangeSemanticTokensProvider for LspSemanticTokensProvider {
     fn legend(&self) -> SemanticTokensLegend {
-        self.legend.clone()
+        self.encoding.legend.clone()
     }
 
     fn semantic_tokens(
@@ -653,7 +756,8 @@ impl DocumentRangeSemanticTokensProvider for LspSemanticTokensProvider {
             .adapter
             .service
             .semantic_tokens(&self.adapter.document, Some(lsp_range));
-        cx.background_spawn(async move { Ok(request.await?.unwrap_or_default()) })
+        let encoding = self.encoding.clone();
+        cx.background_spawn(async move { Ok(encoding.encode(request.await?.unwrap_or_default())) })
     }
 }
 
@@ -681,6 +785,45 @@ mod tests {
             ),
             lsp_types::Range::new(Position::new(0, 2), Position::new(0, 3))
         );
+    }
+
+    #[test]
+    fn semantic_token_names_carry_the_modifiers() {
+        use lsp_types::{SemanticToken, SemanticTokenModifier, SemanticTokenType};
+        let server = SemanticTokensLegend {
+            token_types: vec![SemanticTokenType::VARIABLE, SemanticTokenType::FUNCTION],
+            token_modifiers: vec![
+                SemanticTokenModifier::new("async"),
+                SemanticTokenModifier::STATIC,
+                SemanticTokenModifier::DECLARATION,
+            ],
+        };
+        let encoding = ModifierEncoding::new(&server);
+        // `static` and `declaration` are kept: four combinations per type.
+        assert_eq!(encoding.legend.token_types.len(), 8);
+        let token = |token_type, token_modifiers_bitset| SemanticToken {
+            delta_line: 0,
+            delta_start: 0,
+            length: 1,
+            token_type,
+            token_modifiers_bitset,
+        };
+        let encoded = encoding.encode(SemanticTokens {
+            result_id: None,
+            // A function declaration that is also `async`, then a plain variable.
+            data: vec![token(1, 0b101), token(0, 0)],
+        });
+        let names: Vec<&str> = encoded
+            .data
+            .iter()
+            .map(|token| encoding.legend.token_types[token.token_type as usize].as_str())
+            .collect();
+        assert_eq!(names, ["lsp:function+declaration", "lsp:variable"]);
+        assert_eq!(
+            parse_semantic_token_name("lsp:method+static+declaration"),
+            Some(("method", vec!["static", "declaration"]))
+        );
+        assert_eq!(parse_semantic_token_name("function"), None);
     }
 
     #[test]

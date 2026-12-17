@@ -2,6 +2,7 @@
 //! [`InputEditorStyle`], typography, the gutter's line numbers, and the
 //! attributes of diagnostics, matched braces and folded text.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -27,6 +28,7 @@ pub struct EditorLook {
     style: InputEditorStyle,
     background: Hsla,
     foreground: Hsla,
+    caret: Hsla,
     line_numbers: Hsla,
     line_number_on_caret_row: Hsla,
     right_margin: Option<Hsla>,
@@ -152,13 +154,18 @@ impl EditorLook {
             .asset_path(IconSize::Small, mode)
             .into();
 
+        let caret = color(scheme, "CARET_COLOR").unwrap_or(foreground);
         let style = InputEditorStyle {
             foreground,
             muted_foreground: selected_guide.map(Hsla::from).unwrap_or(foreground),
             background,
             border: guide.map(Hsla::from).unwrap_or(background),
             selection: color(scheme, "SELECTION_BACKGROUND").unwrap_or_default(),
-            caret: color(scheme, "CARET_COLOR").unwrap_or(foreground),
+            // The engine's caret is a fixed 1px bar; the editor paints
+            // IntelliJ's own (`caret.rs`) and keeps the engine's invisible.
+            // A zero alpha would read as "unset" and fall back to the text
+            // color, so the alpha is the smallest positive one.
+            caret: caret.opacity(f32::MIN_POSITIVE),
             diagnostics: DiagnosticColors {
                 error: errors.underline,
                 warning: warnings.underline,
@@ -202,6 +209,7 @@ impl EditorLook {
             style,
             background,
             foreground,
+            caret,
             line_numbers: color(scheme, "LINE_NUMBERS_COLOR").unwrap_or(foreground),
             line_number_on_caret_row: color(scheme, "LINE_NUMBER_ON_CARET_ROW_COLOR")
                 .unwrap_or(foreground),
@@ -241,6 +249,11 @@ impl EditorLook {
         self.foreground
     }
 
+    /// `CARET_COLOR`.
+    pub fn caret(&self) -> Hsla {
+        self.caret
+    }
+
     /// `RIGHT_MARGIN_COLOR`.
     pub fn right_margin(&self) -> Option<Hsla> {
         self.right_margin
@@ -268,13 +281,22 @@ impl EditorLook {
         }
     }
 
-    /// The line number renderer for this look.
-    pub fn line_numbers(&self, metrics: &EditorMetrics) -> LineNumbers {
+    /// The line number renderer for this look. Rows in `covered` keep their
+    /// place but show no number: a breakpoint is drawn over it. The renderer
+    /// records the width of the numbers' lane in `lane`.
+    pub(crate) fn line_numbers(
+        &self,
+        metrics: &EditorMetrics,
+        covered: Rc<dyn Fn(usize) -> bool>,
+        lane: LineNumberLane,
+    ) -> LineNumbers {
         LineNumbers {
             font_size: metrics.line_number_font_size,
             gap: metrics.gutter_gap,
             color: self.line_numbers,
             active_color: self.line_number_on_caret_row,
+            covered,
+            lane,
         }
     }
 }
@@ -320,6 +342,22 @@ impl EditorMetrics {
         self.gutter_outer_margin
     }
 
+    /// The editor font's metrics height: the rounded ascent plus the rounded
+    /// descent. IntelliJ's line caret is this tall, centered in the line
+    /// (`EditorView` caret height without `fullLineHeightCursor`).
+    pub fn font_height(&self, window: &Window) -> Pixels {
+        let text_system = window.text_system();
+        let font_id = text_system.resolve_font(&Self::font());
+        let ascent = text_system.ascent(font_id, self.font_size).as_f32().round();
+        let descent = text_system
+            .descent(font_id, self.font_size)
+            .as_f32()
+            .abs()
+            .round();
+        // Measured runtime geometry, as in `line_height`.
+        gpui_kit::px(ascent + descent)
+    }
+
     /// IntelliJ's line height: `ceil(fontMetricsHeight * lineSpacing)`
     /// (`EditorView.getLineHeight`), where the font metrics height is the
     /// rounded ascent plus the rounded descent.
@@ -338,6 +376,19 @@ impl EditorMetrics {
     }
 }
 
+/// The width of the gutter's line-number lane, as the line number renderer
+/// last measured it. The lane starts at the left edge of the engine's input
+/// bounds (`gutter_order` puts the numbers outermost), so its right edge is
+/// where a breakpoint drawn over the numbers ends.
+#[derive(Clone, Default)]
+pub(crate) struct LineNumberLane(Rc<Cell<Pixels>>);
+
+impl LineNumberLane {
+    pub(crate) fn width(&self) -> Pixels {
+        self.0.get()
+    }
+}
+
 /// IntelliJ's gutter line numbers: the editor font one point smaller,
 /// right-aligned, `LINE_NUMBERS_COLOR` with the caret row's number in
 /// `LINE_NUMBER_ON_CARET_ROW_COLOR`.
@@ -346,6 +397,8 @@ pub struct LineNumbers {
     gap: Pixels,
     color: Hsla,
     active_color: Hsla,
+    covered: Rc<dyn Fn(usize) -> bool>,
+    lane: LineNumberLane,
 }
 
 impl LineNumbers {
@@ -376,6 +429,7 @@ impl EditorLineNumberRenderer for LineNumbers {
             })
             .fold(Pixels::ZERO, Pixels::max)
             * digit_count;
+        self.lane.0.set(width);
         (width, self.gap)
     }
 
@@ -409,14 +463,18 @@ impl EditorLineNumberRenderer for LineNumbers {
         _: &App,
     ) -> ShapedLine {
         let label: SharedString = number.to_string().into();
+        let color = if is_active {
+            self.active_color
+        } else {
+            self.color
+        };
+        // A breakpoint over the line numbers hides the number
+        // (`EditorGutterComponentImpl.paintLineNumbers`).
+        let covered = number.checked_sub(1).is_some_and(|row| (self.covered)(row));
         let run = TextRun {
             len: label.len(),
             font: Self::font(body_style),
-            color: if is_active {
-                self.active_color
-            } else {
-                self.color
-            },
+            color: if covered { color.opacity(0.) } else { color },
             background_color: None,
             underline: None,
             strikethrough: None,

@@ -27,13 +27,17 @@ gpui-kit = { workspace = true, features = [
     "tree-sitter-yaml",
 ] }
 anyhow.workspace = true
+actions = { path = "../actions" }
 ij-assets = { path = "../ij-assets" }
 ij-theme = { path = "../ij-theme" }
+ij-ui = { path = "../ij-ui" }
 lang-api = { path = "../lang-api" }
 lang-lsp = { path = "../lang-lsp" }
+lsp-types = { version = "0.97.0", features = ["proposed"] }
 # The grammar crate gpui-component parses with; the editor walks its trees
 # for folding, breadcrumbs and matched braces.
 tree-sitter = "0.27.2"
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+futures = "0.3"

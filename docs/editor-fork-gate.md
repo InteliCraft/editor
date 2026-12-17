@@ -2,9 +2,9 @@
 
 The `editor` crate renders IntelliJ's editor on gpui-base 1.0.0's
 `base::input::Editor` element and `EditorState`. This note records which
-IntelliJ behaviors the public API supports, which ones the crate builds on
-top of it, and which ones need changes inside gpui-base. Nothing here is
-forked or vendored.
+IntelliJ behaviors the public API supports and which ones the crate builds on
+top of it. It also records how the gaps that first looked like they needed a
+fork were closed without one. Nothing here is forked or vendored.
 
 ## Works with the public API
 
@@ -15,7 +15,7 @@ forked or vendored.
 | Refined captures (function declaration vs call, Rust numbers) | `LanguageRegistry::register` re-registers a grammar with patterns put in front of its query. The first capture of a node wins. |
 | Gutter line numbers (font −1, colors, caret-row number) | `Editor::with_line_number_renderer` with a custom `EditorLineNumberRenderer`. The API is `#[doc(hidden)]` but public. |
 | Gutter column order (numbers, line markers, folding) | `gutter_order([...])`. |
-| Breakpoint icons | `create_line_decorations_collection` with a `LineDecorationProvider` that has gutter icons. They are painted as one-color masks. |
+| Breakpoint and line marker icons | Full color, drawn by the editor over the engine's gutter (`gutter.rs`, see below). The engine's icon column stays reserved by a `LineDecorationProvider` that returns no icons. |
 | **Toggle a breakpoint by clicking the gutter** | Implemented. The wrapper `div` registers `capture_any_mouse_down`. `EditorState::hit_test(position)` returns `InputHitArea::Gutter { column }` and the row. A click on `LineNumbers` or `Icons` toggles the breakpoint and stops propagation, so the caret does not move. Fold-icon clicks still reach the engine. |
 | Breakpoints that follow edits | Breakpoints are anchored to offsets, and the `InputEditsEvent` subscription moves them. |
 | Fold markers on hover | The engine shows fold icons on hover, on the caret row, and on folded rows. `fold_icon_renderer` draws IntelliJ's `gutter/fold.svg` and `unfold.svg`. |
@@ -27,17 +27,68 @@ forked or vendored.
 | Right margin at column 120 | An overlay `canvas` that reads `text_bounds()` and `line_number_width()` while painting, as the engine documents for page guides. |
 | Soft wrap off, whitespace off, tab size 4 | Builder options. |
 
-## Needs a fork (or an upstream change)
+## Resolved without a fork
 
-| IntelliJ behavior | Why the public API cannot do it | Recommended change |
+Each gap the first version of this note listed was rechecked against the
+gpui-base 1.0.0 source. All of them can be built on the public API, from
+overlays that read the engine's current-frame layout, so nothing is vendored.
+`crates/editor-core` does not exist, and REUSE.toml and NOTICE have no fork
+entry.
+
+The overlays are siblings painted after the engine's `Editor` element.
+Their prepaint runs after the engine's prepaint, so they read the geometry of
+the frame being drawn: `input_bounds()`, `line_number_width()`,
+`row_bounds(row)`, and `range_to_bounds(range)`.
+
+| IntelliJ behavior | How it is built | Where |
 | --- | --- | --- |
-| **2 px caret** (`EditorSettingsExternalizable` line-cursor width) | `blink_cursor::CURSOR_WIDTH` is a private `const` of 1 px. | Add `caret_width: Pixels` to `InputEditorStyle`. This is a small, upstreamable patch. |
-| **Breakpoints over line numbers** (New UI default, `UISettingsState.showBreakpointsOverLineNumbers = true`) | Gutter icons always get their own column. A line-number renderer cannot draw an icon, and the line-number lane's x position is private (`element::gutter_column`). | Expose the gutter column geometry (`gutter_column_bounds(column)`) on `EditorState`, or let `LineDecoration` choose `GutterColumn::LineNumbers` as the icon's column. An overlay could compute the lane from `line_number_width()` minus the known widths, but those widths (`FOLD_ICON_HITBOX_WIDTH`, `GUTTER_ICON_SIZE`) are private constants, so it would break silently. |
-| Multi-color gutter icons (run markers, implementations) | `LineDecoration::with_gutter_icon` paints an SVG as a one-color mask. | Allow an element (`AnyElement`) or an image source per gutter icon. |
-| Semantic token **modifiers** (declaration, static, readonly) | `decode_semantic_tokens` drops modifiers, and the resolver only sees the type name. `highlight::semantic_token_key_with_modifiers` is ready for them. | Pass `type.modifier1.modifier2` names, or `(type, modifiers)`, to the resolver. |
-| `BOXED` text effect (search results, some inspections) and `BOLD_DOTTED_LINE` | `HighlightStyle` has no box or dotted underline. A boxed range could use a `RangeDecoration` frame instead. | Add a dotted `UnderlineStyle` in GPUI. For boxes, map to `RangeDecorationStyle::Frame`. |
-| Completion, hover, and code-action popups | The popups are rendered by gpui-component's crate-private `Input::render_overlays`. The base `Editor` alone shows none. | Build IntelliJ-style overlays in `ij-ui` from `EditorState`'s public overlay state, or make `render_overlays` public upstream. |
-| Background parsing of very large files | The crate parses synchronously. gpui-component's background parse path uses crate-private `SyntaxHighlighter` methods (`apply_background_tree`, `injection_parse_data`). | Make those methods public upstream, or accept the synchronous parse. An incremental reparse costs microseconds. Only the first parse of a very large file blocks. |
+| **2 px caret** | IntelliJ's line caret is `editor.caret.width` wide, 2 by default (`registry.properties`, read through `EditorUtil.getDefaultCaretWidth` into `EditorSettingsState.myLineCursorWidth`). It is as tall as the font metrics (ascent plus descent), centered in the line (`EditorView`, without `fullLineHeightCursor`). It moves one device pixel left when it is wider than 1px (`EditorCaretPainter.paintCaret`). The editor paints this caret itself, at every selection head, clipped to the text area, and blinks it every 500 ms (`BLINKING_RANGE`). Edits and caret moves restart the blink. The engine's own 1px caret gets `CARET_COLOR` with the smallest positive alpha: an alpha of zero would read as "unset" in `InputEditorStyle::resolved` and fall back to the text color. | `caret.rs`, tokens `code_editor().caret_width()` and `caret_blink_period_ms()` |
+| **Multi-color gutter icons** | The engine paints gutter icons as masks, so it gets none. `LineMarkerArea` only reserves the column. A canvas places `IjIcon`s, the ij-assets SVGs rasterized in their own colors, at `row_bounds(row)`. `FileEditor::set_line_markers` adds run markers and other icons. | `gutter.rs` |
+| **Breakpoints over line numbers** | `gutter_order` puts the numbers in the outermost lane. That lane therefore starts at `input_bounds().origin.x`. Its width is what the editor's own `EditorLineNumberRenderer::measure_line_numbers` returned, which the renderer records (`LineNumberLane`). No private constant is involved. The breakpoint is right-aligned in the lane (`EditorGutterComponentImpl`, `Alignment.LINE_NUMBERS`), and the renderer draws that row's number transparent. Clicks on the numbers still toggle breakpoints. | `gutter.rs`, `style.rs` |
+| **Semantic token modifiers** | The engine resolves a token by its legend name alone. `lang_lsp`'s provider therefore expands the server legend: each entry is a type plus a subset of the modifiers that change IntelliJ's colors (`declaration`, `definition`, `static`, `readonly`, `global`, `mutable`, `documentation`, `defaultLibrary`). It rewrites each token's type index to match, so the resolver sees `lsp:function+declaration`. `SchemeHighlightStyles` maps such names with `semantic_token_key_with_modifiers`. | `lang-lsp/src/bridge.rs`, `highlight.rs` |
+| **Completion, documentation and intention popups** | The engine keeps the popup state public: `completion_menu_state()`, `code_action_menu_state()`, `hover_popover()`. It routes Up, Down, Enter and Escape to `set_overlay_action_handler` while a menu is open, and exposes `insert_completion`, `perform_code_action`, `show_completions` and `show_hover`. Only gpui-component's renderer is private. `popup/` mirrors the state, and draws IntelliJ's lookup, intention list and documentation popup in a deferred canvas anchored with `range_to_bounds`. | `popup/` |
+
+Popup behavior:
+
+- **Completion.** It opens when typing triggers the provider, and on
+  `CodeCompletion` (Ctrl+Space). The items use the editor font and the node
+  icon of their kind. Typed characters are matched at word starts
+  (`CamelHumpMatcher`) and painted in `CompletionPopup.matchForeground`. The
+  tail text (`labelDetails.detail`) and the right-aligned type text
+  (`labelDetails.description`, else `detail`) are grayed. The list shows at
+  most 11 rows (`maxLookupListHeight`), and its item text lines up with the
+  word being completed (`textIndent`). Up and Down move the selection and wrap
+  around. Enter inserts the item. Tab replaces the rest of the identifier
+  (`EditorChooseLookupItemReplace`). Escape closes the list. The engine binds
+  Tab to indenting, so `FileEditor` captures `IndentInline` while the list
+  shows. A click inserts an item.
+- **Documentation.** `QuickJavaDoc` (Ctrl+Q) shows it at once. When the
+  pointer rests on a symbol, it shows after IntelliJ's 500 ms tooltip delay:
+  the engine's 150 ms request delay, then the rest. The leading fenced code
+  blocks are the definition, in the editor font with the scheme's highlighting.
+  The rest is markdown in the UI font, on `DOCUMENTATION_COLOR`, with the
+  `DocumentationHtmlUtil` paddings and widths.
+- **Intentions.** `ShowIntentionActions` (Alt+Enter) dispatches the engine's
+  `ToggleCodeActions`. The list is a `JbPopup` with quick fixes marked by
+  `quickfixBulb` and other intentions by `intentionBulb`. Enter applies the
+  action's edit. When the caret has rested for 300 ms
+  (`AUTOREPARSE_DELAY_DEFAULT`), the editor asks the code action providers.
+  If they offer actions, it shows the light bulb at the start of the caret
+  line, or on the line above when the indent is too narrow
+  (`IntentionHintComponent.getPositionMultiLine`). Clicking the bulb opens the
+  list.
+
+The `editor-popups` snapshot scene shows the completion list and the
+documentation popup.
+
+## Still open
+
+| IntelliJ behavior | Why | What would close it |
+| --- | --- | --- |
+| Signature help (parameter info, Ctrl+P) | `LanguageService` has no `signature_help` request, and the engine has no provider for it. | Add `signature_help` and `Capability::SignatureHelp` to `lang-api`, then add a popup like the documentation popup. No engine change is needed. |
+| The completion list's bottom hint ("advertiser") and the documentation popup's toolbar and location footer | Product copy and actions are not implemented. | Presentation only. |
+| `BOXED` text effect and `BOLD_DOTTED_LINE` | `HighlightStyle` has no box or dotted underline. | Add a dotted `UnderlineStyle` in GPUI. For boxes, map to `RangeDecorationStyle::Frame`. |
+| Background parsing of very large files | The crate parses synchronously. gpui-component's background parse path uses crate-private `SyntaxHighlighter` methods (`apply_background_tree`, `injection_parse_data`). | Make those methods public upstream, or accept the synchronous parse. |
 
 ## Sticky scroll (sticky lines)
 
@@ -63,8 +114,14 @@ No fork is needed. Recommendation: implement sticky scroll in this crate as
 
 ## Recommendation
 
-Do not fork yet. Everything the scene needs works today, except the 2 px
-caret and breakpoints over line numbers. Both are one small upstream patch
-each: a `caret_width` style field and a public gutter-column geometry
-accessor. Propose those upstream. Fork only if they are rejected and the
-caret width becomes a visible-diff blocker in `tests/visual`.
+Do not fork. Every listed gap is built on the public API. Vendoring the input
+module would mean about 53,000 lines that depend on crate-private parts of
+gpui-base: `scroll_bounce`, `overscroll`, `touch_selection`, `state_style`,
+`a11y_disabled`, `highlighter`, `global_state`, and the input action
+namespace and key bindings. That is too much to carry for a caret width.
+Two small upstream patches would still remove the remaining workarounds:
+
+- a `caret_width` field on `InputEditorStyle`, which would drop the editor's
+  own caret painter;
+- an explicit "no caret" color, so the engine's caret is not hidden through a
+  near-zero alpha.
