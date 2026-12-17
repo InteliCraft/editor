@@ -608,16 +608,34 @@ fn placeholder_tool_windows() -> Vec<ToolWindowDescriptor> {
     };
     vec![
         placeholder(
+            "Commit",
+            "Commit",
+            icons::toolwindows::COMMIT,
+            ToolWindowAnchor::Left,
+            "No changes",
+        ),
+        placeholder(
+            "Services",
+            "Services",
+            icons::toolwindows::SERVICES,
+            ToolWindowAnchor::Bottom,
+            "No services",
+        ),
+        // IntelliJ keeps Run off the stripe until something has run.
+        placeholder(
             "Run",
             "Run",
             icons::toolwindows::RUN,
             ToolWindowAnchor::Bottom,
             "Nothing is running",
-        ),
+        )
+        .stripe_button(false),
         placeholder(
             "Terminal",
             "Terminal",
-            icons::debugger::PROMPT_INPUT,
+            // The terminal plugin's own icon is not in the platform set;
+            // the shell file type draws the same prompt in a frame.
+            icons::file_types::SHELL,
             ToolWindowAnchor::Bottom,
             "The terminal is coming",
         ),

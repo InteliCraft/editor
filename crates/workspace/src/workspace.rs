@@ -18,16 +18,16 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action as _, AnyElement, AnyWindowHandle, App, Axis, Context, DismissEvent, DragMoveEvent,
-    Entity, FocusHandle, Focusable, Global, IntoElement, KeyDownEvent, ModifiersChangedEvent,
-    Render, SharedString, Subscription, Task, WeakEntity, Window, anchored, deferred, div, point,
-    relative,
+    Action as _, AnyElement, AnyView, AnyWindowHandle, App, Axis, Context, DismissEvent,
+    DragMoveEvent, Entity, FocusHandle, Focusable, Global, IntoElement, KeyDownEvent,
+    ModifiersChangedEvent, Render, SharedString, Subscription, Task, WeakEntity, Window, anchored,
+    deferred, div, point, relative,
 };
-use ij_assets::{IconSize, icons};
+use ij_assets::{IconSize, IjIcon, icons};
 use ij_theme::{ActiveIjTheme as _, IjColor, IjThemeKind, ij_px, ij_px_f};
 use ij_ui::{
-    ActionButton, Island, IslandKind, IslandsFrame, JbPopup, SearchField, Separator,
-    StatusBarWidget, StripeButton, StripeSide, ToolWindowHeader, ToolbarButton,
+    ActionButton, Island, IslandKind, JbPopup, SearchField, Separator, StripeButton, StripeSide,
+    ToolWindowHeader, ToolbarButton, island_insets,
 };
 
 use crate::editor_area::{IjDockRenderer, editor_panel, panel_id_of};
@@ -35,7 +35,9 @@ use crate::editor_item::{
     EDITOR_PANEL_NAME, EditorItem, EditorItemRegistry, EditorItemState, EditorPanel,
     EditorPanelEvent, PlaceholderEditor,
 };
-use crate::header::{ProjectWidget, frame_gradient, project_color_index};
+use crate::header::{
+    FrameButtonRow, FrameButtons, ProductIcon, ProjectWidget, frame_gradient, project_color_index,
+};
 use crate::main_menu;
 use crate::persistence::{LayoutStore, WorkspaceLayout};
 use crate::status_bar::StatusBarWidgetRegistry;
@@ -52,6 +54,7 @@ pub struct ProjectInfo {
     root: PathBuf,
     branch: Option<SharedString>,
     run_configuration: Option<SharedString>,
+    home: bool,
 }
 
 impl ProjectInfo {
@@ -62,7 +65,23 @@ impl ProjectInfo {
             root: root.into(),
             branch: None,
             run_configuration: None,
+            home: false,
         }
+    }
+
+    /// The frame without a project (IntelliJ's Home frame): the header
+    /// shows a home widget named `name` instead of the project widget, and
+    /// no Run widget.
+    pub fn home(name: impl Into<SharedString>, root: impl Into<PathBuf>) -> Self {
+        Self {
+            home: true,
+            ..Self::new(name, root)
+        }
+    }
+
+    /// Whether this is the Home frame.
+    pub fn is_home(&self) -> bool {
+        self.home
     }
 
     /// The VCS branch the VCS widget shows.
@@ -158,6 +177,7 @@ impl Render for SearchEverywhereStub {
 pub struct Workspace {
     project: ProjectInfo,
     color_index: usize,
+    frame_buttons: FrameButtons,
     focus: FocusHandle,
     editor_focus: FocusHandle,
     tool_windows: Entity<ToolWindowManager>,
@@ -168,6 +188,7 @@ pub struct Workspace {
     detector: DoubleModifierDetector,
     main_menu: Option<(Entity<PopupMenu>, Subscription)>,
     search: Option<Entity<SearchEverywhereStub>>,
+    empty_editor: Option<AnyView>,
     store: Option<LayoutStore>,
     save_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -243,6 +264,7 @@ impl Workspace {
         let editor_focus = cx.focus_handle();
         let mut this = Self {
             color_index: project_color_index(project.root()),
+            frame_buttons: FrameButtons::default(),
             project,
             focus,
             editor_focus,
@@ -254,6 +276,7 @@ impl Workspace {
             detector: DoubleModifierDetector::new(),
             main_menu: None,
             search: None,
+            empty_editor: None,
             store,
             save_task: None,
             _subscriptions: subscriptions,
@@ -273,6 +296,13 @@ impl Workspace {
     /// The project.
     pub fn project(&self) -> &ProjectInfo {
         &self.project
+    }
+
+    /// Chooses the window buttons the header draws. The default follows
+    /// the desktop.
+    pub fn set_frame_buttons(&mut self, buttons: FrameButtons, cx: &mut Context<Self>) {
+        self.frame_buttons = buttons;
+        cx.notify();
     }
 
     /// The tool window manager.
@@ -298,6 +328,13 @@ impl Workspace {
     /// The focus handle of the empty editor area.
     pub fn editor_area_focus(&self) -> &FocusHandle {
         &self.editor_focus
+    }
+
+    /// Shows `view` in the editor island while no editor tab is open, in
+    /// place of IntelliJ's shortcut hints (the Home frame's quick actions).
+    pub fn set_empty_editor(&mut self, view: Option<AnyView>, cx: &mut Context<Self>) {
+        self.empty_editor = view;
+        cx.notify();
     }
 
     /// Registers a tool window and its activation action (spec and handler).
@@ -678,19 +715,44 @@ impl Workspace {
 
     // Rendering.
 
-    fn render_header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_header(&self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = *cx.ij_tokens().main_toolbar();
-        let gap = ij_px(cx.ij_tokens().island().empty_gap(), cx);
-        let padding = tokens.dropdown_insets().right;
+        let insets = tokens.button_insets();
         let branch = self.project.branch.clone();
-        let run_configuration = self.project.run_configuration.clone();
-        let _ = window;
+        // A toolbar item's slot: the button inside `MainToolbar.Icon.insets`.
+        let slot = |cx: &App| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h_full()
+                .pt(ij_px(insets.top, cx))
+                .pb(ij_px(insets.bottom, cx))
+                .pl(ij_px(insets.left, cx))
+                .pr(ij_px(insets.right, cx))
+        };
         TitleBar::new()
+            // The header draws IntelliJ's window buttons itself.
+            .window_controls(false)
             .h(ij_px(tokens.height(), cx))
             .bg(IjColor::TRANSPARENT)
             .border_color(IjColor::TRANSPARENT)
-            .pl(ij_px(padding, cx))
+            .pl(ij_px(tokens.product_icon_inset(), cx))
             .text_color(tokens.foreground())
+            .child(ProductIcon)
+            .child(
+                div()
+                    .flex_none()
+                    .ml(ij_px(tokens.product_icon_gap(), cx))
+                    .child(
+                        ToolbarButton::icon("main-menu", icons::general::MENU)
+                            .tooltip("Main Menu")
+                            .selected(self.main_menu.is_some())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_main_menu(window, cx);
+                            })),
+                    ),
+            )
             .child(
                 div()
                     .id("main-toolbar")
@@ -700,59 +762,119 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .pr(ij_px(padding, cx))
-                    .gap(gap)
-                    .child(
-                        ToolbarButton::icon("main-menu", icons::general::MENU)
-                            .tooltip("Main Menu")
-                            .selected(self.main_menu.is_some())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_main_menu(window, cx);
-                            })),
-                    )
-                    .child(ProjectWidget::new(
-                        "project-widget",
-                        self.project.name.clone(),
-                        self.color_index,
-                    ))
+                    .px(ij_px(tokens.placeholder_inset(), cx))
+                    .map(|this| {
+                        if self.project.home {
+                            this.child(
+                                slot(cx).child(
+                                    ToolbarButton::widget("home-widget", self.project.name.clone())
+                                        .leading_icon(icons::general::HOME, IconSize::Small)
+                                        .chevron(true),
+                                ),
+                            )
+                        } else {
+                            this.child(slot(cx).child(ProjectWidget::new(
+                                "project-widget",
+                                self.project.name.clone(),
+                                self.color_index,
+                            )))
+                        }
+                    })
                     .when_some(branch, |this, branch| {
                         this.child(
-                            ToolbarButton::widget("vcs-widget", branch)
-                                .leading_icon(icons::toolwindows::VCS, IconSize::Small)
-                                .tooltip("Git Branch"),
+                            slot(cx).child(
+                                ToolbarButton::widget("vcs-widget", branch)
+                                    .leading_icon(icons::toolwindows::VCS, IconSize::Small)
+                                    .tooltip("Git Branch"),
+                            ),
                         )
                     })
                     .child(div().flex_1())
-                    .when_some(run_configuration, |this, name| {
-                        this.child(
-                            ToolbarButton::widget("run-configuration", name)
-                                .leading_icon(
-                                    icons::run_configurations::APPLICATION,
-                                    IconSize::Small,
-                                )
-                                .action("ChooseRunConfiguration"),
-                        )
+                    .when(!self.project.home, |this| {
+                        this.child(self.render_run_widget(cx))
                     })
-                    .child(ToolbarButton::icon("run", icons::run::RUN).action("Run"))
-                    .child(ToolbarButton::icon("debug", icons::run::DEBUG).action("Debug"))
                     .child(
-                        ToolbarButton::icon("run-more", icons::general::MORE_VERTICAL)
-                            .tooltip("More Actions"),
+                        slot(cx).child(
+                            ToolbarButton::icon("search-everywhere", icons::general::SEARCH)
+                                .action("SearchEverywhere"),
+                        ),
                     )
                     .child(
-                        div()
-                            .h(ij_px(tokens.button_icon_size(), cx))
-                            .child(Separator::vertical().color(tokens.separator_color())),
-                    )
-                    .child(
-                        ToolbarButton::icon("search-everywhere", icons::general::SEARCH)
-                            .action("SearchEverywhere"),
-                    )
-                    .child(
-                        ToolbarButton::icon("settings", icons::general::SETTINGS)
-                            .action("ShowSettings"),
+                        slot(cx).child(
+                            ToolbarButton::icon("settings", icons::general::SETTINGS)
+                                .action("ShowSettings"),
+                        ),
                     ),
             )
+            .child(FrameButtonRow::new(self.frame_buttons.clone()))
+    }
+
+    /// The Run widget (`RedesignedRunWidget`): the run configuration
+    /// selector, Run, Debug and More, each inside the widget's directional
+    /// gap, then the slot the Stop button takes while something runs
+    /// (`InactiveStopActionPlaceholder`) and the toolbar's right border.
+    ///
+    /// Without a run configuration the selector reads "Current File" and
+    /// Run and Debug are disabled: nothing here can run a file yet. Run and
+    /// Debug draw 16px icons in their 30px buttons, unlike the 20px icons of
+    /// the other toolbar buttons.
+    fn render_run_widget(&self, cx: &App) -> impl IntoElement {
+        let tokens = *cx.ij_tokens().main_toolbar();
+        let insets = tokens.button_insets();
+        let gap = ij_px(tokens.run_button_gap(), cx);
+        let configuration = self.project.run_configuration.clone();
+        let runnable = configuration.is_some();
+        let selector = match configuration {
+            Some(name) => ToolbarButton::widget("run-configuration", name)
+                .leading_icon(icons::run_configurations::APPLICATION, IconSize::Small),
+            None => ToolbarButton::widget("run-configuration", "Current File"),
+        }
+        .action("ChooseRunConfiguration");
+        let (run, debug) = if runnable {
+            (icons::run::RUN, icons::run::DEBUG)
+        } else {
+            (icons::run::RUN_STROKE, icons::run::DEBUG_STROKE)
+        };
+        let button = |cx: &App| {
+            div()
+                .flex_none()
+                .px(gap)
+                .h(ij_px(tokens.button_size().height, cx))
+        };
+        div()
+            .id("run-widget")
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .h_full()
+            .pt(ij_px(insets.top, cx))
+            .pb(ij_px(insets.bottom, cx))
+            .pr(ij_px(tokens.run_toolbar_right_inset(), cx))
+            .child(button(cx).child(selector))
+            .child(
+                button(cx).child(
+                    ToolbarButton::icon("run", run)
+                        .leading_icon(run, IconSize::Small)
+                        .action("Run")
+                        .disabled(!runnable),
+                ),
+            )
+            .child(
+                button(cx).child(
+                    ToolbarButton::icon("debug", debug)
+                        .leading_icon(debug, IconSize::Small)
+                        .action("Debug")
+                        .disabled(!runnable),
+                ),
+            )
+            .child(
+                button(cx).child(
+                    ToolbarButton::icon("run-more", icons::general::MORE_VERTICAL)
+                        .tooltip("More Actions"),
+                ),
+            )
+            .child(button(cx).w(ij_px(tokens.button_size().width, cx) + gap + gap))
     }
 
     fn stripe_button(
@@ -778,41 +900,98 @@ impl Workspace {
         }))
     }
 
-    fn render_left_stripe(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
-        let manager = self.tool_windows.read(cx);
-        let top: Vec<_> = manager
-            .descriptors()
-            .filter(|descriptor| descriptor.anchor() == ToolWindowAnchor::Left)
-            .map(|descriptor| self.stripe_button(descriptor, StripeSide::Left, window, cx))
-            .collect();
-        let bottom: Vec<_> = manager
-            .descriptors()
-            .filter(|descriptor| descriptor.anchor() == ToolWindowAnchor::Bottom)
-            .map(|descriptor| self.stripe_button(descriptor, StripeSide::Left, window, cx))
-            .collect();
+    /// The frame of a stripe: the buttons' column, the line toward the pane
+    /// (`ToolWindowLeftToolbar.createBorder`) and the line under the header
+    /// (`ToolWindowToolbar.init`). Both lines are transparent in Islands, so
+    /// only their room is kept.
+    fn stripe_frame(&self, side: StripeSide, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let tokens = *cx.ij_tokens().stripe_toolbar();
+        let line = ij_px(tokens.border_width(), cx);
+        let id = match side {
+            StripeSide::Left => "left-stripe",
+            _ => "right-stripe",
+        };
         div()
-            .id("left-stripe")
+            .id(id)
             .flex()
             .flex_col()
             .flex_none()
+            .w(ij_px(
+                tokens.button_size().width + tokens.border_width(),
+                cx,
+            ))
+            .pt(ij_px(tokens.top_border_width(), cx))
+            .map(|this| match side {
+                StripeSide::Left => this.pr(line),
+                _ => this.pl(line),
+            })
+    }
+
+    /// The line between the groups of a stripe (`StripeButtonSeparator`).
+    fn stripe_separator(&self, side: StripeSide, cx: &App) -> impl IntoElement {
+        let tokens = *cx.ij_tokens().stripe_toolbar();
+        let icon_padding = match side {
+            StripeSide::Left => tokens.left_icon_padding(),
+            _ => tokens.right_icon_padding(),
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(ij_px(tokens.separator_height(), cx))
+            .pl(ij_px(icon_padding.left + tokens.separator_inset(), cx))
+            .pr(ij_px(icon_padding.right + tokens.separator_inset(), cx))
+            .child(Separator::horizontal().color(tokens.separator_color()))
+    }
+
+    fn render_left_stripe(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        let manager = self.tool_windows.read(cx);
+        let side = StripeSide::Left;
+        let (split, top): (Vec<_>, Vec<_>) = manager
+            .stripe(ToolWindowAnchor::Left)
+            .into_iter()
+            .partition(|descriptor| manager.is_split(descriptor.id()));
+        let button =
+            |descriptor: &ToolWindowDescriptor| self.stripe_button(descriptor, side, window, cx);
+        let top: Vec<_> = top.into_iter().map(button).collect();
+        let split: Vec<_> = split.into_iter().map(button).collect();
+        // The bottom group grows upward from the status bar: the first tool
+        // window of the default layout is the lowest button.
+        let bottom: Vec<_> = manager
+            .stripe(ToolWindowAnchor::Bottom)
+            .into_iter()
+            .rev()
+            .map(button)
+            .collect();
+        self.stripe_frame(side, cx)
             .children(top)
+            .when(!split.is_empty(), |this| {
+                this.child(self.stripe_separator(side, cx)).children(split)
+            })
+            .child(
+                // `MoreSquareStripeButton`: the tool windows without a
+                // stripe button.
+                StripeButton::new(
+                    "stripe-more",
+                    icons::general::MORE_HORIZONTAL,
+                    "More tool windows",
+                )
+                .side(side),
+            )
             .child(div().flex_1())
             .children(bottom)
     }
 
     fn render_right_stripe(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let manager = self.tool_windows.read(cx);
+        let side = StripeSide::Right;
         let buttons: Vec<_> = manager
-            .descriptors()
-            .filter(|descriptor| descriptor.anchor() == ToolWindowAnchor::Right)
-            .map(|descriptor| self.stripe_button(descriptor, StripeSide::Right, window, cx))
+            .stripe(ToolWindowAnchor::Right)
+            .into_iter()
+            .map(|descriptor| self.stripe_button(descriptor, side, window, cx))
             .collect();
         (!buttons.is_empty()).then(|| {
-            div()
-                .id("right-stripe")
-                .flex()
-                .flex_col()
-                .flex_none()
+            self.stripe_frame(side, cx)
                 .children(buttons)
                 .into_any_element()
         })
@@ -877,11 +1056,7 @@ impl Workspace {
         });
         let island = Island::new(IslandKind::ToolWindow)
             .relative()
-            .flex_none()
-            .map(|this| match anchor {
-                ToolWindowAnchor::Bottom => this.w_full().h(relative(weight)),
-                _ => this.h_full().w(relative(weight)),
-            })
+            .size_full()
             .children(header)
             .child(
                 div()
@@ -893,27 +1068,54 @@ impl Workspace {
                     .child(content),
             )
             .child(handle);
-        Some(island.into_any_element())
+        // The tool window's component: its share of the pane, with the
+        // island inside the island insets.
+        let holder = island_holder(cx)
+            .group(ij_ui::TOOL_WINDOW_GROUP)
+            .flex_none()
+            .map(|this| match anchor {
+                ToolWindowAnchor::Bottom => this.w_full().h(relative(weight)),
+                _ => this.h_full().w(relative(weight)),
+            })
+            .child(island);
+        Some(holder.into_any_element())
     }
 
     fn render_editor_area(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let border = cx.ij_tokens().island().border_width();
         if self.dock.read(cx).is_empty(DockPlacement::Center, cx) {
-            return self.render_empty_editor(window, cx).into_any_element();
+            return island_holder(cx)
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(self.render_empty_editor(window, cx))
+                .into_any_element();
         }
+        // Every tab group pads itself by the island insets
+        // (`IjTabGroupRenderer::frame`).
         div()
             .id("editor-area")
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .m(-ij_px(border / 2, cx))
             .child(self.dock.clone())
             .into_any_element()
     }
 
     /// The empty editor area with IntelliJ's hints
     /// (`EditorEmptyTextPainter`).
-    fn render_empty_editor(&self, _: &Window, cx: &Context<Self>) -> impl IntoElement {
+    fn render_empty_editor(&self, _: &Window, cx: &Context<Self>) -> AnyElement {
+        if let Some(view) = &self.empty_editor {
+            return Island::new(IslandKind::Editor)
+                .size_full()
+                .child(
+                    div()
+                        .id("empty-editor")
+                        .track_focus(&self.editor_focus)
+                        .size_full()
+                        .child(view.clone()),
+                )
+                .into_any_element();
+        }
         let tokens = *cx.ij_tokens().editor();
         let keymap = ActiveKeymap::get(cx);
         let shortcut = |id: &str, all: bool| -> Option<String> {
@@ -972,9 +1174,7 @@ impl Workspace {
         );
 
         Island::new(IslandKind::Editor)
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
+            .size_full()
             .child(
                 div()
                     .id("empty-editor")
@@ -1000,24 +1200,81 @@ impl Workspace {
                             .children(rows),
                     ),
             )
+            .into_any_element()
+    }
+
+    /// The navigation bar in the status bar (`NavBarPanel` in the New UI):
+    /// the path from the project to the file, then the symbols around the
+    /// caret. The project carries the module icon, the file its type icon,
+    /// and chevrons separate the items.
+    fn render_navigation_bar(
+        &self,
+        item: Option<&Rc<dyn EditorItem>>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let tokens = *cx.ij_tokens().status_bar();
+        let gap = ij_px(tokens.breadcrumbs_gap(), cx);
+        let mut crumbs = item.map(|item| item.breadcrumbs(cx)).unwrap_or_default();
+        if crumbs.is_empty() {
+            crumbs.push(self.project.name.clone());
+        }
+        let file = item.map(|item| (item.tab_title(cx), item.tab_icon(cx)));
+        let mut children: Vec<AnyElement> = Vec::new();
+        for (ix, crumb) in crumbs.into_iter().enumerate() {
+            let icon = if ix == 0 {
+                Some(icons::nodes::MODULE)
+            } else {
+                file.as_ref()
+                    .filter(|(title, _)| *title == crumb)
+                    .and_then(|(_, icon)| *icon)
+            };
+            if ix > 0 {
+                children.push(
+                    div()
+                        .flex_none()
+                        .mx(gap)
+                        .child(IjIcon::new(icons::general::CHEVRON_RIGHT))
+                        .into_any_element(),
+                );
+            }
+            if let Some(icon) = icon {
+                children.push(
+                    div()
+                        .flex_none()
+                        .mr(gap)
+                        .child(IjIcon::new(icon))
+                        .into_any_element(),
+                );
+            }
+            children.push(
+                div()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .child(crumb)
+                    .into_any_element(),
+            );
+        }
+        div()
+            .id("status-breadcrumbs")
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            // The first item's own inset, as before every later item.
+            .pl(gap)
+            .text_size(ij_px(
+                ij_theme::tokens::UI_FONT_SIZE + tokens.font_size_offset(),
+                cx,
+            ))
+            .text_color(tokens.breadcrumbs_foreground())
+            .children(children)
     }
 
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let tokens = *cx.ij_tokens().status_bar();
         let item = self.active_item(cx);
-        let mut crumbs = item
-            .as_ref()
-            .map(|item| item.breadcrumbs(cx))
-            .unwrap_or_default();
-        if crumbs.is_empty() {
-            crumbs.push(self.project.name.clone());
-        }
-        let path: SharedString = crumbs
-            .iter()
-            .map(SharedString::as_ref)
-            .collect::<Vec<_>>()
-            .join(" \u{203a} ")
-            .into();
         let widgets = self.status_bar.read(cx).visible_views(item.is_some());
         div()
             .id("status-bar")
@@ -1026,14 +1283,9 @@ impl Workspace {
             .items_center()
             .flex_none()
             .w_full()
+            .h(ij_px(tokens.height(tokens.text_height()), cx))
             .px(ij_px(tokens.horizontal_padding(), cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(StatusBarWidget::new("status-breadcrumbs").text(path)),
-            )
+            .child(self.render_navigation_bar(item.as_ref(), cx))
             .children(widgets)
     }
 
@@ -1041,7 +1293,9 @@ impl Workspace {
         let mut overlays = Vec::new();
         let toolbar = *cx.ij_tokens().main_toolbar();
         if let Some((menu, _)) = &self.main_menu {
-            let x = toolbar.dropdown_insets().right;
+            let x = toolbar.product_icon_inset()
+                + toolbar.product_icon_size()
+                + toolbar.product_icon_gap();
             overlays.push(
                 deferred(
                     anchored()
@@ -1118,8 +1372,17 @@ impl Focusable for Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = cx.ij_tokens();
-        let border = tokens.island().border_width();
         let gradient_center = self.gradient_center(cx);
+        // The line around a client-side decorated frame on Linux
+        // (`Window.undecorated.border`); a maximized or full-screen window
+        // has none.
+        let frame_border =
+            if cfg!(target_os = "linux") && !window.is_maximized() && !window.is_fullscreen() {
+                tokens.main_window().frame_border_width()
+            } else {
+                0
+            };
+        let frame_border_color = tokens.main_window().frame_border_color();
         let islands = tokens.island().enabled();
         let left = self.render_tool_window(ToolWindowAnchor::Left, window, cx);
         let right = self.render_tool_window(ToolWindowAnchor::Right, window, cx);
@@ -1134,7 +1397,6 @@ impl Render for Workspace {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .gap(ij_px(border, cx))
             .on_drag_move(cx.listener(Self::on_resize_drag))
             .child(
                 div()
@@ -1143,7 +1405,6 @@ impl Render for Workspace {
                     .items_stretch()
                     .flex_1()
                     .min_h_0()
-                    .gap(ij_px(border, cx))
                     .children(left)
                     .child(div().flex().flex_col().flex_1().min_w_0().child(editor))
                     .children(right),
@@ -1160,6 +1421,10 @@ impl Render for Workspace {
             .flex_col()
             .overflow_hidden()
             .bg(tokens.main_window().background())
+            .when(frame_border > 0, |this| {
+                this.border(ij_px(frame_border, cx))
+                    .border_color(frame_border_color)
+            })
             .font_family(ij_assets::UI_FONT_FAMILY)
             .text_color(tokens.text().foreground())
             .on_action(actions::handle_run_action)
@@ -1172,12 +1437,12 @@ impl Render for Workspace {
             })
             .child(self.render_header(window, cx))
             .child(
-                IslandsFrame::new()
+                div()
+                    .flex()
                     .flex_row()
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .bg(IjColor::TRANSPARENT)
                     .child(self.render_left_stripe(window, cx))
                     .child(pane)
                     .children(self.render_right_stripe(window, cx)),
@@ -1189,18 +1454,33 @@ impl Render for Workspace {
 
 impl Workspace {
     /// The x of the project widget icon center (`gradientOffsetRelativeToRootPane`):
-    /// toolbar padding, the main menu button, the gap, the widget inset and
-    /// half the avatar.
+    /// the product icon and its gap, the main menu button, the toolbar
+    /// placeholder's border, the widget's slot and margin, and half the avatar.
     fn gradient_center(&self, cx: &App) -> gpui_kit::Pixels {
         let toolbar = cx.ij_tokens().main_toolbar();
-        let gap = cx.ij_tokens().island().empty_gap();
-        let offset = toolbar.dropdown_insets().right
+        let offset = toolbar.product_icon_inset()
+            + toolbar.product_icon_size()
+            + toolbar.product_icon_gap()
             + toolbar.button_size().width
-            + gap
+            + toolbar.placeholder_inset()
+            + toolbar.button_insets().left
             + toolbar.dropdown_insets().left
             + toolbar.button_icon_size() / 2;
         ij_px_f(offset as f32, cx)
     }
+}
+
+/// The component an island is painted in: the island sits inside the island
+/// insets, so neighbouring holders need no gap.
+fn island_holder(cx: &App) -> gpui_kit::Div {
+    let insets = island_insets(cx);
+    div()
+        .flex()
+        .flex_col()
+        .pt(ij_px(insets.top, cx))
+        .pl(ij_px(insets.left, cx))
+        .pb(ij_px(insets.bottom, cx))
+        .pr(ij_px(insets.right, cx))
 }
 
 /// Runs `f` on the workspace of `window`.

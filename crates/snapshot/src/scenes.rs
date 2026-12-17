@@ -77,20 +77,20 @@ pub const SCENES: &[Scene] = &[
     },
     Scene {
         name: "welcome",
-        about: "the Welcome screen with four recent projects",
+        about: "Intelicraft Home, the frame without a project, with three recent projects",
         size: (1280, 800),
         build: crate::welcome_scene::build,
     },
     Scene {
         name: "search-everywhere",
-        about: "Search Everywhere on the All tab, searching for \"work\"",
+        about: "Search Everywhere on the All tab over the IDE frame, searching for \"store\"",
         size: (1280, 800),
         build: crate::search_scene::build,
     },
     Scene {
         name: "settings",
-        about: "the Settings dialog on Appearance & Behavior > Appearance",
-        size: (1280, 800),
+        about: "the Settings dialog's content on Appearance & Behavior > Appearance",
+        size: (900, 700),
         build: crate::settings_scene::build,
     },
     Scene {

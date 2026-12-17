@@ -22,6 +22,7 @@
 //! dropped when the window's workspace is released.
 
 mod file_tab;
+mod keymap;
 mod language_servers;
 mod plugins;
 mod search_files;
@@ -42,6 +43,7 @@ use project::RecentProjects;
 use workspace::Workspace;
 
 pub use file_tab::{FILE_KIND, FileTab, TabProject};
+pub use keymap::default_keymap_name;
 pub use language_servers::{
     LanguageServers, LanguageServersEvent, builtin_servers, executable_exists,
 };
@@ -198,7 +200,7 @@ pub fn init_foundation(cx: &mut App) -> Result<()> {
     ij_assets::init(cx)?;
     ij_theme::init(cx);
     actions::init(cx);
-    let keymap = actions::KeymapLibrary::bundled()?.resolve(actions::LINUX_DEFAULT_KEYMAP)?;
+    let keymap = actions::KeymapLibrary::bundled()?.resolve(default_keymap_name())?;
     actions::install_keymap(&keymap, cx);
     ij_ui::init(cx);
     workspace::init(cx);

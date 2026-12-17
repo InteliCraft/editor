@@ -3,9 +3,9 @@
 use gpui_kit::IntoElement;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Div, StyleRefinement, Window, div};
-use ij_theme::{ActiveIjTheme as _, ij_px, ij_radius};
+use ij_theme::{ActiveIjTheme as _, IjInsets, ij_px, ij_radius};
 
-use crate::style::under_caller_style;
+use crate::style::{padding, under_caller_style};
 
 /// What an [`Island`] holds; it picks the background.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -59,27 +59,50 @@ impl RenderOnce for Island {
             IslandKind::ToolWindow => tokens.tool_window().background(),
         };
         let radius = ij_radius(tokens.island().arc(), cx);
+        // A tool window's content ends where the component's border insets
+        // (`Island.ToolWindow.insets`, 3) begin: one pixel short of the
+        // outline on the right and bottom, which belongs to the island.
+        let outline = match self.kind {
+            IslandKind::ToolWindow => ij_px(tokens.island().border_line_width(), cx),
+            IslandKind::Editor => ij_px(0, cx),
+        };
         under_caller_style(self.base, |base| {
             base.flex()
                 .flex_col()
                 .overflow_hidden()
                 .bg(background)
                 .rounded(radius)
+                .pr(outline)
+                .pb(outline)
         })
     }
+}
+
+/// The distance between an island and the edges of the component that
+/// holds it, in unscaled units.
+///
+/// IntelliJ paints an island inside its component: the main window
+/// background fills `Island.borderWidth / 2` (3) on every side, and the
+/// outline, stroked in `Island.borderColor`, lies on the island's first row
+/// at the left and top but one pixel outside the fill at the right and bottom
+/// (`IslandsUICustomization.paintIslandAreaRaw`). The island therefore starts
+/// 3 from the component's left and top and ends 2 from its right and bottom,
+/// and two neighbouring islands are 5 apart.
+pub fn island_insets(cx: &App) -> IjInsets {
+    let island = cx.ij_tokens().island();
+    let near = island.border_width() / 2;
+    let far = near - island.border_line_width();
+    IjInsets::new(near, near, far, far)
 }
 
 /// The frame that holds islands, painted with `MainWindow.background`.
 ///
 /// # Gaps
 ///
-/// IntelliJ gives every island component an `Island.borderWidth` (6) frame
-/// and paints the rounded outline half of it inside, filling the rest with
-/// the main window background (`IslandsUICustomization.paintIslandBorder`).
-/// Two neighbouring islands are therefore one border width apart, and an
-/// island is half a border width from the frame edge. The frame lays its
-/// children out with exactly those gaps; it is a flex container, so set its
-/// direction and nest frames for rows and columns.
+/// The frame lays its children out as IntelliJ lays out island components
+/// that touch each other: [`island_insets`] to the frame edge and the sum of
+/// the two facing insets between neighbours. It is a flex container, so set
+/// its direction and nest frames for rows and columns.
 #[derive(IntoElement)]
 pub struct IslandsFrame {
     base: Div,
@@ -113,12 +136,11 @@ impl Styled for IslandsFrame {
 impl RenderOnce for IslandsFrame {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = cx.ij_tokens();
-        let border = tokens.island().border_width();
+        let insets = island_insets(cx);
         under_caller_style(self.base, |base| {
-            base.flex()
+            padding(base.flex(), insets, cx)
                 .bg(tokens.main_window().background())
-                .gap(ij_px(border, cx))
-                .p(ij_px(border / 2, cx))
+                .gap(ij_px(insets.left + insets.right, cx))
         })
     }
 }

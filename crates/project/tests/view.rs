@@ -268,6 +268,9 @@ async fn the_header_menus_open_and_toggle_excluded_files(cx: &mut TestAppContext
     assert!(visible(&fixture, cx).contains(&target));
 
     cx.update_window(fixture.window, |_, window, cx| {
+        // The header toolbar shows while the tool window is in use.
+        let focus = gpui_kit::Focusable::focus_handle(fixture.view.read(cx), cx);
+        window.focus(&focus, cx);
         window.render_frame(cx);
         window.click("tool-window-options", cx);
         window.render_frame(cx);

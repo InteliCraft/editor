@@ -40,6 +40,7 @@ pub use editor_item::{
     PlaceholderEditor,
 };
 pub use gpui_kit::base::dock::PanelId;
+pub use header::FrameButtons;
 pub use main_menu::{main_menu_actions, main_menu_groups};
 pub use persistence::{LayoutStore, WorkspaceLayout};
 pub use status_bar::{StatusBarWidgetRegistry, StatusWidgetScope, TextStatusWidget, widget_ids};

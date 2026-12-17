@@ -1,4 +1,4 @@
-//! UI integration tests of the Welcome screen.
+//! UI integration tests of the Home frame.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use ij_theme::{ActiveIjTheme as _, IjThemeKind};
 use project::{RecentProject, RecentProjects};
-use welcome::{WelcomeEvent, WelcomeTab, WelcomeView};
+use welcome::{WelcomeEvent, WelcomeView};
 
 async fn open(
     cx: &mut TestAppContext,
@@ -24,6 +24,7 @@ async fn open(
 ) {
     cx.update(|cx| {
         gpui_kit::init(cx);
+        ij_assets::init(cx).unwrap();
         ij_theme::init(cx);
         actions::init(cx);
         ij_ui::init(cx);
@@ -36,7 +37,7 @@ async fn open(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                         Default::default(),
-                        size(px(1000.), px(700.)),
+                        size(px(1280.), px(800.)),
                     ))),
                     ..Default::default()
                 },
@@ -98,39 +99,54 @@ async fn clicking_a_recent_project_opens_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn new_project_button_and_empty_state(cx: &mut TestAppContext) {
-    let (window, _, events) = open(cx, Vec::new()).await;
+async fn panel_buttons_emit_their_events(cx: &mut TestAppContext) {
+    let (window, view, events) = open(cx, Vec::new()).await;
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("welcome-new-project").is_none());
-        window.click("welcome-empty-new-project", cx);
+        window.click("welcome-new-project", cx);
+        window.click("welcome-get-from-vcs", cx);
     })
     .unwrap();
-    assert_eq!(*events.borrow(), [WelcomeEvent::NewProject]);
+    assert_eq!(
+        *events.borrow(),
+        [WelcomeEvent::NewProject, WelcomeEvent::GetFromVcs]
+    );
+    assert!(view.read_with(cx, |view, cx| view.visible_projects(cx).is_empty()));
 }
 
 #[gpui_kit::test]
-async fn the_theme_picker_switches_the_theme(cx: &mut TestAppContext) {
-    let (window, view, _) = open(cx, Vec::new()).await;
+async fn plugins_runs_the_plugins_action(cx: &mut TestAppContext) {
+    let (window, _, _) = open(cx, Vec::new()).await;
+    let ran = Rc::new(RefCell::new(0));
+    let count = ran.clone();
+    cx.update(|cx| {
+        actions::ActionRegistry::global_mut(cx).on_run(welcome::PLUGINS_ACTION, move |_, _| {
+            *count.borrow_mut() += 1;
+        });
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("welcome-plugins", cx);
+    })
+    .unwrap();
+    assert_eq!(*ran.borrow(), 1);
+}
+
+#[gpui_kit::test]
+async fn the_theme_menu_switches_the_theme(cx: &mut TestAppContext) {
+    let (window, _, _) = open(cx, Vec::new()).await;
     assert_eq!(
         cx.update(|cx| cx.ij_theme().kind()),
         IjThemeKind::IslandsDark
     );
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        window.click("welcome-tab-Customize", cx);
-    })
-    .unwrap();
-    assert_eq!(
-        view.read_with(cx, |view, _| view.tab()),
-        WelcomeTab::Customize
-    );
-    cx.update_window(window, |_, window, cx| {
         window.click("welcome-theme", cx);
     })
     .unwrap();
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
+        window.press("down", cx);
         window.press("down", cx);
         window.press("enter", cx);
     })

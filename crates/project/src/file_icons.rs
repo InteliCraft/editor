@@ -11,7 +11,10 @@ use crate::rules::FolderRole;
 pub fn file_icon(name: &str) -> IconKey {
     let lower = name.to_ascii_lowercase();
     match lower.as_str() {
-        ".gitignore" | ".ignore" | ".dockerignore" => return icons::file_types::GITIGNORE,
+        // The ignore file type (`IgnoreFileType`, `expui/fileTypes/ignored.svg`).
+        ".gitignore" | ".ignore" | ".dockerignore" => return icons::file_types::IGNORED,
+        // The TOML plugin maps Cargo's lock file to TOML by name.
+        "cargo.lock" => return icons::file_types::TOML,
         ".editorconfig" => return icons::file_types::EDITOR_CONFIG,
         "dockerfile" | "containerfile" => return icons::file_types::DOCKER,
         "jenkinsfile" => return icons::file_types::JENKINS,
@@ -87,7 +90,8 @@ mod tests {
     fn icons_by_name_then_extension() {
         assert_eq!(file_icon("Cargo.toml"), icons::file_types::TOML);
         assert_eq!(file_icon("README.MD"), icons::file_types::MARKDOWN);
-        assert_eq!(file_icon(".gitignore"), icons::file_types::GITIGNORE);
+        assert_eq!(file_icon(".gitignore"), icons::file_types::IGNORED);
+        assert_eq!(file_icon("Cargo.lock"), icons::file_types::TOML);
         assert_eq!(file_icon("Dockerfile"), icons::file_types::DOCKER);
         assert_eq!(file_icon("main.rs"), icons::file_types::TEXT);
         assert_eq!(file_icon("logo.svg"), icons::file_types::IMAGE);

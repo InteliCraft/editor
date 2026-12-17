@@ -149,6 +149,11 @@ impl RenderOnce for HeaderTitle {
     }
 }
 
+/// The hover group of a tool window. Put it on the element that bounds the
+/// whole tool window (`.group(TOOL_WINDOW_GROUP)`): the header's toolbar
+/// shows while the pointer is anywhere over it.
+pub const TOOL_WINDOW_GROUP: &str = "ij-tool-window";
+
 /// An entry of the header's right toolbar.
 enum HeaderAction {
     Element(AnyElement),
@@ -158,6 +163,11 @@ enum HeaderAction {
 /// The header of a tool window (`ToolWindowHeader`): a bold title, an
 /// optional title dropdown chevron, optional content tabs, and a row of
 /// [`ActionButton`](crate::ActionButton)s on the right.
+///
+/// The New UI shows the toolbar only while the tool window is in use
+/// (`InternalDecoratorImpl.updateActiveAndHoverState`): when it is
+/// [`active`](Self::active), or while the pointer is over the tool window's
+/// [`TOOL_WINDOW_GROUP`].
 ///
 /// ```no_run
 /// use ij_assets::icons;
@@ -355,6 +365,10 @@ impl RenderOnce for ToolWindowHeader {
                     .flex_none()
                     .pl(ij_px(toolbar.left, cx))
                     .pr(ij_px(toolbar.right, cx))
+                    .when(!active, |this| {
+                        this.invisible()
+                            .group_hover(TOOL_WINDOW_GROUP, |style| style.visible())
+                    })
                     .children(actions),
             )
     }

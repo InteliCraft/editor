@@ -1,42 +1,68 @@
-//! The Intelicraft Welcome screen: IntelliJ's New UI welcome frame
-//! (`TabbedWelcomeScreen`) with Projects, Customize, Plugins and Learn.
+//! The Intelicraft Home frame: what IntelliJ 2026.3 opens without a
+//! project ("IntelliJ IDEA Home", which replaced the Welcome dialog), named
+//! "Intelicraft Home".
 //!
-//! The app shows a [`WelcomeView`] while no project is open and subscribes
-//! to its [`WelcomeEvent`]s:
+//! [`WelcomeView`] is a `workspace::Workspace` frame with the home widget in
+//! the header, the "Projects and Files" tool window (Open, New, Clone
+//! Repository, the project search and the recent projects), the quick
+//! actions in the editor island with Plugins, the theme and the keymap
+//! under them, and the product name in the status bar.
+//!
+//! The app shows it while no project is open and subscribes to its
+//! [`WelcomeEvent`]s:
 //!
 //! ```no_run
 //! # use gpui_kit::{AppContext as _, Window};
 //! # fn host(window: &mut Window, cx: &mut gpui_kit::App) {
-//! let welcome = cx.new(|cx| welcome::WelcomeView::new(window, cx));
-//! // cx.subscribe(&welcome, |…, event: &WelcomeEvent, …| match event {
+//! let home = cx.new(|cx| welcome::WelcomeView::new(window, cx));
+//! // cx.subscribe(&home, |…, event: &WelcomeEvent, …| match event {
 //! //     WelcomeEvent::OpenProject(path) => { /* open the workspace */ }
 //! //     _ => {}
 //! // })
 //! # }
 //! ```
 //!
-//! Call [`init`] once after `project::init`: it registers the welcome
-//! actions. The recent projects come from the [`project::RecentProjects`]
-//! global, which the view observes.
+//! Call [`init`] once after `project::init`: it registers the Home actions.
+//! The recent projects come from the [`project::RecentProjects`] global,
+//! which the view observes. "Plugins" runs [`PLUGINS_ACTION`] (the settings
+//! feature opens its Plugins page), and falls back to the
+//! [`WelcomePluginsSlot`].
 
+mod home;
+mod projects;
 mod view;
 mod widgets;
 
 use std::rc::Rc;
 
 use actions::{ActionRegistry, ActionSpec};
-use gpui_kit::{AnyElement, App, Global, Window};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::dialog::DialogEntrance;
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, App, Global, Window, div};
+use ij_theme::{ActiveIjTheme as _, ij_px};
 
-pub use view::{WelcomeEvent, WelcomeTab, WelcomeView};
+pub use projects::{PROJECTS_TOOL_WINDOW, ProjectsPanel};
+pub use view::{WelcomeEvent, WelcomeView};
 
-/// The GPUI key context of the Welcome screen.
+/// The GPUI key context of the Home frame.
 pub const KEY_CONTEXT: &str = "WelcomeScreen";
+
+/// The frame's name, in the header's home widget and the status bar.
+pub const HOME_NAME: &str = "Intelicraft Home";
+
+/// The action "Plugins" runs: IntelliJ's welcome screen Plugins id.
+pub const PLUGINS_ACTION: &str = "WelcomeScreen.Plugins";
+
+/// The action the keymap entry runs: IntelliJ's "Switch Keymap" id.
+pub const KEYMAP_ACTION: &str = "ChangeKeymap";
 
 type PluginsBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
-/// What the Plugins page shows: a hook the plugin host fills.
+/// What "Plugins" shows when no feature handles [`PLUGINS_ACTION`]: a hook
+/// the plugin host fills, shown in a dialog.
 ///
-/// Without a slot the page shows an empty "Installed" list.
+/// Without a slot the dialog says no plugins are installed.
 ///
 /// ```no_run
 /// # use gpui_kit::{IntoElement, div};
@@ -52,7 +78,7 @@ pub struct WelcomePluginsSlot {
 impl Global for WelcomePluginsSlot {}
 
 impl WelcomePluginsSlot {
-    /// Installs `build` as the Plugins page content.
+    /// Installs `build` as the Plugins dialog's content.
     pub fn set(cx: &mut App, build: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) {
         cx.set_global(Self {
             build: Rc::new(build),
@@ -65,25 +91,50 @@ impl WelcomePluginsSlot {
         cx.try_global::<Self>().cloned()
     }
 
-    /// Builds the page content.
+    /// Builds the content.
     pub fn build(&self, window: &mut Window, cx: &mut App) -> AnyElement {
         (self.build)(window, cx)
     }
 }
 
-/// The actions of the Welcome screen, with IntelliJ's ids.
+/// The actions of the Home frame, with IntelliJ's ids.
 const ACTIONS: &[(&str, &str)] = &[
     ("NewProject", "New Project…"),
     ("OpenFile", "Open…"),
-    ("Vcs.VcsClone", "Get from VCS…"),
+    ("Vcs.VcsClone", "Clone Repository…"),
     ("ManageRecentProjects", "Manage Recent Projects…"),
+    (PLUGINS_ACTION, "Plugins"),
+    (KEYMAP_ACTION, "Switch Keymap…"),
 ];
 
-/// Registers the Welcome screen's action specs. The view handles them while
-/// it has focus.
+/// Registers the Home frame's action specs. The view handles the first
+/// four while it has focus; other features handle [`PLUGINS_ACTION`] and
+/// [`KEYMAP_ACTION`].
 pub fn init(cx: &mut App) {
     let registry = ActionRegistry::global_mut(cx);
     for (id, text) in ACTIONS {
-        registry.register(ActionSpec::new(*id, *text));
+        if registry.spec(id).is_none() {
+            registry.register(ActionSpec::new(*id, *text));
+        }
     }
+}
+
+/// Shows the [`WelcomePluginsSlot`] in a dialog.
+pub(crate) fn open_plugins_dialog(window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, |dialog, window, cx| {
+        let text = *cx.ij_tokens().text();
+        let welcome = *cx.ij_tokens().welcome();
+        let content = match WelcomePluginsSlot::get(cx) {
+            Some(slot) => slot.build(window, cx),
+            None => div()
+                .text_color(text.info_foreground())
+                .child("No plugins installed")
+                .into_any_element(),
+        };
+        dialog
+            .title("Plugins")
+            .w(ij_px(welcome.side_panel_width() * 2, cx))
+            .entrance(DialogEntrance::None)
+            .child(div().p(ij_px(welcome.dsl_group_gap(), cx)).child(content))
+    });
 }

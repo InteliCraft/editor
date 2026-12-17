@@ -1,15 +1,13 @@
-//! The `settings` scene: the Settings dialog on Appearance over the main
-//! frame.
+//! The `settings` scene: the Settings dialog's 900×700 content on
+//! Appearance & Behavior > Appearance, as IntelliJ's Settings window shows
+//! it without the window's title bar.
 
-use gpui_kit::{AnyView, App, Window};
-use settings::SettingsPage;
+use gpui_kit::{AnyView, App, AppContext as _, Window};
+use settings::{SettingsDialog, SettingsPage};
 
 pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
     // In memory: the scene must not read or write the user's settings.
     settings::init_with_path(None, cx);
-    let view = crate::workspace_scene::build(window, cx);
-    window.defer(cx, |window, cx| {
-        settings::open_settings(SettingsPage::Appearance, window, cx);
-    });
-    view
+    cx.new(|cx| SettingsDialog::new(SettingsPage::Appearance, window, cx))
+        .into()
 }

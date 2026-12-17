@@ -27,6 +27,33 @@ pub(crate) fn ui_font_size(offset: i32, cx: &App) -> Pixels {
     ij_px(UI_FONT_SIZE + offset, cx)
 }
 
+/// The top padding that puts the baseline of a vertically centered line of
+/// label text where Swing draws it in a `height` box:
+/// `(height - fontHeight) / 2 + ascent` with the label font's integer
+/// metrics (`SimpleColoredComponent.getTextBaseLine`).
+///
+/// GPUI centers the line box on the font's own, fractional ascent and
+/// descent, which leaves the baseline a fraction of a pixel higher.
+/// Padding moves a centered box by half its amount.
+pub(crate) fn label_baseline_padding(height: i32, cx: &App) -> Pixels {
+    let text = cx.ij_tokens().text();
+    let scale = ij_theme::scale(cx);
+    let size = ui_font_size(0, cx);
+    let text_system = cx.text_system();
+    let font_id = text_system.resolve_font(&gpui_kit::font(ij_assets::UI_FONT_FAMILY));
+    let ascent = text_system.ascent(font_id, size).as_f32();
+    let descent = text_system.descent(font_id, size).as_f32().abs();
+    let height = height as f32 * scale;
+    let centered = height / 2. - (ascent + descent) / 2. + ascent;
+    let swing = ((height - text.label_font_height() as f32 * scale) / 2.).floor()
+        + text.label_font_ascent() as f32 * scale;
+    // A quarter pixel past the whole number keeps the result clear of the
+    // rounding of the glyph origin, whichever way it goes.
+    const CLEARANCE: f32 = 0.25;
+    // Measured runtime geometry: the difference between two baselines.
+    gpui_kit::px(((swing + CLEARANCE - centered) * 2.).max(0.))
+}
+
 /// Applies insets as padding.
 pub(crate) fn padding<E: Styled>(element: E, insets: IjInsets, cx: &App) -> E {
     element

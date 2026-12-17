@@ -32,6 +32,8 @@ pub struct EditorLook {
     line_numbers: Hsla,
     line_number_on_caret_row: Hsla,
     right_margin: Option<Hsla>,
+    whitespace_separator: Option<Hsla>,
+    selected_indent_guide: Option<Hsla>,
     matched_brace: HighlightStyle,
     folded_text: HighlightStyle,
     errors: SeverityLook,
@@ -214,6 +216,8 @@ impl EditorLook {
             line_number_on_caret_row: color(scheme, "LINE_NUMBER_ON_CARET_ROW_COLOR")
                 .unwrap_or(foreground),
             right_margin: color(scheme, "RIGHT_MARGIN_COLOR"),
+            whitespace_separator: color(scheme, "INDENT_GUIDE"),
+            selected_indent_guide: color(scheme, "SELECTED_INDENT_GUIDE"),
             matched_brace,
             folded_text,
             errors,
@@ -259,6 +263,20 @@ impl EditorLook {
         self.right_margin
     }
 
+    /// The line between the gutter and the text in the New UI, in the
+    /// scheme's `INDENT_GUIDE` color
+    /// (`EditorGutterComponentImpl.paintWhitespaceSeparator`).
+    pub fn whitespace_separator(&self) -> Option<Hsla> {
+        self.whitespace_separator
+    }
+
+    /// The scheme's `INDENT_GUIDE` and `SELECTED_INDENT_GUIDE`: the indent
+    /// guides and the one the caret stands on.
+    pub fn indent_guides(&self) -> Option<(Hsla, Hsla)> {
+        let guide = self.whitespace_separator?;
+        Some((guide, self.selected_indent_guide.unwrap_or(guide)))
+    }
+
     /// `MATCHED_BRACE_ATTRIBUTES`.
     pub fn matched_brace(&self) -> HighlightStyle {
         self.matched_brace
@@ -287,12 +305,16 @@ impl EditorLook {
     pub(crate) fn line_numbers(
         &self,
         metrics: &EditorMetrics,
+        line_count: usize,
+        gutter_snap: Pixels,
         covered: Rc<dyn Fn(usize) -> bool>,
         lane: LineNumberLane,
     ) -> LineNumbers {
         LineNumbers {
             font_size: metrics.line_number_font_size,
-            gap: metrics.gutter_gap,
+            min_width: metrics.line_number_min_width,
+            line_count,
+            gap: metrics.gutter_gap + gutter_snap,
             color: self.line_numbers,
             active_color: self.line_number_on_caret_row,
             covered,
@@ -302,32 +324,83 @@ impl EditorLook {
 }
 
 /// The editor's typography and gutter geometry at the current UI scale.
+///
+/// # Whole-pixel advances
+///
+/// IntelliJ lays editor text out without fractional metrics unless the user
+/// turns them on (`EditorSettingsExternalizable.isUseFractionalMetrics`,
+/// false; `FontInfo.charWidth` is `FontMetrics.charWidth`): JetBrains Mono 13
+/// advances 8px a column, not its 7.8. GPUI has no letter spacing, so the
+/// font is drawn at the size whose advance is that whole number
+/// ([`Self::font_size`]); the glyphs grow by the same 2.5%. Line metrics keep
+/// the nominal size.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EditorMetrics {
+    nominal_font_size: Pixels,
     font_size: Pixels,
     line_number_font_size: Pixels,
     line_spacing: f32,
     gutter_gap: Pixels,
     gutter_outer_margin: Pixels,
+    line_number_min_width: Pixels,
+}
+
+/// `size` adjusted so that the editor font's advance is a whole number of
+/// pixels, as Java's `FontMetrics.charWidth` rounds it.
+fn whole_advance_size(size: Pixels, cx: &App) -> Pixels {
+    let text_system = cx.text_system();
+    let font_id = text_system.resolve_font(&EditorMetrics::font());
+    let advance = text_system.layout_width(font_id, size, 'm').as_f32();
+    let whole = advance.round();
+    if advance <= 0. || whole <= 0. {
+        return size;
+    }
+    size * (whole / advance)
+}
+
+/// The font metrics height as Java computes it: `FontDesignMetrics` rounds
+/// the ascent and the descent up from 0.05 (`(int)(0.95f + value)`), and
+/// JetBrains Mono has no leading.
+fn java_font_height(ascent: Pixels, descent: Pixels) -> f32 {
+    const ROUNDING_UP: f32 = 0.95;
+    (ROUNDING_UP + ascent.as_f32()).floor() + (ROUNDING_UP + descent.as_f32().abs()).floor()
 }
 
 impl EditorMetrics {
     /// Reads the editor tokens.
     pub fn resolve(cx: &App) -> Self {
         let tokens = cx.ij_tokens().code_editor();
+        let nominal = ij_px(tokens.font_size(), cx);
+        let line_numbers = ij_px(
+            tokens.font_size() + tokens.line_number_font_size_delta(),
+            cx,
+        );
         Self {
-            font_size: ij_px(tokens.font_size(), cx),
-            line_number_font_size: ij_px(
-                tokens.font_size() + tokens.line_number_font_size_delta(),
+            nominal_font_size: nominal,
+            font_size: whole_advance_size(nominal, cx),
+            line_number_font_size: whole_advance_size(line_numbers, cx),
+            line_spacing: tokens.line_spacing(),
+            // The engine's icon and fold columns stand for the line marker
+            // and folding areas; the gaps of `createNewUILayout` around them
+            // (after the line numbers, after the icons, at the gutter's end)
+            // are one margin before the text.
+            gutter_gap: ij_px(
+                tokens.gutter_gap_after_line_numbers()
+                    + tokens.gutter_gap_after_icons()
+                    + tokens.gutter_end_gap(),
                 cx,
             ),
-            line_spacing: tokens.line_spacing(),
-            gutter_gap: ij_px(tokens.gutter_gap_after_icons(), cx),
-            gutter_outer_margin: ij_px(tokens.gutter_gap_between_areas(), cx),
+            // The empty annotations area and the gap before the numbers.
+            gutter_outer_margin: ij_px(
+                tokens.gutter_empty_annotation_area_width() + tokens.gutter_gap_after_vcs_markers(),
+                cx,
+            ),
+            line_number_min_width: ij_px(tokens.gutter_line_number_min_width(), cx),
         }
     }
 
-    /// The editor font size.
+    /// The size the editor font is drawn at: the nominal size, adjusted so a
+    /// column is a whole number of pixels wide.
     pub fn font_size(&self) -> Pixels {
         self.font_size
     }
@@ -342,38 +415,50 @@ impl EditorMetrics {
         self.gutter_outer_margin
     }
 
-    /// The editor font's metrics height: the rounded ascent plus the rounded
-    /// descent. IntelliJ's line caret is this tall, centered in the line
-    /// (`EditorView` caret height without `fullLineHeightCursor`).
+    /// The editor font's metrics height (`FontMetrics.getHeight`). IntelliJ's
+    /// line caret is this tall, centered in the line (`EditorView` caret
+    /// height without `fullLineHeightCursor`).
     pub fn font_height(&self, window: &Window) -> Pixels {
         let text_system = window.text_system();
         let font_id = text_system.resolve_font(&Self::font());
-        let ascent = text_system.ascent(font_id, self.font_size).as_f32().round();
-        let descent = text_system
-            .descent(font_id, self.font_size)
-            .as_f32()
-            .abs()
-            .round();
         // Measured runtime geometry, as in `line_height`.
-        gpui_kit::px(ascent + descent)
+        gpui_kit::px(java_font_height(
+            text_system.ascent(font_id, self.nominal_font_size),
+            text_system.descent(font_id, self.nominal_font_size),
+        ))
     }
 
     /// IntelliJ's line height: `ceil(fontMetricsHeight * lineSpacing)`
-    /// (`EditorView.getLineHeight`), where the font metrics height is the
-    /// rounded ascent plus the rounded descent.
+    /// (`EditorView.getLineHeight`): 18 * 1.2 rounds up to 22 at
+    /// JetBrains Mono 13.
     pub fn line_height(&self, window: &Window) -> Pixels {
         let text_system = window.text_system();
         let font_id = text_system.resolve_font(&Self::font());
-        let ascent = text_system.ascent(font_id, self.font_size).as_f32().round();
-        let descent = text_system
-            .descent(font_id, self.font_size)
-            .as_f32()
-            .abs()
-            .round();
+        let height = java_font_height(
+            text_system.ascent(font_id, self.nominal_font_size),
+            text_system.descent(font_id, self.nominal_font_size),
+        );
         // Measured runtime geometry: the line box follows the shaped font,
         // which already carries the UI scale through the font size.
-        gpui_kit::px(((ascent + descent) * self.line_spacing).ceil())
+        gpui_kit::px((height * self.line_spacing).ceil())
     }
+}
+
+/// Where `ScrollType.CENTER` scrolls to, as a distance from the top of the
+/// text: `ScrollPositionCalculatorImpl.getVerticalOffset`. The caret line
+/// lands a third of the way down the viewport ("for some historical reasons
+/// … center was actually at the 1/3 of the view rectangle"), or in the
+/// middle when the viewport is too short to keep the line above it visible
+/// (`EditorSettings.getVerticalScrollOffset`, 1 line).
+pub(crate) fn center_scroll_top(caret_top: f32, line_height: f32, viewport_height: f32) -> f32 {
+    let one_third = caret_top - (viewport_height / 3.).floor();
+    let top_bound = caret_top - line_height;
+    let top = if one_third < top_bound {
+        one_third
+    } else {
+        caret_top - ((viewport_height - line_height).max(0.) / 2.).floor()
+    };
+    top.max(0.)
 }
 
 /// The width of the gutter's line-number lane, as the line number renderer
@@ -394,11 +479,21 @@ impl LineNumberLane {
 /// `LINE_NUMBER_ON_CARET_ROW_COLOR`.
 pub struct LineNumbers {
     font_size: Pixels,
+    /// The narrowest lane: room for a breakpoint.
+    min_width: Pixels,
+    /// The document's line count: the lane is as wide as its last number
+    /// (`calcLineNumbersAreaWidth`), where the engine would keep three digits.
+    line_count: usize,
     gap: Pixels,
     color: Hsla,
     active_color: Hsla,
     covered: Rc<dyn Fn(usize) -> bool>,
     lane: LineNumberLane,
+}
+
+/// The number of decimal digits of `number`.
+fn digits(number: usize) -> usize {
+    number.checked_ilog10().map_or(1, |log| log as usize + 1)
 }
 
 impl LineNumbers {
@@ -428,7 +523,8 @@ impl EditorLineNumberRenderer for LineNumbers {
                     .layout_width(font_id, self.font_size, digit)
             })
             .fold(Pixels::ZERO, Pixels::max)
-            * digit_count;
+            * digits(self.line_count.max(1));
+        let width = width.max(self.min_width);
         self.lane.0.set(width);
         (width, self.gap)
     }
@@ -488,6 +584,39 @@ impl EditorLineNumberRenderer for LineNumbers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn digits_counts_decimal_digits() {
+        assert_eq!(digits(1), 1);
+        assert_eq!(digits(62), 2);
+        assert_eq!(digits(100), 3);
+        assert_eq!(digits(99_999), 5);
+    }
+
+    #[test]
+    fn java_font_height_rounds_up_from_a_twentieth() {
+        // JetBrains Mono 13: ascent 13.26, descent 3.9.
+        assert_eq!(
+            java_font_height(gpui_kit::px(13.26), gpui_kit::px(-3.9)),
+            18.
+        );
+        // Just over a whole number rounds up, just under 0.05 does not.
+        assert_eq!(
+            java_font_height(gpui_kit::px(13.06), gpui_kit::px(4.04)),
+            18.
+        );
+    }
+
+    #[test]
+    fn center_puts_the_caret_line_a_third_down() {
+        // Line 25 of a file with 22px lines in a 683px viewport: the caret
+        // line starts at 528, the viewport at 528 - 227.
+        assert_eq!(center_scroll_top(528., 22., 683.), 301.);
+        // Near the top there is nothing to scroll.
+        assert_eq!(center_scroll_top(44., 22., 683.), 0.);
+        // A viewport under three lines centers for real.
+        assert_eq!(center_scroll_top(528., 22., 60.), 509.);
+    }
 
     #[test]
     fn unblend_inverts_the_engine_opacity() {

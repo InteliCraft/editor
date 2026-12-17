@@ -10,7 +10,7 @@ use gpui_kit::{IntoElement, Role, TestSupportExt as _};
 use ij_assets::{IconKey, IjIcon, icons};
 use ij_theme::{ActiveIjTheme as _, IjColor, ij_px, ij_radius};
 
-use crate::style::ui_font_size;
+use crate::style::{label_baseline_padding, ui_font_size};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -210,9 +210,10 @@ impl RenderOnce for EditorTab {
             .flex_row()
             .items_center()
             .h(ij_px(tokens.shape_height(), cx))
-            .pl(ij_px(insets.left + content.left - offset, cx))
-            .pr(ij_px(insets.right + content.right - offset, cx))
-            .gap(ij_px(tokens.icon_text_gap(), cx))
+            // The outline is drawn inside the shape, so the 1px border is
+            // part of the insets.
+            .pl(ij_px(insets.left + content.left - offset - 1, cx))
+            .pr(ij_px(tokens.close_button_gap() - 1, cx))
             .rounded(ij_radius(tokens.shape_arc(), cx))
             .bg(fill)
             .border_1()
@@ -232,6 +233,11 @@ impl RenderOnce for EditorTab {
             .child(
                 div()
                     .whitespace_nowrap()
+                    .when(self.icon.is_some(), |this| {
+                        this.ml(ij_px(tokens.icon_text_gap(), cx))
+                    })
+                    .mr(ij_px(tokens.close_button_gap(), cx))
+                    .pt(label_baseline_padding(tokens.height(), cx))
                     .text_color(name_color)
                     .child(if self.modified {
                         SharedString::from(format!("*{}", self.name))
@@ -340,7 +346,10 @@ impl RenderOnce for EditorTabStrip {
             .items_center()
             .w_full()
             .flex_none()
-            .h(ij_px(tokens.height(), cx))
+            .h(ij_px(
+                tokens.height() + tokens.under_tabs_border_width(),
+                cx,
+            ))
             .bg(tokens.background())
             // The strip is the top of the editor island: keep its corners.
             .when(islands, |this| {

@@ -1,6 +1,6 @@
 [package]
 name = "welcome"
-description = "Intelicraft's Welcome screen"
+description = "Intelicraft Home: the frame shown without a project"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,6 +14,7 @@ ij-assets = { path = "../ij-assets" }
 ij-theme = { path = "../ij-theme" }
 ij-ui = { path = "../ij-ui" }
 project = { path = "../project" }
+workspace = { path = "../workspace" }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

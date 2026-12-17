@@ -1,130 +1,38 @@
 //! [`SettingsDialog`]: the Settings dialog view.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 
 use actions::{ActionId, ActionRegistry, ActiveKeymap, RunAction, display_shortcut};
 use gpui_kit::base::Button as BaseButton;
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{IndexPath, Theme, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action as _, AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable,
-    FontWeight, IntoElement, ScrollStrategy, SharedString, Subscription, TestSupportExt as _,
-    UniformListScrollHandle, Window, div, uniform_list,
+    Action as _, AnyElement, App, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight,
+    HighlightStyle, IntoElement, ScrollStrategy, SharedString, StyledText, Subscription,
+    TestSupportExt as _, UniformListScrollHandle, Window, div, uniform_list,
 };
 use ij_assets::{IconSize, IjIcon, icons};
 use ij_theme::tokens::UI_FONT_SIZE;
 use ij_theme::{ActiveIjTheme as _, IjColor, IjThemeKind, ij_px, ij_px_f, ij_radius};
-use ij_ui::{ActionButton, SearchField, TreeRow};
+use ij_ui::{ActionButton, SearchField};
 
+use crate::page::{ROOTS, SettingsPage};
 use crate::plugins::{PluginState, catalog};
 use crate::store::{SettingsStore, UserSettings, apply_settings};
+use crate::widgets::{CheckBox, PushButton, group_title, ui_font};
 
 /// The key context of the dialog.
 pub const KEY_CONTEXT: &str = "SettingsDialog";
 
-/// A page of the Settings tree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum SettingsPage {
-    /// The "Appearance & Behavior" group.
-    AppearanceBehavior,
-    /// Appearance & Behavior > Appearance: theme, zoom, compact mode.
-    Appearance,
-    /// Keymap: every action and its shortcuts.
-    Keymap,
-    /// The "Editor" group.
-    Editor,
-    /// Editor > General.
-    EditorGeneral,
-    /// Editor > Font.
-    EditorFont,
-    /// Editor > Color Scheme.
-    ColorScheme,
-    /// Plugins: the installed plugins.
-    Plugins,
-    /// Languages & Frameworks.
-    LanguagesFrameworks,
-    /// Tools.
-    Tools,
-}
+/// The UI font sizes the Appearance page offers ("Use custom font").
+pub(crate) const UI_FONT_SIZES: [u32; 12] = [10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28];
 
-/// The tree: top-level pages and their children, in IntelliJ's order.
-const TREE: &[(SettingsPage, &[SettingsPage])] = &[
-    (
-        SettingsPage::AppearanceBehavior,
-        &[SettingsPage::Appearance],
-    ),
-    (SettingsPage::Keymap, &[]),
-    (
-        SettingsPage::Editor,
-        &[
-            SettingsPage::EditorGeneral,
-            SettingsPage::EditorFont,
-            SettingsPage::ColorScheme,
-        ],
-    ),
-    (SettingsPage::Plugins, &[]),
-    (SettingsPage::LanguagesFrameworks, &[]),
-    (SettingsPage::Tools, &[]),
-];
-
-impl SettingsPage {
-    /// The tree text.
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::AppearanceBehavior => "Appearance & Behavior",
-            Self::Appearance => "Appearance",
-            Self::Keymap => "Keymap",
-            Self::Editor => "Editor",
-            Self::EditorGeneral => "General",
-            Self::EditorFont => "Font",
-            Self::ColorScheme => "Color Scheme",
-            Self::Plugins => "Plugins",
-            Self::LanguagesFrameworks => "Languages & Frameworks",
-            Self::Tools => "Tools",
-        }
-    }
-
-    /// A stable id for element ids.
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::AppearanceBehavior => "appearance-behavior",
-            Self::Appearance => "appearance",
-            Self::Keymap => "keymap",
-            Self::Editor => "editor",
-            Self::EditorGeneral => "editor-general",
-            Self::EditorFont => "editor-font",
-            Self::ColorScheme => "color-scheme",
-            Self::Plugins => "plugins",
-            Self::LanguagesFrameworks => "languages-frameworks",
-            Self::Tools => "tools",
-        }
-    }
-
-    /// The group the page is in.
-    pub fn parent(self) -> Option<Self> {
-        TREE.iter()
-            .find(|(_, children)| children.contains(&self))
-            .map(|(parent, _)| *parent)
-    }
-
-    fn children(self) -> &'static [Self] {
-        TREE.iter()
-            .find(|(page, _)| *page == self)
-            .map(|(_, children)| *children)
-            .unwrap_or(&[])
-    }
-}
-
-/// The zoom levels offered, as IntelliJ's View | Appearance | Zoom IDE.
-const ZOOM_LEVELS: [u32; 8] = [80, 90, 100, 110, 125, 150, 175, 200];
-
-type TextSelect = SelectState<Vec<SharedString>>;
+pub(crate) type TextSelect = SelectState<Vec<SharedString>>;
 
 /// One row of the Keymap page.
 struct KeymapRow {
@@ -134,18 +42,31 @@ struct KeymapRow {
     haystack: String,
 }
 
+/// One visible row of the settings tree.
+struct TreeLine {
+    page: SettingsPage,
+    depth: usize,
+    matches: Vec<Range<usize>>,
+}
+
 /// The Settings dialog: a searchable tree on the left, the selected page
 /// under its breadcrumb on the right, and OK / Cancel / Apply.
 ///
-/// Changes stay pending until Apply or OK; Cancel and Escape drop them.
+/// The view is the dialog's 900×700 content; [`crate::open_settings`] hosts
+/// it in an overlay with a title bar. Changes stay pending until Apply or
+/// OK; Cancel and Escape drop them.
 pub struct SettingsDialog {
     focus: FocusHandle,
     search: Entity<InputState>,
     page: SettingsPage,
     expanded: HashSet<SettingsPage>,
-    pending: UserSettings,
-    theme_select: Entity<TextSelect>,
-    zoom_select: Entity<TextSelect>,
+    pub(crate) pending: UserSettings,
+    pub(crate) theme_select: Entity<TextSelect>,
+    pub(crate) ui_size_select: Entity<TextSelect>,
+    /// "Use custom font": the UI font size differs from the default.
+    pub(crate) custom_font: bool,
+    /// Options the page shows that Intelicraft does not act on yet, by id.
+    pub(crate) options: HashMap<&'static str, bool>,
     font_select: Entity<TextSelect>,
     font_size: Entity<InputState>,
     line_height: Entity<InputState>,
@@ -169,10 +90,6 @@ fn index_of(items: &[SharedString], value: &str) -> Option<IndexPath> {
         .iter()
         .position(|item| item.as_ref() == value)
         .map(IndexPath::new)
-}
-
-fn zoom_label(percent: u32) -> SharedString {
-    format!("{percent}%").into()
 }
 
 fn number_text(value: f32) -> SharedString {
@@ -199,14 +116,17 @@ impl SettingsDialog {
         let theme_index = index_of(&themes, &pending.appearance.theme);
         let theme_select = cx.new(|cx| SelectState::new(themes, theme_index, window, cx));
 
-        let zooms: Vec<SharedString> = ZOOM_LEVELS.iter().map(|z| zoom_label(*z)).collect();
-        let current_zoom = (pending.appearance.ui_font_size / UI_FONT_SIZE as f32 * 100.).round();
-        let zoom_index = ZOOM_LEVELS
+        let sizes: Vec<SharedString> = UI_FONT_SIZES
+            .iter()
+            .map(|size| SharedString::from(size.to_string()))
+            .collect();
+        let size_index = UI_FONT_SIZES
             .iter()
             .enumerate()
-            .min_by_key(|(_, level)| (**level as f32 - current_zoom).abs() as u32)
+            .min_by_key(|(_, size)| (**size as f32 - pending.appearance.ui_font_size).abs() as u32)
             .map(|(index, _)| IndexPath::new(index));
-        let zoom_select = cx.new(|cx| SelectState::new(zooms, zoom_index, window, cx));
+        let ui_size_select = cx.new(|cx| SelectState::new(sizes, size_index, window, cx));
+        let custom_font = (pending.appearance.ui_font_size - UI_FONT_SIZE as f32).abs() > 0.01;
 
         let mut fonts: Vec<SharedString> = vec![ij_assets::EDITOR_FONT_FAMILY.into()];
         let mut system = cx.text_system().all_font_names();
@@ -253,13 +173,13 @@ impl SettingsDialog {
                 },
             ),
             cx.subscribe(
-                &zoom_select,
+                &ui_size_select,
                 |this, _, event: &SelectEvent<Vec<SharedString>>, cx| {
-                    let SelectEvent::Confirm(Some(zoom)) = event else {
+                    let SelectEvent::Confirm(Some(size)) = event else {
                         return;
                     };
-                    if let Ok(percent) = zoom.trim_end_matches('%').parse::<f32>() {
-                        this.pending.appearance.ui_font_size = UI_FONT_SIZE as f32 * percent / 100.;
+                    if let Ok(size) = size.parse::<f32>() {
+                        this.pending.appearance.ui_font_size = size;
                         cx.notify();
                     }
                 },
@@ -303,14 +223,12 @@ impl SettingsDialog {
             focus: cx.focus_handle(),
             search,
             page,
-            expanded: TREE
-                .iter()
-                .filter(|(_, children)| !children.is_empty())
-                .map(|(page, _)| *page)
-                .collect(),
+            expanded: page.path().into_iter().collect(),
             pending,
             theme_select,
-            zoom_select,
+            ui_size_select,
+            custom_font,
+            options: crate::appearance::default_options(),
             font_select,
             font_size,
             line_height,
@@ -347,11 +265,13 @@ impl SettingsDialog {
         self.page
     }
 
-    /// Shows `page`, expanding its group.
+    /// Shows `page`, expanding its groups.
     pub fn select_page(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         self.page = page;
-        if let Some(parent) = page.parent() {
-            self.expanded.insert(parent);
+        let mut parent = page.parent();
+        while let Some(group) = parent {
+            self.expanded.insert(group);
+            parent = group.parent();
         }
         cx.notify();
     }
@@ -379,8 +299,8 @@ impl SettingsDialog {
             .collect()
     }
 
-    /// Applies the pending settings: the theme, density and zoom change at
-    /// once, the editor font is published, and the file is saved.
+    /// Applies the pending settings: the theme, density and UI font size
+    /// change at once, the editor font is published, and the file is saved.
     pub fn apply(&mut self, cx: &mut Context<Self>) {
         if let Err(error) = apply_settings(self.pending.clone(), cx) {
             eprintln!("intelicraft: cannot save settings: {error:#}");
@@ -388,7 +308,7 @@ impl SettingsDialog {
         cx.notify();
     }
 
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.dialog {
             Some(dialog) => window.close_dialog_by_id(dialog, cx),
             None => window.close_dialog(cx),
@@ -400,10 +320,10 @@ impl SettingsDialog {
         if !query.is_empty() {
             // Select the first matching page, as IntelliJ's settings search
             // does.
-            if let Some((page, _, _)) = self.visible_tree(&query).first()
-                && !page_matches(self.page, &query)
+            if let Some(line) = self.visible_tree(&query).first()
+                && page_match(self.page, &query).is_none()
             {
-                self.page = *page;
+                self.page = line.page;
             }
         }
         cx.notify();
@@ -423,32 +343,58 @@ impl SettingsDialog {
         cx.notify();
     }
 
-    /// The tree rows shown for `query`: page, depth, matched byte ranges.
-    fn visible_tree(&self, query: &str) -> Vec<(SettingsPage, usize, Vec<std::ops::Range<usize>>)> {
-        let mut rows = Vec::new();
-        for (page, children) in TREE {
-            let own = page_match(*page, query);
-            let child_rows: Vec<_> = children
-                .iter()
-                .filter_map(|child| {
-                    let found = page_match(*child, query);
-                    (query.is_empty() || found.is_some() || own.is_some())
-                        .then(|| (*child, 1, found.unwrap_or_default()))
-                })
-                .collect();
-            if query.is_empty() || own.is_some() || !child_rows.is_empty() {
-                rows.push((*page, 0, own.unwrap_or_default()));
-                if query.is_empty() && !self.expanded.contains(page) {
-                    continue;
+    /// The tree rows shown for `query`.
+    fn visible_tree(&self, query: &str) -> Vec<TreeLine> {
+        let mut lines = Vec::new();
+        for page in ROOTS {
+            self.collect_lines(*page, 0, query, false, &mut lines);
+        }
+        lines
+    }
+
+    /// Adds `page` and its shown descendants. While searching, a page shows
+    /// when it, a group above it, or a page under it matches.
+    fn collect_lines(
+        &self,
+        page: SettingsPage,
+        depth: usize,
+        query: &str,
+        ancestor_matches: bool,
+        lines: &mut Vec<TreeLine>,
+    ) -> bool {
+        let own = page_match(page, query);
+        let matches = ancestor_matches || own.is_some();
+        let at = lines.len();
+        let mut children = Vec::new();
+        let mut any_child = false;
+        if query.is_empty() {
+            if self.expanded.contains(&page) {
+                for child in page.children() {
+                    self.collect_lines(*child, depth + 1, query, false, &mut children);
                 }
-                rows.extend(child_rows);
+            }
+        } else {
+            for child in page.children() {
+                any_child |= self.collect_lines(*child, depth + 1, query, matches, &mut children);
             }
         }
-        rows
+        let shown = query.is_empty() || matches || any_child;
+        if shown {
+            lines.insert(
+                at,
+                TreeLine {
+                    page,
+                    depth,
+                    matches: own.unwrap_or_default(),
+                },
+            );
+            lines.extend(children);
+        }
+        shown
     }
 }
 
-fn page_match(page: SettingsPage, query: &str) -> Option<Vec<std::ops::Range<usize>>> {
+fn page_match(page: SettingsPage, query: &str) -> Option<Vec<Range<usize>>> {
     if query.is_empty() {
         return None;
     }
@@ -456,10 +402,6 @@ fn page_match(page: SettingsPage, query: &str) -> Option<Vec<std::ops::Range<usi
     title
         .find(query)
         .map(|start| std::iter::once(start..start + query.len()).collect())
-}
-
-fn page_matches(page: SettingsPage, query: &str) -> bool {
-    page_match(page, query).is_some()
 }
 
 fn keymap_rows(cx: &App) -> Vec<KeymapRow> {
@@ -517,131 +459,34 @@ fn keymap_rows(cx: &App) -> Vec<KeymapRow> {
     rows
 }
 
-fn ui_font(offset: i32, cx: &App) -> gpui_kit::Pixels {
-    ij_px(UI_FONT_SIZE + offset, cx)
-}
-
-type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-
-/// An IntelliJ push button (`DarculaButtonUI`), plain or default.
-#[derive(IntoElement)]
-struct PushButton {
-    id: ElementId,
-    label: SharedString,
-    default: bool,
-    disabled: bool,
-    on_click: Option<ClickHandler>,
-}
-
-impl PushButton {
-    fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
-        Self {
-            id: id.into(),
-            label: label.into(),
-            default: false,
-            disabled: false,
-            on_click: None,
-        }
-    }
-
-    fn default_button(mut self) -> Self {
-        self.default = true;
-        self
-    }
-
-    fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-
-    fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_click = Some(Box::new(handler));
-        self
-    }
-}
-
-impl RenderOnce for PushButton {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let tokens = *cx.ij_tokens().button();
-        let component = *cx.ij_tokens().component();
-        let margin = cx.ij_tokens().welcome().button_insets();
-        let (background, foreground, border, focus) = if self.disabled {
-            (
-                IjColor::TRANSPARENT,
-                tokens.disabled_foreground(),
-                tokens.disabled_border_color(),
-                component.focus_color(),
-            )
-        } else if self.default {
-            (
-                tokens.default_background(),
-                tokens.default_foreground(),
-                tokens.default_border_color(),
-                tokens.default_focus_color(),
-            )
-        } else {
-            (
-                tokens.background(),
-                tokens.foreground(),
-                tokens.border_color(),
-                component.focus_color(),
-            )
-        };
-        let on_click = self.on_click;
-        let disabled = self.disabled;
-        BaseButton::new(self.id)
-            .accessibility_label(self.label.clone())
-            .disabled(disabled)
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .h(ij_px(tokens.minimum_size().height, cx))
-            .min_w(ij_px(tokens.minimum_size().width, cx))
-            .pl(ij_px(margin.left, cx))
-            .pr(ij_px(margin.right, cx))
-            .rounded(ij_radius(tokens.arc(), cx))
-            .border_1()
-            .border_color(border)
-            .bg(background)
-            .text_color(foreground)
-            .text_size(ui_font(0, cx))
-            .whitespace_nowrap()
-            .focus_visible(move |style| style.border_color(focus))
-            .on_click(move |event, window, cx| {
-                if !disabled && let Some(handler) = &on_click {
-                    handler(event, window, cx);
-                }
-            })
-            .child(self.label)
-    }
+/// `text` with the search matches highlighted (`SpeedSearchUtil`).
+fn highlighted(text: &'static str, matches: &[Range<usize>], cx: &App) -> StyledText {
+    let text_tokens = cx.ij_tokens().text();
+    let style = HighlightStyle {
+        background_color: Some(text_tokens.search_match_background().into()),
+        color: Some(text_tokens.search_match_foreground().into()),
+        ..HighlightStyle::default()
+    };
+    let highlights: Vec<_> = matches
+        .iter()
+        .filter(|range| range.end <= text.len() && range.start < range.end)
+        .map(|range| (range.clone(), style))
+        .collect();
+    StyledText::new(text).with_highlights(highlights)
 }
 
 impl SettingsDialog {
-    fn render_title(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = *cx.ij_tokens().settings();
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .flex_none()
-            .h(ij_px(tokens.title_height(), cx))
-            .pl(ij_px(tokens.title_inset(), cx))
-            .pr(ij_px(tokens.title_inset() / 2, cx))
-            .child(div().flex_1().child("Settings"))
-            .child(
-                ActionButton::new("settings-close", icons::general::CLOSE)
-                    .tooltip("Close")
-                    .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
-            )
-    }
-
     fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = *cx.ij_tokens().settings();
         let insets = tokens.search_insets();
+        let outer = tokens.control_outer_inset();
         let query = self.search.read(cx).value().to_lowercase();
-        let rows = self.visible_tree(&query);
+        let lines = self.visible_tree(&query);
         let searching = !query.is_empty();
+        // The settings tree keeps its active selection while the search
+        // field has the focus.
+        let selection = tokens.tree_selection_background();
+        let chevron_width = tokens.tree_text_inset() - tokens.tree_chevron_inset();
         div()
             .id("settings-tree")
             .flex()
@@ -651,11 +496,15 @@ impl SettingsDialog {
             .child(
                 div()
                     .flex_none()
-                    .pt(ij_px(insets.top, cx))
-                    .pb(ij_px(insets.bottom, cx))
-                    .pl(ij_px(insets.left, cx))
-                    .pr(ij_px(insets.right, cx))
-                    .child(SearchField::new(&self.search)),
+                    .pt(ij_px(insets.top + outer, cx))
+                    .pb(ij_px(insets.bottom + outer, cx))
+                    .pl(ij_px(insets.left + outer, cx))
+                    .pr(ij_px(insets.right + outer, cx))
+                    .child(
+                        div()
+                            .h(ij_px(tokens.search_field_height(), cx))
+                            .child(SearchField::new(&self.search)),
+                    ),
             )
             .child(
                 div()
@@ -663,48 +512,75 @@ impl SettingsDialog {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .pt(ij_px(tokens.tree_top_inset(), cx))
-                    .px(ij_px(insets.left, cx))
-                    .children(rows.into_iter().map(|(page, depth, matches)| {
+                    .children(lines.into_iter().map(|line| {
+                        let page = line.page;
                         let expandable = !page.children().is_empty();
                         let expanded = searching || self.expanded.contains(&page);
+                        let selected = page == self.page;
+                        let chevron = expandable.then(|| {
+                            div()
+                                .id(SharedString::from(format!("settings-toggle-{}", page.id())))
+                                .flex()
+                                .items_center()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if !this.expanded.remove(&page) {
+                                        this.expanded.insert(page);
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(IjIcon::new(if expanded {
+                                    icons::general::CHEVRON_DOWN
+                                } else {
+                                    icons::general::CHEVRON_RIGHT
+                                }))
+                        });
                         div()
                             .id(SharedString::from(format!("settings-node-{}", page.id())))
                             .test_support()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .flex_none()
+                            .w_full()
+                            .h(ij_px(tokens.tree_row_height(), cx))
+                            .pl(ij_px(
+                                tokens.tree_chevron_inset()
+                                    + tokens.tree_indent() * line.depth as i32,
+                                cx,
+                            ))
+                            .pr(ij_px(tokens.tree_marker_inset(), cx))
+                            .whitespace_nowrap()
+                            .when(selected, |this| this.bg(selection))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select_page(page, cx);
                             }))
                             .child(
-                                TreeRow::new(
-                                    SharedString::from(format!("settings-page-{}", page.id())),
-                                    page.title(),
-                                )
-                                .depth(depth)
-                                .expandable(expandable)
-                                .expanded(expanded)
-                                .selected(page == self.page)
-                                .matches(matches)
-                                .on_toggle(cx.listener(
-                                    move |this, _, _, cx| {
-                                        if !this.expanded.remove(&page) {
-                                            this.expanded.insert(page);
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .w(ij_px(chevron_width, cx))
+                                    .children(chevron),
                             )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(highlighted(page.title(), &line.matches, cx)),
+                            )
+                            .when(page.is_project_level(), |this| {
+                                this.child(IjIcon::new(icons::general::PROJECT_CONFIGURABLE))
+                            })
                     })),
             )
     }
 
     fn render_banner(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = *cx.ij_tokens().settings();
-        let insets = tokens.banner_insets();
-        let mut crumbs: Vec<SettingsPage> = Vec::new();
-        if let Some(parent) = self.page.parent() {
-            crumbs.push(parent);
-        }
-        crumbs.push(self.page);
+        let crumbs = self.page.path();
         let last = crumbs.len() - 1;
         div()
             .id("settings-banner")
@@ -712,101 +588,54 @@ impl SettingsDialog {
             .flex_row()
             .items_center()
             .flex_none()
-            .pt(ij_px(insets.top, cx))
-            .pb(ij_px(insets.bottom, cx))
-            .pl(ij_px(insets.left + tokens.crumb_inset(), cx))
-            .pr(ij_px(insets.right, cx))
-            .gap(ij_px(tokens.label_gap(), cx))
-            .font_weight(FontWeight::BOLD)
-            .children(crumbs.into_iter().enumerate().flat_map(|(index, page)| {
-                let mut parts = vec![div().child(page.title()).into_any_element()];
-                if index < last {
-                    parts.push(
-                        IjIcon::new(icons::general::CHEVRON_RIGHT)
-                            .size(IconSize::Small)
-                            .into_any_element(),
-                    );
-                }
-                parts
-            }))
-    }
-
-    fn form_row(&self, label: &'static str, control: AnyElement, cx: &App) -> AnyElement {
-        let tokens = *cx.ij_tokens().settings();
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(ij_px(tokens.label_gap(), cx))
-            .child(div().flex_none().child(label))
-            .child(control)
-            .into_any_element()
-    }
-
-    fn group_title(&self, title: &'static str, cx: &App) -> AnyElement {
-        let tokens = *cx.ij_tokens().settings();
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(ij_px(tokens.label_gap(), cx))
-            .mt(ij_px(tokens.group_gap() - tokens.row_gap(), cx))
+            .h(ij_px(tokens.banner_height(), cx))
+            .pl(ij_px(tokens.banner_text_inset(), cx))
+            .pr(ij_px(tokens.banner_toolbar_inset(), cx))
             .child(
                 div()
-                    .flex_none()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            )
-            .child(
-                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
                     .flex_1()
-                    .h(ij_px_f(1., cx))
-                    .bg(cx.ij_tokens().separator().color()),
-            )
-            .into_any_element()
-    }
-
-    fn render_appearance(&self, cx: &mut Context<Self>) -> AnyElement {
-        let tokens = *cx.ij_tokens().settings();
-        let combo = ij_px(tokens.combo_width(), cx);
-        let compact = self.pending.appearance.compact;
-        div()
-            .flex()
-            .flex_col()
-            .gap(ij_px(tokens.row_gap(), cx))
-            .child(
-                self.form_row(
-                    "Theme:",
-                    div()
-                        .w(combo)
-                        .child(Select::new(&self.theme_select).id("settings-theme"))
-                        .into_any_element(),
-                    cx,
-                ),
+                    .min_w_0()
+                    .gap(ij_px(tokens.label_gap(), cx))
+                    .font_weight(FontWeight::MEDIUM)
+                    .whitespace_nowrap()
+                    .children(crumbs.into_iter().enumerate().flat_map(|(index, page)| {
+                        let mut parts = vec![div().child(page.title()).into_any_element()];
+                        if index < last {
+                            parts.push(
+                                IjIcon::new(icons::general::CHEVRON_RIGHT)
+                                    .size(IconSize::Small)
+                                    .into_any_element(),
+                            );
+                        }
+                        parts
+                    })),
             )
             .child(
-                self.form_row(
-                    "Zoom:",
-                    div()
-                        .w(combo / 2.)
-                        .child(Select::new(&self.zoom_select).id("settings-zoom"))
-                        .into_any_element(),
-                    cx,
-                ),
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_none()
+                    .items_center()
+                    .gap(ij_px(tokens.button_gap() / 3, cx))
+                    .child(
+                        ActionButton::new("settings-back", icons::general::LEFT)
+                            .tooltip("Back")
+                            .disabled(true),
+                    )
+                    .child(
+                        ActionButton::new("settings-forward", icons::general::RIGHT)
+                            .tooltip("Forward")
+                            .disabled(true),
+                    )
+                    .child(
+                        ActionButton::new("settings-pin", icons::general::PIN)
+                            .tooltip("Keep the Dialog Open")
+                            .selected(true),
+                    ),
             )
-            .child(self.group_title("UI Options", cx))
-            .child(
-                div().pl(ij_px(tokens.group_indent(), cx)).child(
-                    Checkbox::new("settings-compact")
-                        .checked(compact)
-                        .label("Use compact mode")
-                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                            this.pending.appearance.compact = *checked;
-                            cx.notify();
-                        })),
-                ),
-            )
-            .into_any_element()
     }
 
     fn render_font(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -819,37 +648,31 @@ impl SettingsDialog {
             .flex()
             .flex_col()
             .gap(ij_px(tokens.row_gap(), cx))
-            .child(
-                self.form_row(
-                    "Font:",
-                    div()
-                        .w(combo)
-                        .child(Select::new(&self.font_select).id("settings-font"))
-                        .into_any_element(),
-                    cx,
-                ),
-            )
-            .child(
-                self.form_row(
-                    "Size:",
-                    div()
-                        .w(combo / 3.)
-                        .child(Input::new(&self.font_size).id("settings-font-size"))
-                        .into_any_element(),
-                    cx,
-                ),
-            )
-            .child(
-                self.form_row(
-                    "Line height:",
-                    div()
-                        .w(combo / 3.)
-                        .child(Input::new(&self.line_height).id("settings-line-height"))
-                        .into_any_element(),
-                    cx,
-                ),
-            )
-            .child(self.group_title("Preview", cx))
+            .child(form_row(
+                "Font:",
+                div()
+                    .w(combo)
+                    .child(Select::new(&self.font_select).id("settings-font"))
+                    .into_any_element(),
+                cx,
+            ))
+            .child(form_row(
+                "Size:",
+                div()
+                    .w(combo / 3.)
+                    .child(Input::new(&self.font_size).id("settings-font-size"))
+                    .into_any_element(),
+                cx,
+            ))
+            .child(form_row(
+                "Line height:",
+                div()
+                    .w(combo / 3.)
+                    .child(Input::new(&self.line_height).id("settings-line-height"))
+                    .into_any_element(),
+                cx,
+            ))
+            .child(group_title("Preview", cx))
             .child(
                 div()
                     .p(ij_px(tokens.group_indent() / 2, cx))
@@ -883,16 +706,14 @@ impl SettingsDialog {
             .flex_col()
             .size_full()
             .gap(ij_px(tokens.row_gap(), cx))
-            .child(
-                self.form_row(
-                    "Keymap:",
-                    div()
-                        .text_color(text.foreground())
-                        .child(name)
-                        .into_any_element(),
-                    cx,
-                ),
-            )
+            .child(form_row(
+                "Keymap:",
+                div()
+                    .text_color(text.foreground())
+                    .child(name)
+                    .into_any_element(),
+                cx,
+            ))
             .child(
                 div()
                     .w(ij_px(tokens.combo_width(), cx) * 1.5)
@@ -1022,11 +843,10 @@ impl SettingsDialog {
                             }),
                     )
                     .child(
-                        Checkbox::new(ElementId::from(SharedString::from(format!(
+                        CheckBox::new(ElementId::from(SharedString::from(format!(
                             "plugin-enabled-{id}"
                         ))))
                         .checked(enabled)
-                        .accessibility_label(format!("Enable {}", plugin.name()))
                         .on_click(cx.listener(
                             move |this, checked: &bool, _, cx| {
                                 this.toggle_plugin(&toggle_id, *checked, cx);
@@ -1053,21 +873,25 @@ impl SettingsDialog {
         cx.notify();
     }
 
+    /// A group page: links to the pages under it, as IntelliJ shows for a
+    /// configurable without its own UI.
     fn render_group_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let tokens = *cx.ij_tokens().settings();
         let text = *cx.ij_tokens().text();
-        let children = self.page.children();
-        if children.is_empty() {
-            return empty_state("Nothing to configure here yet", cx);
-        }
         div()
             .flex()
             .flex_col()
             .gap(ij_px(tokens.row_gap(), cx))
-            .children(children.iter().map(|child| {
+            .child(
+                div()
+                    .text_color(text.info_foreground())
+                    .child("Use the pages under this node to configure the settings:"),
+            )
+            .children(self.page.children().iter().map(|child| {
                 let page = *child;
                 div()
                     .id(SharedString::from(format!("settings-link-{}", page.id())))
+                    .pl(ij_px(tokens.group_indent(), cx))
                     .text_color(text.link_foreground())
                     .cursor_pointer()
                     .hover(|style| style.text_color(text.link_hover_foreground()))
@@ -1083,8 +907,8 @@ impl SettingsDialog {
             SettingsPage::EditorFont => self.render_font(cx),
             SettingsPage::Keymap => self.render_keymap(cx),
             SettingsPage::Plugins => self.render_plugins(cx),
-            SettingsPage::AppearanceBehavior | SettingsPage::Editor => self.render_group_page(cx),
-            _ => empty_state("Nothing to configure here yet", cx),
+            page if !page.children().is_empty() => self.render_group_page(cx),
+            page => placeholder_page(page, cx),
         }
     }
 
@@ -1092,19 +916,19 @@ impl SettingsDialog {
         let tokens = *cx.ij_tokens().settings();
         let button = *cx.ij_tokens().button();
         let insets = tokens.south_insets();
+        let outer = tokens.control_outer_inset();
         let modified = self.is_modified(cx);
-        let help_size = ij_px(button.minimum_size().height, cx);
         div()
             .flex()
             .flex_row()
             .items_center()
             .flex_none()
-            .border_t_1()
-            .border_color(tokens.south_divider_color())
-            .pt(ij_px(insets.top, cx))
-            .pb(ij_px(insets.bottom, cx))
-            .pl(ij_px(insets.left, cx))
-            .pr(ij_px(insets.right, cx))
+            .border_t(ij_px_f(1., cx))
+            .border_color(tokens.divider_color())
+            .pt(ij_px(insets.top + outer, cx))
+            .pb(ij_px(insets.bottom + outer, cx))
+            .pl(ij_px(insets.left + outer, cx))
+            .pr(ij_px(insets.right + outer, cx))
             .gap(ij_px(tokens.button_gap(), cx))
             .child(
                 BaseButton::new("settings-help")
@@ -1112,9 +936,9 @@ impl SettingsDialog {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(help_size)
+                    .size(ij_px(tokens.help_button_size(), cx))
                     .rounded_full()
-                    .border_1()
+                    .border(ij_px_f(1., cx))
                     .border_color(button.border_color())
                     .bg(button.background())
                     .on_click(|_, window, cx| {
@@ -1156,6 +980,19 @@ impl SettingsDialog {
     }
 }
 
+/// A label and its control on one row.
+pub(crate) fn form_row(label: &'static str, control: AnyElement, cx: &App) -> AnyElement {
+    let tokens = *cx.ij_tokens().settings();
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(ij_px(tokens.label_gap(), cx))
+        .child(div().flex_none().child(label))
+        .child(control)
+        .into_any_element()
+}
+
 fn empty_state(message: &'static str, cx: &App) -> AnyElement {
     div()
         .flex()
@@ -1166,13 +1003,28 @@ fn empty_state(message: &'static str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// A page Intelicraft has no settings for yet: its title as a group and a
+/// comment, the way IntelliJ shows a configurable whose plugin is missing.
+fn placeholder_page(page: SettingsPage, cx: &App) -> AnyElement {
+    let tokens = *cx.ij_tokens().settings();
+    div()
+        .flex()
+        .flex_col()
+        .child(group_title(page.title(), cx))
+        .child(
+            div()
+                .pl(ij_px(tokens.check_box_indent(), cx))
+                .text_color(cx.ij_tokens().text().info_foreground())
+                .child("Intelicraft does not have these settings yet."),
+        )
+        .into_any_element()
+}
+
 impl Render for SettingsDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = *cx.ij_tokens().settings();
         let size = tokens.dialog_size();
-        let width = ij_px(size.width, cx).min(window.viewport_size().width);
-        let side =
-            (width * tokens.side_panel_proportion()).max(ij_px(tokens.side_panel_min_width(), cx));
+        let side = ij_px(tokens.side_panel_width(), cx);
         let content = tokens.content_insets();
         div()
             .id("settings-dialog")
@@ -1187,22 +1039,19 @@ impl Render for SettingsDialog {
             .font_family(ij_assets::UI_FONT_FAMILY)
             .text_size(ui_font(0, cx))
             .text_color(cx.ij_tokens().text().foreground())
-            .child(self.render_title(cx))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .flex_1()
                     .min_h_0()
-                    .border_t_1()
-                    .border_color(tokens.south_divider_color())
                     .child(
                         div()
                             .flex_none()
                             .w(side)
                             .h_full()
-                            .border_r_1()
-                            .border_color(tokens.south_divider_color())
+                            .border_r(ij_px_f(1., cx))
+                            .border_color(tokens.divider_color())
                             .child(self.render_tree(cx)),
                     )
                     .child(
@@ -1213,16 +1062,17 @@ impl Render for SettingsDialog {
                             .min_w_0()
                             .child(self.render_banner(cx))
                             .child(
-                                div()
-                                    .id("settings-page")
-                                    .flex_1()
-                                    .min_h_0()
-                                    .overflow_y_scroll()
-                                    .pt(ij_px(content.top, cx))
-                                    .pb(ij_px(content.bottom, cx))
-                                    .pl(ij_px(content.left, cx))
-                                    .pr(ij_px(content.right, cx))
-                                    .child(self.render_page(cx)),
+                                div().flex_1().min_h_0().overflow_hidden().child(
+                                    div()
+                                        .id("settings-page")
+                                        .size_full()
+                                        .overflow_y_scroll()
+                                        .pt(ij_px(tokens.page_top_inset(), cx))
+                                        .pb(ij_px(content.bottom, cx))
+                                        .pl(ij_px(content.left, cx))
+                                        .pr(ij_px(content.right, cx))
+                                        .child(self.render_page(cx)),
+                                ),
                             ),
                     ),
             )

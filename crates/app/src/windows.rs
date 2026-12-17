@@ -6,9 +6,8 @@ use anyhow::Result;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Entity, PathPromptOptions, SharedString, Task,
-    TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions,
+    TaskExt as _,
 };
-use ij_theme::{ActiveIjTheme as _, ij_px};
 use plugin_host::{Notification, NotificationKind};
 use project::RecentProjects;
 use welcome::{WelcomeEvent, WelcomeView};
@@ -43,7 +42,9 @@ pub fn project_workspace(root: &Path, window: &mut Window, cx: &mut App) -> Enti
     // Restored tabs are built while the workspace is; they ask for this.
     Intelicraft::set_window_project(handle, TabProject::new(name.clone(), root), cx);
 
-    let mut info = ProjectInfo::new(name.clone(), root).run_configuration(name.clone());
+    // No run configuration: the Run widget offers the current file, as in a
+    // project IntelliJ has no run configurations for.
+    let mut info = ProjectInfo::new(name.clone(), root);
     if let Some(branch) = git_branch(root) {
         info = info.branch(branch);
     }
@@ -119,21 +120,13 @@ pub(crate) fn prompt_for_project(cx: &mut App) {
     .detach();
 }
 
-/// Opens the Welcome window. Choosing a project there opens its window and
-/// closes the Welcome window, as IntelliJ does.
+/// Opens the Home window (Intelicraft Home), a normal frame of the project
+/// window's size, as IntelliJ opens its Home. Choosing a project there opens
+/// its window and closes the Home window, as IntelliJ does.
 pub fn open_welcome(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<WelcomeView>)>> {
-    let frame = cx.ij_tokens().welcome().frame_size();
-    let size = gpui_kit::size(ij_px(frame.width, cx), ij_px(frame.height, cx));
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size, cx)),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Welcome to Intelicraft".into()),
-            ..TitlebarOptions::default()
-        }),
-        app_id: Some("intelicraft".into()),
-        ..WindowOptions::default()
-    };
+    let options = workspace::window_options(cx);
     gpui_kit::open_window(options, cx, |window, cx| {
+        window.set_window_title(welcome::HOME_NAME);
         let handle = window.window_handle();
         let view = cx.new(|cx| WelcomeView::new(window, cx));
         cx.subscribe(&view, move |_, event: &WelcomeEvent, cx| {
@@ -186,6 +179,23 @@ fn on_welcome_event(welcome: AnyWindowHandle, event: &WelcomeEvent, cx: &mut App
                     cx.update(|cx| {
                         on_welcome_event(welcome, &WelcomeEvent::OpenProject(path), cx);
                     });
+                }
+            })
+            .detach();
+        }
+        // A file opens in a window for its folder.
+        WelcomeEvent::OpenFile(path) => {
+            let Some(folder) = path.parent().map(Path::to_path_buf) else {
+                return;
+            };
+            let file = path.clone();
+            let opened = open_project(folder, cx);
+            cx.spawn(async move |cx| {
+                if let Ok((window, workspace)) = opened.await {
+                    let _ = window.update(cx, |_, window, cx| {
+                        crate::open_file(&workspace, &file, window, cx);
+                    });
+                    let _ = welcome.update(cx, |_, window, _| window.remove_window());
                 }
             })
             .detach();

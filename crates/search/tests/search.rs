@@ -307,3 +307,80 @@ async fn a_keystroke_cancels_the_running_search(cx: &mut TestAppContext) {
         Some("ab")
     );
 }
+
+/// A project of two files under the system temp folder.
+struct TempProject {
+    root: std::path::PathBuf,
+}
+
+impl TempProject {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir()
+            .join(format!("intelicraft-search-test-{}", std::process::id()))
+            .join(name);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("src/store.rs"),
+            "struct Store;\n\nfn store() {}\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("README.md"), "# A key-value STORE\n").unwrap();
+        Self { root }
+    }
+}
+
+impl Drop for TempProject {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.root).ok();
+    }
+}
+
+impl search::FileProvider for TempProject {
+    fn files(&self, _: &App) -> std::sync::Arc<[search::FileEntry]> {
+        vec![
+            search::FileEntry::new(self.root.join("README.md"), ""),
+            search::FileEntry::new(self.root.join("src/store.rs"), "src"),
+        ]
+        .into()
+    }
+
+    fn recent_files(&self, _: &App) -> Vec<search::FileEntry> {
+        Vec::new()
+    }
+
+    fn open(&self, _: &std::path::Path, _: &mut Window, _: &mut App) {}
+}
+
+#[gpui_kit::test]
+async fn text_and_files_show_in_one_list_with_the_project(cx: &mut TestAppContext) {
+    setup(cx);
+    let project = Rc::new(TempProject::new("inventory"));
+    cx.update(|cx| search::set_file_provider(project.clone(), cx));
+    let handle = open_window(cx).await;
+    win(cx, handle, |window, cx| {
+        search::open_search_with_query(SearchTab::All, "store", window, cx);
+    });
+    settle(cx);
+    let view = popup(cx, handle).expect("popup is open");
+    let results = cx.read(|cx| view.read(cx).results());
+    let files = results.iter().find(|(id, _)| id == "files").expect("files");
+    assert_eq!(files.1, [SharedString::from("store.rs")]);
+    let text = results.iter().find(|(id, _)| id == "text").expect("text");
+    // Every line with the pattern, ignoring case, in file order.
+    assert_eq!(
+        text.1,
+        [
+            SharedString::from("# A key-value STORE"),
+            SharedString::from("struct Store;"),
+            SharedString::from("fn store() {}"),
+        ]
+    );
+    // The project's name for a file, from its path and directory.
+    let entry = search::FileEntry::new(project.root.join("src/store.rs"), "src");
+    assert_eq!(entry.project_name().as_deref(), Some("inventory"));
+    // The selected file's path is in the footer.
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("se-open-in-right-split").is_some());
+    });
+}

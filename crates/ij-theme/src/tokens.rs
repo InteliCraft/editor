@@ -71,6 +71,16 @@ struct Source<'a> {
 }
 
 impl Source<'_> {
+    /// A color of the theme's icon `ColorPalette` (the ids drawn into the
+    /// expUI control icons, such as `Checkbox.Background.Default`), or
+    /// `default`.
+    fn icon_palette_color(&self, key: &str, default: IjColor) -> IjColor {
+        self.theme
+            .icon_palette()
+            .find(|(name, _)| *name == key)
+            .map_or(default, |(_, color)| color)
+    }
+
     /// `new JBColor(light, dark)` from `0xRRGGBB` values.
     fn pick(&self, light: u32, dark: u32) -> IjColor {
         IjColor::from_rgb_u32(if self.theme.is_dark() { dark } else { light })
@@ -198,6 +208,13 @@ token_group! {
         /// `MainWindow.background`, default `JBColor.PanelBackground`
         /// (`IslandsUICustomization.getMainBackgroundColor`).
         background: IjColor,
+        /// The line around a client-side decorated frame on Linux: the width
+        /// of `Window.undecorated.border` ("1,1,1,1,#5A5D63" in the New UI
+        /// themes; JBUI `CurrentTheme.Window.getBorder`). 0 when the theme
+        /// sets no such border.
+        frame_border_width: i32,
+        /// The color of `Window.undecorated.border`.
+        frame_border_color: IjColor,
     }
 }
 
@@ -229,8 +246,40 @@ token_group! {
         /// `MainToolbar.Button.arc`, default 12 (JBUI `MainToolbar.Button`).
         button_arc: i32,
         /// `MainToolbar.Icon.insets`, default empty (JBUI
-        /// `Toolbar.mainToolbarButtonInsets`).
+        /// `Toolbar.mainToolbarButtonInsets`): the border around every
+        /// action button of the main toolbar. 6,5,4,5 in the Islands themes,
+        /// so a 30px button takes a 40px slot and sits 1px under the header's
+        /// center.
         button_insets: IjInsets,
+        /// The product icon's left inset, `CustomHeader.H`: 12
+        /// (`ToolbarFrameHeader.fillContent`, `insetLeft(H)`).
+        product_icon_inset: i32,
+        /// The product icon's size: 16
+        /// (`AppUIUtil.loadSmallApplicationIcon(size = 16)` in
+        /// `CustomHeader`).
+        product_icon_size: i32,
+        /// The gap between the product icon and the main menu button: 16
+        /// (`ToolbarFrameHeader.updateHeaderContentBorder`).
+        product_icon_gap: i32,
+        /// The left and right border of the toolbar placeholder beside the
+        /// main menu button: 4 (`ToolbarFrameHeader.createToolbarPlaceholder`).
+        placeholder_inset: i32,
+        /// The gap between the widgets of the main toolbar: `layoutGap`, 10
+        /// (`MainToolbar.kt`, `HorizontalLayout(layoutGap)`).
+        layout_gap: i32,
+        /// The gap before a toolbar combo's chevron: `BEFORE_CHEVRON_GAP`, 2
+        /// (`ToolbarComboButtonUI`).
+        dropdown_chevron_gap: i32,
+        /// `RunWidget.toolbarBorderDirectionalGap`, default 2: the left and
+        /// right border of the Run widget's buttons (`RedesignedRunWidget`,
+        /// `buttonInsetsSupplier`).
+        run_button_gap: i32,
+        /// The right border of the Run widget's toolbar: 16
+        /// (`RedesignedRunWidget`, `toolbarInsetsSupplier`).
+        run_toolbar_right_inset: i32,
+        /// The margins of the run configuration selector: 0,10,0,6
+        /// (`RedesignedRunConfigurationSelector.getMargins`).
+        run_selector_margins: IjInsets,
         /// `MainToolbar.Icon.hoverBackground`, default the action button
         /// hover background.
         button_hover_background: IjColor,
@@ -265,6 +314,18 @@ token_group! {
         /// `TitlePane.Button.hoverBackground`, default black at 10% on light
         /// and white at 10% on dark (JBUI `CustomFrameDecorations`).
         window_button_hover_background: IjColor,
+        /// The diameter of the close button's disc in the KDE icon pack: 18
+        /// (`platform/icons/src/linux/theme/kde/close.svg`, `r="9"`).
+        window_close_disc_size: i32,
+        /// The disc's fill: light `#C9CCD6` (`close.svg`), dark `#F0F1F2`
+        /// (`close_dark.svg`). `LinuxFrameButton` picks the dark set for a
+        /// dark header.
+        window_close_disc_background: IjColor,
+        /// The cross on the disc: light white, dark `#393B40`.
+        window_close_disc_foreground: IjColor,
+        /// The minimize and maximize chevrons of the KDE icon pack: light
+        /// `#6C707E` (`minimize.svg`), dark `#CED0D6` (`minimize_dark.svg`).
+        window_button_foreground: IjColor,
     }
 }
 
@@ -276,6 +337,21 @@ token_group! {
         background: IjColor,
         /// `ToolWindow.Stripe.borderColor`, default `JBColor.border()`.
         border_color: IjColor,
+        /// The line between a stripe and the tool window pane: 1
+        /// (`ToolWindowLeftToolbar.createBorder`, `customLineRight`; the
+        /// right stripe has it on its left).
+        border_width: i32,
+        /// The line over a stripe's top group, in `MainToolbar.borderColor`:
+        /// 1 (`ToolWindowToolbar.init`, `customLineTop`).
+        top_border_width: i32,
+        /// The height of the separator between a stripe's groups: the 1px
+        /// line with 5px above and below (`StripeButtonSeparator`, the New
+        /// UI's `JBUI.size(-1, 11)`).
+        separator_height: i32,
+        /// The separator line's inset from the stripe's icon shape on each
+        /// side: 3, which leaves a 24px line under 30px shapes (measured on
+        /// IDEA 2026.3: x 9..32 in a 37px stripe).
+        separator_inset: i32,
         /// `ToolWindow.Stripe.separatorColor`, default `JBColor(0xC9CCD6,
         /// 0x43454A)` (JBUI `ToolWindow.stripeSeparatorColor`).
         separator_color: IjColor,
@@ -415,6 +491,14 @@ token_group! {
         /// content when its close button is on the right, default 0,4,0,6
         /// (JBUI `EditorTabs.tabContentInsets`, New UI).
         content_insets: IjInsets,
+        /// The gap between a tab's name and its close button, and between
+        /// the close button and the end of the tab shape: 3 each (measured on
+        /// IDEA 2026.3 at Inter 13: 22px from the end of the name to the end
+        /// of the shape, around the 16px button).
+        close_button_gap: i32,
+        /// The line under the tab strip (`JBTabsImpl` border thickness): 1,
+        /// below the tabs' own height.
+        under_tabs_border_width: i32,
         /// Height of the rounded tab shape: 28, compact 24
         /// (`IslandsTabPainter.tabShapeBounds`).
         shape_height: i32,
@@ -454,6 +538,14 @@ token_group! {
         border_width: i32,
         /// `Island.borderArcLength`, default 14.
         border_arc_length: i32,
+        /// The outline `paintIslandBorder` strokes in `Island.borderColor`:
+        /// a 1px `Graphics.drawLine` at `offset` on the left and top and at
+        /// `size - offset` on the right and bottom. The left and top lines
+        /// cover the island's first row; the right and bottom ones lie one
+        /// pixel outside its fill. With the border color equal to the island
+        /// background (Islands Dark and Light) an island therefore ends
+        /// `borderWidth / 2 - 1` from its component's right and bottom edges.
+        border_line_width: i32,
         /// `Island.borderColor`, default the main window background.
         border_color: IjColor,
         /// `Island.inactiveAlpha`, default 0.5: how strongly an inactive
@@ -488,6 +580,15 @@ token_group! {
         /// Minimum content height: 20 (`minIconHeight` in
         /// `IdeStatusBarImpl`, an 18px icon plus 1px above and below).
         min_content_height: i32,
+        /// The height of a line of widget text: the preferred height of a
+        /// `JLabel` in the label font (`TextPanel.computeTextHeight`), 18 at
+        /// Inter 13 (the bar of IDEA 2026.3 is 30 high: 18 plus the 6px
+        /// widget insets above and below).
+        text_height: i32,
+        /// The gap between a navigation bar item's icon and its text, and
+        /// around the chevron between two items: 4
+        /// (`NavBarItemComponent`, measured on IDEA 2026.3).
+        breadcrumbs_gap: i32,
         /// `StatusBar.Widget.foreground`, default the label foreground.
         widget_foreground: IjColor,
         /// `StatusBar.Widget.hoverForeground`, default the label foreground.
@@ -731,6 +832,16 @@ token_group! {
 token_group! {
     /// Text colors of labels and links.
     TextTokens {
+        /// The label font's `FontMetrics.getHeight()` as the JetBrains
+        /// Runtime reports it for Inter 13: 18. Swing centers text with it
+        /// (`SimpleColoredComponent.getTextBaseLine`,
+        /// `(height - metrics.getHeight()) / 2 + metrics.getAscent()`), and
+        /// the status bar is this plus its widget insets.
+        label_font_height: i32,
+        /// The label font's `FontMetrics.getAscent()` for Inter 13: 14. A
+        /// 24px tree row has its baseline at 17 and a 40px editor tab at 25
+        /// (IDEA 2026.3).
+        label_font_ascent: i32,
         /// `Label.foreground`.
         foreground: IjColor,
         /// `Label.infoForeground`, default `JBColor(Gray.x78, Gray.x8C)`
@@ -786,6 +897,12 @@ token_group! {
         arc: i32,
         /// `ToolBar.separatorColor`, default the separator color.
         separator_color: IjColor,
+        /// The stroke of a disabled stroke icon: the theme's named color
+        /// `icon-disabled` (gray-70 in Islands Dark, gray-120 in Islands
+        /// Light), which the New UI's disabled icon variants are drawn in.
+        /// Default `JBColor(0xA8ADBD, 0x5A5D63)`, the `Gray8`/`Gray6` disabled
+        /// stroke of the expUI icon palette.
+        disabled_icon_color: IjColor,
     }
 }
 
@@ -1044,6 +1161,28 @@ token_group! {
         /// `EditorGutterComponentImpl.GAP_BETWEEN_AREAS`, 5: the margin before
         /// the line numbers at the outer edge of the gutter.
         gutter_gap_between_areas: i32,
+        /// `Editor.Gutter.emptyAnnotationAreaWidth`, default 4: the New UI's
+        /// gutter starts with it while nothing is annotated
+        /// (`EditorGutterLayout.createNewUILayout`).
+        gutter_empty_annotation_area_width: i32,
+        /// `Editor.Gutter.gapAfterVcsMarkersWidth`, default 4: the gap before
+        /// the line numbers.
+        gutter_gap_after_vcs_markers: i32,
+        /// The narrowest line number area: the breakpoint icon it holds a
+        /// place for, 14 (`EditorGutterComponentImpl.getInitialLineNumberWidth`,
+        /// `expui/breakpoints/breakpoint.svg`).
+        gutter_line_number_min_width: i32,
+        /// The gap that ends the gutter after the extra free painters area:
+        /// 1 (`areaGap(1)` in `createNewUILayout`).
+        gutter_end_gap: i32,
+        /// How far before its column an indent guide is drawn: 2, half of the
+        /// 4px tab gap (`EditorPainter.getIndentGuideShift`,
+        /// `-Session.getTabGap(scale) / 2`).
+        indent_guide_shift: i32,
+        /// How far before the text the New UI's gutter separator is drawn: 3
+        /// (`EditorGutterComponentImpl.getWhitespaceSeparatorOffset`,
+        /// `getWidth() - JBUI.scale(3)`).
+        gutter_separator_inset: i32,
         /// The fill of the breakpoint glyph, `expui/breakpoints/breakpoint.svg`
         /// (light `#E55765`) and `breakpoint_dark.svg` (dark `#DB5C5C`). The
         /// editor draws the SVG itself in full color; this is for one-color
@@ -1261,6 +1400,78 @@ token_group! {
         /// The welcome frame's default size: `FlatWelcomeFrame.MAX_DEFAULT_WIDTH`
         /// (800) by `DEFAULT_HEIGHT` (650 for the tabbed welcome screen).
         frame_size: IjSize,
+        /// The Home frame (`platform/non-modal-welcome-screen`, 2026.3): the
+        /// "Projects and Files" tool window's share of the frame: the island
+        /// is 417 wide at 1280 (416 of the 1186 between the stripes, plus
+        /// the island's own inset).
+        home_projects_weight: f32,
+        /// The left panel's buttons (`WelcomeScreenLeftPanelActions`): 34
+        /// high.
+        home_button_height: i32,
+        /// Between two buttons: 8.
+        home_button_gap: i32,
+        /// Around the buttons: 8 under the header line, 20 left, 21 right,
+        /// 9 under the last one.
+        home_buttons_insets: IjInsets,
+        /// A button's arc: 12.
+        home_button_arc: i32,
+        /// A button's left and right text inset: 12.
+        home_button_padding: i32,
+        /// Between a button's icon and its text: 14.
+        home_button_icon_gap: i32,
+        /// A button's fill: the island background lifted a step, measured
+        /// (0xF4F4F4, 0x292A2C) in Islands.
+        home_button_background: IjColor,
+        /// The hovered button's fill: `ActionButton.hoverBackground`.
+        home_button_hover_background: IjColor,
+        /// The separator above the project search: `UnscaledGapsY(top = 17)`.
+        home_separator_top_gap: i32,
+        /// The lines between the panel's parts: `WelcomeScreen.separatorColor`
+        /// drawn in the tool window, the separator color.
+        home_separator_color: IjColor,
+        /// The project search row with its lines above and below:
+        /// `UnscaledGaps(4, 20, 4, 20)` around a 34px borderless search
+        /// field, plus the two 1px lines: 44.
+        home_search_height: i32,
+        /// The search row's left inset to the magnifier: 25.
+        home_search_inset: i32,
+        /// Between the magnifier and the text: 9.
+        home_search_icon_gap: i32,
+        /// Above the first recent project: 16.
+        home_list_top_gap: i32,
+        /// A recent project's left inset to its avatar: 22.
+        home_project_inset: i32,
+        /// The recent project avatar: 20.
+        home_avatar_size: i32,
+        /// Between the avatar and the text: 12.
+        home_avatar_gap: i32,
+        /// A recent project's line (name, path, branch): 20.
+        home_project_line_height: i32,
+        /// Between two recent projects: 8.
+        home_project_gap: i32,
+        /// The branch icon's gap to the branch name: 6.
+        home_branch_gap: i32,
+        /// A quick action in the right island ("New Markdown File"): 48 high.
+        home_action_height: i32,
+        /// Between two quick actions: 17.
+        home_action_gap: i32,
+        /// A quick action's left inset to its icon: 14, and its right
+        /// inset: 18.
+        home_action_padding: IjInsets,
+        /// Between a quick action's icon and text: 12.
+        home_action_icon_gap: i32,
+        /// A quick action's arc: 12.
+        home_action_arc: i32,
+        /// The bottom row (Plugins, Theme, Keymap): its centre is 35 above
+        /// the island's bottom.
+        home_footer_bottom_inset: i32,
+        /// Between the bottom row's items: 36.
+        home_footer_gap: i32,
+        /// Between a bottom row item's icon and text: 6.
+        home_footer_icon_gap: i32,
+        /// The room the bottom row keeps under the quick actions, which
+        /// center above it: 56.
+        home_actions_bottom_inset: i32,
     }
 }
 
@@ -1455,8 +1666,17 @@ impl IjTokens {
 
 impl Source<'_> {
     fn main_window(&self) -> MainWindowTokens {
+        // "top,left,bottom,right,#color": a line border in `UITheme` syntax.
+        let frame_border = match self.theme.value("Window.undecorated.border", self.density) {
+            Some(crate::value::IjValue::Border(border)) => {
+                border.color.map(|color| (border.insets.left, color))
+            }
+            _ => None,
+        };
         MainWindowTokens {
             background: self.color(&["MainWindow.background"], self.panel_background()),
+            frame_border_width: frame_border.map_or(0, |(width, _)| width),
+            frame_border_color: frame_border.map_or(IjColor::TRANSPARENT, |(_, color)| color),
         }
     }
 
@@ -1481,6 +1701,15 @@ impl Source<'_> {
             button_icon_size: self.int("MainToolbar.Button.iconSize", 20),
             button_arc: self.int("MainToolbar.Button.arc", 12),
             button_insets: self.insets("MainToolbar.Icon.insets", IjInsets::uniform(0)),
+            product_icon_inset: 12,
+            product_icon_size: 16,
+            product_icon_gap: 16,
+            placeholder_inset: 4,
+            layout_gap: 10,
+            dropdown_chevron_gap: 2,
+            run_button_gap: self.int("RunWidget.toolbarBorderDirectionalGap", 2),
+            run_toolbar_right_inset: 16,
+            run_selector_margins: IjInsets::new(0, 10, 0, 6),
             button_hover_background: self.color(&["MainToolbar.Icon.hoverBackground"], hover),
             button_pressed_background: self.color(&["MainToolbar.Icon.pressedBackground"], pressed),
             dropdown_insets: self.insets(
@@ -1501,6 +1730,10 @@ impl Source<'_> {
                 .color(&["MainToolbar.Dropdown.pressedBackground"], pressed),
             font_size_offset: self.int("MainToolbar.fontSizeOffset", 0),
             window_button_size: self.size("TitlePane.Button.preferredSize", IjSize::new(47, 28)),
+            window_close_disc_size: 18,
+            window_close_disc_background: self.pick(0xC9CCD6, 0xF0F1F2),
+            window_close_disc_foreground: self.pick(0xFFFFFF, 0x393B40),
+            window_button_foreground: self.pick(0x6C707E, 0xCED0D6),
             window_button_hover_background: self.color(
                 &["TitlePane.Button.hoverBackground"],
                 // `ColorUtil.withAlpha(color, .1)` is alpha `(int)(.1 * 255)`.
@@ -1573,6 +1806,10 @@ impl Source<'_> {
         StripeToolbarTokens {
             background: self.color(&["ToolWindow.Stripe.background"], tool_window.background),
             border_color: self.color(&["ToolWindow.Stripe.borderColor"], self.border()),
+            border_width: 1,
+            top_border_width: 1,
+            separator_height: 11,
+            separator_inset: 3,
             separator_color: self.color(
                 &["ToolWindow.Stripe.separatorColor"],
                 self.pick(0xC9CCD6, 0x43454A),
@@ -1649,6 +1886,8 @@ impl Source<'_> {
                 "EditorTabs.tabContentActionsRightInsets",
                 IjInsets::new(0, 4, 0, 6),
             ),
+            close_button_gap: 3,
+            under_tabs_border_width: 1,
             shape_height: self.density.pick(28, 24),
             shape_horizontal_offset: self.density.pick(4, 2),
             shape_arc: main_toolbar.button_arc,
@@ -1669,6 +1908,7 @@ impl Source<'_> {
             arc: self.int("Island.arc", 20),
             border_width: self.int("Island.borderWidth", 6),
             border_arc_length: self.int("Island.borderArcLength", 14),
+            border_line_width: 1,
             border_color: self.color(&["Island.borderColor"], main_window.background),
             inactive_alpha: self.float("Island.inactiveAlpha", 0.5),
             empty_gap: self.int("Islands.emptyGap", 4),
@@ -1687,6 +1927,8 @@ impl Source<'_> {
             horizontal_padding: 10,
             widget_insets: self.insets("StatusBar.Widget.widgetInsets", IjInsets::new(6, 8, 6, 8)),
             min_content_height: 20,
+            text_height: 18,
+            breadcrumbs_gap: 4,
             widget_foreground,
             widget_hover_foreground: self.color(&["StatusBar.Widget.hoverForeground"], label),
             widget_hover_background: self.color(
@@ -1764,6 +2006,12 @@ impl Source<'_> {
         RowTokens {
             left_child_indent: self.int("Tree.leftChildIndent", 7),
             right_child_indent: self.int("Tree.rightChildIndent", 11),
+            // `SimpleColoredComponent.doPaint`: the icon is at the left
+            // `ipad` (2), and the text after the icon, `myIconTextGap` (2)
+            // and the left border inset (1, which `doPaintText` adds to the
+            // text only).
+            renderer_padding: 2,
+            icon_text_gap: 3,
             ..self.rows("Tree", self.int("Tree.Selection.arc", 8))
         }
     }
@@ -1945,6 +2193,8 @@ impl Source<'_> {
             IjColor::from_rgb_u32(0x589DF6),
         );
         TextTokens {
+            label_font_height: 18,
+            label_font_ascent: 14,
             foreground: self.label_foreground(),
             info_foreground: self.color(&["Label.infoForeground"], self.pick(0x787878, 0x8C8C8C)),
             disabled_foreground: self.label_disabled_foreground(),
@@ -1984,6 +2234,10 @@ impl Source<'_> {
             size: IjSize::new(22, 22),
             arc: self.int("Button.arc", 6),
             separator_color: self.color(&["ToolBar.separatorColor"], self.separator()),
+            disabled_icon_color: self
+                .theme
+                .named_color("icon-disabled")
+                .unwrap_or_else(|| self.pick(0xA8ADBD, 0x5A5D63)),
         }
     }
 
@@ -2169,6 +2423,13 @@ impl Source<'_> {
             gutter_gap_after_line_numbers: self.int("Editor.Gutter.gapAfterLineNumbersWidth", 4),
             gutter_gap_after_icons: self.int("Editor.Gutter.gapAfterIconsWidth", 4),
             gutter_gap_between_areas: 5,
+            gutter_empty_annotation_area_width: self
+                .int("Editor.Gutter.emptyAnnotationAreaWidth", 4),
+            gutter_gap_after_vcs_markers: self.int("Editor.Gutter.gapAfterVcsMarkersWidth", 4),
+            gutter_line_number_min_width: 14,
+            gutter_end_gap: 1,
+            indent_guide_shift: 2,
+            gutter_separator_inset: 3,
             breakpoint_color: self.pick(0xE55765, 0xDB5C5C),
             fold_icon_size: 9,
             fold_icon_color: self.pick(0xA8ADBD, 0x6F737A),
@@ -2387,6 +2648,36 @@ impl Source<'_> {
             dsl_group_gap: 20,
             dsl_label_gap: 6,
             frame_size: IjSize::new(800, 650),
+            home_projects_weight: 416. / 1186.,
+            home_button_height: 34,
+            home_button_gap: 8,
+            home_buttons_insets: insets(8, 20, 9, 21),
+            home_button_arc: 12,
+            home_button_padding: 12,
+            home_button_icon_gap: 14,
+            home_button_background: self.pick(0xF4F4F4, 0x292A2C),
+            home_button_hover_background: self.action_hover_background(),
+            home_separator_top_gap: 17,
+            home_separator_color: self.separator(),
+            home_search_height: 44,
+            home_search_inset: 25,
+            home_search_icon_gap: 9,
+            home_list_top_gap: 16,
+            home_project_inset: 22,
+            home_avatar_size: 20,
+            home_avatar_gap: 12,
+            home_project_line_height: 20,
+            home_project_gap: 8,
+            home_branch_gap: 6,
+            home_action_height: 48,
+            home_action_gap: 17,
+            home_action_padding: insets(0, 14, 0, 18),
+            home_action_icon_gap: 12,
+            home_action_arc: 12,
+            home_footer_bottom_inset: 35,
+            home_footer_gap: 36,
+            home_footer_icon_gap: 6,
+            home_actions_bottom_inset: 56,
         }
     }
 }
@@ -2463,6 +2754,72 @@ token_group! {
         /// `SearchEverywhereUI.SINGLE_CONTRIBUTOR_ELEMENTS_LIMIT`: 30 rows in
         /// a tab with one contributor.
         single_contributor_limit: i32,
+        /// The New UI header row (`SePopupHeaderPane`): `Header.insets`
+        /// 2,4,0,9 around the 28px tab pills and the toolbar, 41 high in
+        /// 2026.3.
+        header_height: i32,
+        /// The header's left inset to the first pill: 7 inside the border.
+        header_left_inset: i32,
+        /// The header's right inset after the toolbar: 21.
+        header_right_inset: i32,
+        /// A tab pill's height (`SeTabsPane`): 28.
+        tab_pill_height: i32,
+        /// A tab pill's arc: 10.
+        tab_pill_arc: i32,
+        /// The text inset inside a pill's 1px line: 11.
+        tab_pill_padding: i32,
+        /// Between two pills: 3.
+        tab_pill_gap: i32,
+        /// `SearchEverywhere.Tab.selectedBackground`, default 0xDEDEDE (JBUI
+        /// `BigPopup.selectedTabColor`).
+        tab_selected_background: IjColor,
+        /// `SearchEverywhere.Tab.selectedForeground`, default black.
+        tab_selected_foreground: IjColor,
+        /// The selected pill's line: the accent at a third, measured
+        /// (0xA7C5FF, 0x2E4D89) in Islands.
+        tab_selected_border: IjColor,
+        /// Between the "Include non-project items" check box and the
+        /// toolbar buttons, and between the buttons: 4.
+        toolbar_gap: i32,
+        /// The search field box's inset in the popup: 7 left and right, 5
+        /// under the header line (`SeTextField` border).
+        field_insets: IjInsets,
+        /// The field box's height including its 2px focused line: 33.
+        field_height: i32,
+        /// The field's focused line: `Component.focusColor` drawn 2px wide
+        /// (`DarculaTextBorder` focus).
+        field_focus_color: IjColor,
+        /// The focused line's width: `Component.focusWidth` 2.
+        field_focus_width: i32,
+        /// The field's arc: `Component.arc` 8 in Islands.
+        field_arc: i32,
+        /// The text inset inside the field box: 9 on each side.
+        field_padding: i32,
+        /// The field's fill: the popup background (the 2026.3 field does not
+        /// paint `SearchEverywhere.SearchField.background`).
+        field_background: IjColor,
+        /// Above the first result row: 9.
+        list_top_gap: i32,
+        /// The results' background: `SearchEverywhere.List.settingsBackground`
+        /// is for options; the list paints `List.background` of the popup.
+        list_background: IjColor,
+        /// A secondary text after an action name (its shortcut), in
+        /// `UIUtil.FontSize.SMALL`: one point under the label font.
+        shortcut_font_size_offset: i32,
+        /// The footer (`SeAdvertiser`): `SearchEverywhere.Advertiser.background`,
+        /// default `ComplexPopup.Header.background`.
+        footer_background: IjColor,
+        /// `SearchEverywhere.Advertiser.foreground`, default the info
+        /// foreground.
+        footer_foreground: IjColor,
+        /// The footer's height: `Advertiser.borderInsets` 8,12,8,12 around a
+        /// 16px line.
+        footer_height: i32,
+        /// The footer's horizontal text inset: 10.
+        footer_padding: i32,
+        /// The popup's height with results: the 2026.3 popup opens at
+        /// 700×600 (`SePopupContentPane` preferred size).
+        popup_height: i32,
     }
 }
 
@@ -2530,6 +2887,132 @@ token_group! {
         grid_color: IjColor,
         /// `TableHeader.bottomSeparatorColor`, default the separator color.
         header_separator_color: IjColor,
+        /// The tree side's width with the default proportion: the splitter's
+        /// `HONOR_THE_FIRST_MIN_SIZE` keeps the tree at its preferred width,
+        /// 256 in the 2026.3 dialog at Inter 13 (the line after it is at 256).
+        side_panel_width: i32,
+        /// The splitter and the south panel divider:
+        /// `OnePixelDivider.background`, then the separator color.
+        divider_color: IjColor,
+        /// The search field's visible height: `TextField` preferred height 34
+        /// less the 3px `DarculaTextBorder` focus insets on each side.
+        search_field_height: i32,
+        /// The focus ring room around text fields, combo boxes and buttons
+        /// (`DarculaUIUtil.BW` 2 plus the 1px line): 3.
+        control_outer_inset: i32,
+        /// A settings tree row: the renderer's `empty(2, 10)` border, the
+        /// label's `ipad(1, 0)` and a 19px line: 25.
+        tree_row_height: i32,
+        /// The tree's selection, `Tree.selectionBackground` (full width, not
+        /// rounded, in `SettingsTreeView`).
+        tree_selection_background: IjColor,
+        /// `Tree.selectionInactiveBackground`.
+        tree_selection_inactive_background: IjColor,
+        /// Where the expand chevron starts: the renderer's left border 10
+        /// plus the tree's 3px left inset.
+        tree_chevron_inset: i32,
+        /// Where a top-level node's text starts: 34.
+        tree_text_inset: i32,
+        /// `Tree.leftChildIndent` + `Tree.rightChildIndent` in the settings
+        /// tree: 16 per level.
+        tree_indent: i32,
+        /// The project-level marker's distance from the tree's right edge:
+        /// the renderer's right border 10 plus the scroll bar gutter 4.
+        tree_marker_inset: i32,
+        /// The banner row's height: 32 (`empty(11, 6, 0, 10)` around the
+        /// breadcrumb and history toolbar, with the 21px toolbar).
+        banner_height: i32,
+        /// The breadcrumb's left edge, lined up with the page content: 16.
+        banner_text_inset: i32,
+        /// The history toolbar's right inset: 10 (`SettingsEditor` banner
+        /// border).
+        banner_toolbar_inset: i32,
+        /// A page's top inset under the banner: `ConfigurableEditor` 11 plus
+        /// the DSL panel's 1px top gap.
+        page_top_inset: i32,
+        /// A Kotlin UI DSL row holding a combo box or a text field: the 30px
+        /// component plus its 1px visual padding.
+        combo_row_height: i32,
+        /// A combo box's visible height inside its focus room: 28.
+        combo_height: i32,
+        /// A non-editable combo box's fill: `ComboBox.nonEditableBackground`,
+        /// then `ComboBox.background`, default the text field background.
+        combo_background: IjColor,
+        /// A row holding a check box: `CheckBox.iconSize` 18, the
+        /// `CheckBox.borderInsets` 1 on each side and the 3px visual padding:
+        /// 23.
+        check_box_row_height: i32,
+        /// The painted check box square inside its 18px icon: 16.
+        check_box_size: i32,
+        /// The check box square's arc: `CheckBox.arc`, default 4 (diameter).
+        check_box_arc: i32,
+        /// From the check box's left edge to its text: the DSL's
+        /// `horizontalIndent` (icon 18, `textIconGap` 5, insets 1): 24.
+        check_box_indent: i32,
+        /// The unchecked box's fill: the icon palette's
+        /// `Checkbox.Background.Default`, default the expUI `checkBox.svg`
+        /// fill (white, 0x2B2D30).
+        check_box_background: IjColor,
+        /// The unchecked box's line, `Checkbox.Border.Default`, default
+        /// (0xA8ADBD, 0x5A5D63).
+        check_box_border_color: IjColor,
+        /// The checked box's fill, `Checkbox.Background.Selected`, default
+        /// 0x3574F0 (`checkBoxSelected.svg`).
+        check_box_selected_background: IjColor,
+        /// The check mark, `Checkbox.Foreground.Selected`, default white.
+        check_box_selected_foreground: IjColor,
+        /// `SpacingConfiguration.horizontalColumnsGap`: 60 between the two
+        /// columns of a `twoColumnsRow`.
+        columns_gap: i32,
+        /// `SpacingConfiguration.verticalSmallGap` 8 less the 2px visual
+        /// padding the rows already keep: the extra gap before the "Different
+        /// tool window background" row.
+        small_gap: i32,
+        /// The gap above a comment (`ComponentPanelBuilder.computeCommentInsets`
+        /// top 3 less the row's visual padding).
+        comment_top_gap: i32,
+        /// After a comment: `verticalCommentBottomGap` 2 plus the 2px visual
+        /// padding of the next row.
+        comment_bottom_gap: i32,
+        /// A comment line: `UIUtil.FontSize.SMALL` text on a 16px line.
+        comment_line_height: i32,
+        /// Comments use `UIUtil.FontSize.SMALL`: one point under the label
+        /// font in the New UI.
+        comment_font_size_offset: i32,
+        /// A group title row (`TitledSeparator`): 28.
+        group_title_height: i32,
+        /// Under a group title: `buttonGroupHeaderBottomGap` 2 plus 1.
+        group_title_bottom_gap: i32,
+        /// The gap between a group title's text and its line:
+        /// `TitledSeparator.SEPARATOR_LEFT_INSET` 8.
+        group_title_gap: i32,
+        /// The help button's diameter: `HelpButton` 22 plus the 1px line.
+        help_button_size: i32,
+        /// The history toolbar's pinned button background
+        /// (`ActionButton.pressedBackground`).
+        pinned_background: IjColor,
+        /// The Appearance page's combo boxes take their preferred widths
+        /// (`AppearanceConfigurable`), measured in the 2026.3 dialog at
+        /// Inter 13: Theme 193, Editor color scheme 194, the custom font 266,
+        /// its size 86 and Main menu 233.
+        theme_combo_width: i32,
+        /// See [`Self::theme_combo_width`].
+        scheme_combo_width: i32,
+        /// See [`Self::theme_combo_width`].
+        font_combo_width: i32,
+        /// See [`Self::theme_combo_width`].
+        size_combo_width: i32,
+        /// See [`Self::theme_combo_width`].
+        main_menu_combo_width: i32,
+        /// The left column of the page's `twoColumnsRow`s, its widest cell
+        /// ("Use project colors in main toolbar" with its check box): 277 at
+        /// Inter 13 in 2026.3. The right column starts
+        /// [`Self::columns_gap`] after it.
+        two_columns_left_width: i32,
+        /// Above the rows that follow the "UI Options" columns ("Main
+        /// menu", "Background Image…"): `verticalSmallGap` 8 plus
+        /// `verticalComponentGap` 6 plus the 1px visual padding.
+        after_columns_gap: i32,
     }
 }
 
@@ -2591,6 +3074,50 @@ impl Source<'_> {
             more_insets: IjInsets::new(1, 7, 1, 7),
             multiple_contributors_limit: 15,
             single_contributor_limit: 30,
+            header_height: 41,
+            header_left_inset: 7,
+            header_right_inset: 21,
+            tab_pill_height: 28,
+            tab_pill_arc: 10,
+            tab_pill_padding: 11,
+            tab_pill_gap: 3,
+            tab_selected_background: self.color(
+                &["SearchEverywhere.Tab.selectedBackground"],
+                IjColor::from_rgb_u32(0xDEDEDE),
+            ),
+            tab_selected_foreground: self.color(
+                &["SearchEverywhere.Tab.selectedForeground"],
+                IjColor::from_rgb_u32(0x000000),
+            ),
+            tab_selected_border: self.pick(0xA7C5FF, 0x2E4D89),
+            toolbar_gap: 4,
+            field_insets: IjInsets::new(5, 7, 0, 7),
+            field_height: 33,
+            field_focus_color: self.focus_color(),
+            field_focus_width: self.int("Component.focusWidth", 2),
+            field_arc: self.int("Component.arc", 8),
+            field_padding: 9,
+            field_background: popup_background,
+            list_top_gap: 9,
+            list_background: popup_background,
+            shortcut_font_size_offset: -1,
+            footer_background: self.color(
+                &[
+                    "SearchEverywhere.Advertiser.background",
+                    "ComplexPopup.Header.background",
+                ],
+                popup_background,
+            ),
+            footer_foreground: self.color(
+                &[
+                    "SearchEverywhere.Advertiser.foreground",
+                    "Label.infoForeground",
+                ],
+                self.pick(0x787878, 0x8C8C8C),
+            ),
+            footer_height: 32,
+            footer_padding: 10,
+            popup_height: 600,
         }
     }
 
@@ -2626,6 +3153,73 @@ impl Source<'_> {
             combo_width: 200,
             grid_color: self.color(&["Table.gridColor"], self.pick(0xF0F0F0, 0x2B2B2B)),
             header_separator_color: self.color(&["TableHeader.bottomSeparatorColor"], separator),
+            side_panel_width: 256,
+            divider_color: self.color(&["OnePixelDivider.background"], separator),
+            search_field_height: 28,
+            control_outer_inset: 3,
+            tree_row_height: 25,
+            tree_selection_background: self.color(
+                &["Tree.selectionBackground", "List.selectionBackground"],
+                self.pick(0xD5E1FF, 0x2E436E),
+            ),
+            tree_selection_inactive_background: self.color(
+                &[
+                    "Tree.selectionInactiveBackground",
+                    "List.selectionInactiveBackground",
+                ],
+                self.pick(0xDADADA, 0x393B40),
+            ),
+            tree_chevron_inset: 13,
+            tree_text_inset: 34,
+            tree_indent: 16,
+            tree_marker_inset: 14,
+            banner_height: 32,
+            banner_text_inset: 16,
+            banner_toolbar_inset: 10,
+            page_top_inset: 12,
+            combo_row_height: 31,
+            combo_height: 28,
+            combo_background: self.color(
+                &["ComboBox.nonEditableBackground", "ComboBox.background"],
+                self.text_field_background(),
+            ),
+            check_box_row_height: 23,
+            check_box_size: 16,
+            check_box_arc: 6,
+            check_box_indent: 24,
+            check_box_background: self
+                .icon_palette_color("Checkbox.Background.Default", self.pick(0xFFFFFF, 0x2B2D30)),
+            check_box_border_color: self
+                .icon_palette_color("Checkbox.Border.Default", self.pick(0xA8ADBD, 0x5A5D63)),
+            check_box_selected_background: self.icon_palette_color(
+                "Checkbox.Background.Selected",
+                IjColor::from_rgb_u32(0x3574F0),
+            ),
+            check_box_selected_foreground: self.icon_palette_color(
+                "Checkbox.Foreground.Selected",
+                IjColor::from_rgb_u32(0xFFFFFF),
+            ),
+            columns_gap: 60,
+            small_gap: 6,
+            comment_top_gap: 3,
+            comment_bottom_gap: 4,
+            comment_line_height: 16,
+            comment_font_size_offset: -1,
+            group_title_height: 28,
+            group_title_bottom_gap: 3,
+            group_title_gap: 8,
+            help_button_size: 23,
+            pinned_background: self.color(
+                &["ActionButton.pressedBackground"],
+                self.pick(0xCFCFCF, 0x5C6164),
+            ),
+            theme_combo_width: 193,
+            scheme_combo_width: 194,
+            font_combo_width: 266,
+            size_combo_width: 86,
+            main_menu_combo_width: 233,
+            two_columns_left_width: 277,
+            after_columns_gap: 15,
         }
     }
 }

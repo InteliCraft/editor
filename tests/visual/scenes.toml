@@ -51,7 +51,15 @@ themes = ["dark", "light"]
 
 [[scene]]
 name = "settings"
-size = "1280x800"
+# The dialog's 900x700 content, without the window's title bar. The
+# references blank the corner where IntelliJ's logo would be, which covers
+# the start of the search field.
+mask = ["0,0,42,42"]
+# The layout matches to the pixel; what differs is mostly glyph
+# antialiasing (Swing's against the headless renderer's) over the page's
+# dense text, plus IntelliJ's always-shown scroll bars.
+threshold = 0.12
+size = "900x700"
 themes = ["dark", "light"]
 
 [[scene]]
@@ -61,6 +69,19 @@ name = "app"
 mask = ["0,0,42,42"]
 size = "1280x800"
 themes = ["dark", "light"]
+# 3.8% dark and light against IDEA 2026.3.1. The frame, islands, stripes,
+# tree rows, tabs, gutter and code columns are on the same pixels; what still
+# differs is content and rasterization:
+# - glyph edges: Java draws hinted text with whole-pixel advances, GPUI
+#   unhinted text with its own gamma (about 3% of the image, most of it code);
+# - syntax colors: IDEA OSS has no Rust plugin and highlights with TextMate;
+# - Rust source roots (blue `src`, green `tests`, excluded `target`), which
+#   IDEA shows as plain folders without a Rust plugin;
+# - the status bar: symbols after the file in the navigation bar, and a
+#   plugin widget IDEA has before the lock;
+# - scroll bar thumbs (the Base scrollbar's geometry) and the placeholder dot
+#   IDEA shows for the unloaded `main.rs` tab.
+threshold = 0.04
 
 [[scene]]
 name = "editor-popups"

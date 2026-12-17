@@ -1,27 +1,39 @@
 //! Pieces of the window header: the Islands frame gradient and the project
 //! widget with its avatar.
 
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::rc::Rc;
 
 use gpui_kit::base::Button as BaseButton;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, ElementId, FontWeight, IntoElement, Pixels, SharedString, Window, div,
-    linear_color_stop, linear_gradient,
+    App, ClickEvent, Decorations, ElementId, FontWeight, IntoElement, MouseButton, Pixels,
+    SharedString, Window, WindowButton, WindowButtonLayout, div, linear_color_stop,
+    linear_gradient, svg,
 };
 use ij_assets::{IjIcon, icons};
 use ij_theme::{ActiveIjTheme as _, IjColor, ij_px, ij_radius};
 use ij_ui::IjTooltip;
 
-/// The palette entry of a project. IntelliJ assigns entries in turn and
-/// remembers them; a hash of the project root gives a stable entry without
-/// that state.
+/// The number of project colors, `RecentProjectColorPalette.COLOR_COUNT`.
+const PROJECT_COLOR_COUNT: i32 = 9;
+
+/// Java's `String.hashCode` over UTF-16 code units.
+fn java_hash(text: &str) -> i32 {
+    text.encode_utf16().fold(0i32, |hash, unit| {
+        hash.wrapping_mul(31).wrapping_add(i32::from(unit))
+    })
+}
+
+/// The palette entry of the project at `root`:
+/// `abs(path.hashCode() % ProjectIconPalette.gradients.size)` over the
+/// system-independent path, as `RecentProjectIconHelper` picks the generated
+/// project icon's colors. The frame gradient and the project widget's avatar
+/// share the entry (`ProjectWindowCustomizerService.getProjectColor`).
 pub(crate) fn project_color_index(root: &Path) -> usize {
-    let mut hasher = DefaultHasher::new();
-    root.hash(&mut hasher);
-    (hasher.finish() % 9) as usize
+    let path = root.to_string_lossy().replace('\\', "/");
+    (java_hash(&path) % PROJECT_COLOR_COUNT).unsigned_abs() as usize
 }
 
 /// `AvatarUtils.initials`: camel-case capitals, else the first letters of
@@ -105,6 +117,171 @@ pub(crate) fn frame_gradient(center_x: Pixels, color_index: usize, cx: &App) -> 
         )))
 }
 
+/// The product icon at the start of the header (`CustomHeader.productIcon`):
+/// Intelicraft's mark, a rounded square in the accent colors with "IC", as on
+/// the Welcome screen. It draws no vendor logo.
+#[derive(IntoElement)]
+pub(crate) struct ProductIcon;
+
+impl RenderOnce for ProductIcon {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let button = *cx.ij_tokens().button();
+        let colors = *cx.ij_tokens().project_color();
+        let size = ij_px(cx.ij_tokens().main_toolbar().product_icon_size(), cx);
+        div()
+            .id("product-icon")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(size)
+            .rounded(size * colors.avatar_arc_ratio() / 2.)
+            .bg(button.default_background())
+            .text_color(button.default_foreground())
+            .text_size(size * colors.avatar_font_ratio())
+            .line_height(size)
+            .font_weight(FontWeight::BOLD)
+            .child("IC")
+    }
+}
+
+/// Which window buttons the header draws at its right end.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FrameButtons {
+    /// The buttons of the desktop's button layout, while the window is
+    /// client-side decorated: IntelliJ's `LinuxResizableCustomFrameButtons`
+    /// follows the desktop setting the same way. Linux only; macOS and
+    /// Windows draw their own.
+    #[default]
+    Desktop,
+    /// These buttons, always: a fixed set for a rendering that has no
+    /// desktop to ask.
+    Fixed(Vec<WindowButton>),
+}
+
+impl FrameButtons {
+    /// The buttons to draw in `window`, left to right.
+    fn resolve(&self, window: &Window, cx: &App) -> Vec<WindowButton> {
+        match self {
+            Self::Fixed(buttons) => buttons.clone(),
+            Self::Desktop => {
+                if !cfg!(target_os = "linux")
+                    || !matches!(window.window_decorations(), Decorations::Client { .. })
+                {
+                    return Vec::new();
+                }
+                let layout = cx
+                    .button_layout()
+                    .unwrap_or_else(WindowButtonLayout::linux_default);
+                let supported = window.window_controls();
+                layout
+                    .left
+                    .into_iter()
+                    .chain(layout.right)
+                    .flatten()
+                    .filter(|button| match button {
+                        WindowButton::Minimize => supported.minimize,
+                        WindowButton::Maximize => supported.maximize,
+                        WindowButton::Close => true,
+                    })
+                    .collect()
+            }
+        }
+    }
+}
+
+/// The window buttons of the header (`LinuxCustomFrameButtons`), drawn as
+/// IntelliJ's KDE icon pack draws them: chevrons for minimize and maximize
+/// and a disc with a cross for close. Each takes a
+/// `TitlePane.Button.preferredSize` slot.
+#[derive(IntoElement)]
+pub(crate) struct FrameButtonRow {
+    buttons: FrameButtons,
+}
+
+impl FrameButtonRow {
+    pub(crate) fn new(buttons: FrameButtons) -> Self {
+        Self { buttons }
+    }
+}
+
+impl RenderOnce for FrameButtonRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = *cx.ij_tokens().main_toolbar();
+        let slot = tokens.window_button_size();
+        let hover = tokens.window_button_hover_background();
+        let disc = ij_px(tokens.window_close_disc_size(), cx);
+        let mode = cx.theme().mode;
+        let maximized = window.is_maximized();
+        let buttons = self.buttons.resolve(window, cx);
+        div()
+            .id("frame-buttons")
+            .flex()
+            .flex_row()
+            .flex_none()
+            .h_full()
+            .children(buttons.into_iter().map(|button| {
+                let (id, label, glyph) = match button {
+                    WindowButton::Minimize => {
+                        ("minimize", "Minimize", icons::general::CHEVRON_DOWN)
+                    }
+                    WindowButton::Maximize if maximized => {
+                        ("restore", "Restore", icons::general::CHEVRON_UP)
+                    }
+                    WindowButton::Maximize => ("maximize", "Maximize", icons::general::CHEVRON_UP),
+                    WindowButton::Close => ("close", "Close", icons::general::CLOSE_SMALL),
+                };
+                let close = button == WindowButton::Close;
+                let color = if close {
+                    tokens.window_close_disc_foreground()
+                } else {
+                    tokens.window_button_foreground()
+                };
+                let glyph = svg()
+                    .path(glyph.asset_path(ij_assets::IconSize::Small, mode))
+                    .size(ij_assets::IconSize::Small.pixels(window.rem_size()))
+                    .flex_none()
+                    .text_color(color);
+                BaseButton::new(id)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .w(ij_px(slot.width, cx))
+                    .h_full()
+                    .accessibility_label(label)
+                    .when(!close, |this| this.hover(|style| style.bg(hover)))
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        match button {
+                            WindowButton::Minimize => window.minimize_window(),
+                            WindowButton::Maximize => window.zoom_window(),
+                            WindowButton::Close => window.remove_window(),
+                        }
+                    })
+                    .child(if close {
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(disc)
+                            .rounded(disc / 2.)
+                            .bg(tokens.window_close_disc_background())
+                            .child(glyph)
+                            .into_any_element()
+                    } else {
+                        glyph.into_any_element()
+                    })
+            }))
+    }
+}
+
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// The project widget of the main toolbar: the project avatar, the name and
@@ -149,7 +326,6 @@ impl RenderOnce for ProjectWidget {
             .h(ij_px(toolbar.button_size().height, cx))
             .pl(ij_px(insets.left - ring, cx))
             .pr(ij_px(insets.right - ring, cx))
-            .gap(ij_px(toolbar.dropdown_icon_text_gap(), cx))
             .rounded(ij_radius(toolbar.dropdown_arc(), cx))
             .border(ij_px(ring, cx))
             .border_color(IjColor::TRANSPARENT)
@@ -170,8 +346,19 @@ impl RenderOnce for ProjectWidget {
                 end: colors.avatar_ends()[self.color_index],
                 size: avatar_size,
             })
-            .child(div().whitespace_nowrap().child(self.name))
-            .child(IjIcon::new(icons::general::CHEVRON_DOWN))
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .ml(ij_px(toolbar.dropdown_icon_text_gap(), cx))
+                    .child(self.name),
+            )
+            // `ToolbarComboButtonUI.BEFORE_CHEVRON_GAP`.
+            .child(
+                div()
+                    .flex_none()
+                    .ml(ij_px(toolbar.dropdown_chevron_gap(), cx))
+                    .child(IjIcon::new(icons::general::CHEVRON_DOWN)),
+            )
     }
 }
 
@@ -221,5 +408,16 @@ mod tests {
         assert_eq!(project_initials("my-project").as_ref(), "MP");
         assert_eq!(project_initials("John Smith Harris").as_ref(), "JH");
         assert_eq!(project_initials("intelicraft").as_ref(), "I");
+    }
+
+    #[test]
+    fn project_color_follows_the_java_hash_of_the_path() {
+        // "abc".hashCode() == 96354, and 96354 % 9 == 0.
+        assert_eq!(java_hash("abc"), 96354);
+        assert_eq!(project_color_index(Path::new("abc")), 0);
+        // A negative hash: -1190100662 % 9 == -8 in Java, so entry 8.
+        let path = "/home/user/projects/inventory";
+        assert_eq!(java_hash(path), -1190100662);
+        assert_eq!(project_color_index(Path::new(path)), 8);
     }
 }

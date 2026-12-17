@@ -63,6 +63,7 @@ pub struct ToolWindowDescriptor {
     icon: IconKey,
     anchor: ToolWindowAnchor,
     default_visible: bool,
+    stripe_button: bool,
     own_header: bool,
     focus_target: Option<FocusHandle>,
     activate_action: ActionId,
@@ -91,6 +92,7 @@ impl ToolWindowDescriptor {
             icon,
             anchor,
             default_visible: false,
+            stripe_button: true,
             own_header: false,
             focus_target: None,
             activate_action,
@@ -101,6 +103,15 @@ impl ToolWindowDescriptor {
     /// Whether the tool window is open in a new project. Default `false`.
     pub fn default_visible(mut self, visible: bool) -> Self {
         self.default_visible = visible;
+        self
+    }
+
+    /// Whether the stripe shows a button while the tool window is closed
+    /// (`WindowInfo.isShowStripeButton`). Default `true`. IntelliJ keeps
+    /// tool windows such as Run off the stripe until they have content; an
+    /// open tool window always has its button.
+    pub fn stripe_button(mut self, show: bool) -> Self {
+        self.stripe_button = show;
         self
     }
 
@@ -151,6 +162,11 @@ impl ToolWindowDescriptor {
         self.default_visible
     }
 
+    /// Whether the stripe shows a button while the tool window is closed.
+    pub fn has_stripe_button(&self) -> bool {
+        self.stripe_button
+    }
+
     /// Whether the content draws its own header.
     pub fn has_own_header(&self) -> bool {
         self.own_header
@@ -190,8 +206,9 @@ pub enum ToolWindowEvent {
 ///
 /// One tool window is visible per anchor, as in IntelliJ's default (unsplit)
 /// mode: showing one hides the other on the same side. Sizes are weights,
-/// the share of the tool window pane a side takes (`WindowInfoImpl.weight`,
-/// default 0.33).
+/// the share of the tool window pane a side takes (`WindowInfoImpl.weight`):
+/// 0.25 beside the editor and 0.33 under it, as in the New UI's default
+/// layout.
 pub struct ToolWindowManager {
     entries: Vec<Entry>,
     weights: HashMap<ToolWindowAnchor, f32>,
@@ -203,8 +220,57 @@ pub struct ToolWindowManager {
 
 impl EventEmitter<ToolWindowEvent> for ToolWindowManager {}
 
-/// `WindowInfoImpl.DEFAULT_WEIGHT`.
+/// `WindowInfoImpl.DEFAULT_WEIGHT`: the share of the pane a tool window
+/// takes unless the default layout says otherwise.
 pub(crate) const DEFAULT_WEIGHT: f32 = 0.33;
+/// The weight the New UI's default layout gives the tool windows beside the
+/// editor: Project, Commit, Structure and Notifications
+/// (`DefaultToolWindowStripeBuilderImpl.addPlatformDefaultsV2` in
+/// `platform/platform-impl/src/com/intellij/toolWindow/defaultToolWindowlayoutProvider.kt`).
+pub(crate) const DEFAULT_SIDE_WEIGHT: f32 = 0.25;
+
+/// The stripes of the New UI's default layout, in the order
+/// `addPlatformDefaultsV2` adds the tool windows.
+const DEFAULT_LEFT_STRIPE: [&str; 3] = ["Project", "Commit", "Structure"];
+const DEFAULT_RIGHT_STRIPE: [&str; 5] = [
+    "Notifications",
+    "AIAssistant",
+    "Database",
+    "Gradle",
+    "Maven",
+];
+const DEFAULT_BOTTOM_STRIPE: [&str; 5] = [
+    "Version Control",
+    "Problems",
+    "Problems View",
+    "Terminal",
+    "Services",
+];
+/// The tool windows the default layout marks `isSplit`: they share their
+/// side with another tool window, and their buttons follow a separator.
+const DEFAULT_SPLIT: [&str; 1] = ["Structure"];
+
+/// Where `id` sits on its stripe in the default layout; tool windows the
+/// layout does not name follow the ones it does.
+fn default_stripe_position(anchor: ToolWindowAnchor, id: &str) -> usize {
+    let stripe: &[&str] = match anchor {
+        ToolWindowAnchor::Left => &DEFAULT_LEFT_STRIPE,
+        ToolWindowAnchor::Right => &DEFAULT_RIGHT_STRIPE,
+        ToolWindowAnchor::Bottom => &DEFAULT_BOTTOM_STRIPE,
+    };
+    stripe
+        .iter()
+        .position(|other| *other == id)
+        .unwrap_or(stripe.len())
+}
+
+/// The weight of a side nobody resized yet.
+fn default_weight(anchor: ToolWindowAnchor) -> f32 {
+    match anchor {
+        ToolWindowAnchor::Left | ToolWindowAnchor::Right => DEFAULT_SIDE_WEIGHT,
+        ToolWindowAnchor::Bottom => DEFAULT_WEIGHT,
+    }
+}
 /// The smallest and largest weight a resize may set.
 const WEIGHT_RANGE: (f32, f32) = (0.05, 0.85);
 
@@ -286,6 +352,27 @@ impl ToolWindowManager {
         self.entries.iter().map(|entry| &entry.descriptor)
     }
 
+    /// The tool windows with a button on the `anchor` stripe, in stripe
+    /// order: the default layout's order, then registration order. A closed
+    /// tool window without a stripe button is left out.
+    pub fn stripe(&self, anchor: ToolWindowAnchor) -> Vec<&ToolWindowDescriptor> {
+        let mut entries: Vec<&Entry> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.descriptor.anchor == anchor)
+            .filter(|entry| entry.descriptor.stripe_button || entry.visible)
+            .collect();
+        // The sort is stable, so registration order breaks ties.
+        entries.sort_by_key(|entry| default_stripe_position(anchor, &entry.descriptor.id));
+        entries.into_iter().map(|entry| &entry.descriptor).collect()
+    }
+
+    /// Whether `id` is a split tool window in the default layout: its stripe
+    /// button follows the separator.
+    pub fn is_split(&self, id: &str) -> bool {
+        DEFAULT_SPLIT.contains(&id)
+    }
+
     /// The descriptor of `id`.
     pub fn descriptor(&self, id: &str) -> Option<&ToolWindowDescriptor> {
         self.entry(id).map(|entry| &entry.descriptor)
@@ -329,7 +416,10 @@ impl ToolWindowManager {
 
     /// The share of the pane the `anchor` side takes.
     pub fn weight(&self, anchor: ToolWindowAnchor) -> f32 {
-        self.weights.get(&anchor).copied().unwrap_or(DEFAULT_WEIGHT)
+        self.weights
+            .get(&anchor)
+            .copied()
+            .unwrap_or_else(|| default_weight(anchor))
     }
 
     /// Every weight set so far.
@@ -483,6 +573,19 @@ impl Render for PlaceholderToolWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_layout_orders_the_stripes() {
+        let left = |id| default_stripe_position(ToolWindowAnchor::Left, id);
+        assert!(left("Project") < left("Commit"));
+        assert!(left("Commit") < left("Structure"));
+        assert!(left("Structure") < left("A Plugin"));
+        let bottom = |id| default_stripe_position(ToolWindowAnchor::Bottom, id);
+        assert!(bottom("Version Control") < bottom("Problems View"));
+        assert!(bottom("Terminal") < bottom("Services"));
+        assert_eq!(default_weight(ToolWindowAnchor::Left), 0.25);
+        assert_eq!(default_weight(ToolWindowAnchor::Bottom), 0.33);
+    }
 
     #[test]
     fn activation_ids_follow_intellij() {

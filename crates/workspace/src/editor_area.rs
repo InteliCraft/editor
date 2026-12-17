@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 use ij_assets::icons;
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_radius};
-use ij_ui::{ActionButton, EditorTab};
+use ij_ui::{ActionButton, EditorTab, island_insets};
 
 use crate::editor_item::EditorPanel;
 
@@ -57,17 +57,19 @@ impl DockAreaRenderer for IjDockRenderer {
 
 /// One editor tab group: an island with an editor tab strip on top.
 ///
-/// The group frame is padded by half the island border, so two groups are
-/// one border apart; the editor area undoes the outer half with a negative
-/// margin so its edges line up with the other islands.
+/// The group frame is padded by the island insets, as every island's
+/// component is, so its edges line up with the tool window islands.
 pub(crate) struct IjTabGroupRenderer;
 
 impl TabGroupRenderer for IjTabGroupRenderer {
     fn frame(&self, group: &TabGroupContext, _: &mut Window, cx: &mut App) -> Stateful<Div> {
-        let border = cx.ij_tokens().island().border_width();
+        let insets = island_insets(cx);
         div()
             .id(("editor-group", group.node().as_u64()))
-            .p(ij_px(border / 2, cx))
+            .pt(ij_px(insets.top, cx))
+            .pl(ij_px(insets.left, cx))
+            .pb(ij_px(insets.bottom, cx))
+            .pr(ij_px(insets.right, cx))
     }
 
     fn content_frame(
@@ -103,9 +105,27 @@ impl TabGroupRenderer for IjTabGroupRenderer {
         panel: AnyView,
         _: &TabGroupContext,
         _: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) -> AnyElement {
-        div().size_full().child(panel).into_any_element()
+        // The editor's component starts at `Island.Editor.insets` (2), one
+        // pixel left of the island's edge, and `paintIslandBorder` paints
+        // the frame over that column: the content begins a pixel early and
+        // is cut off at the island.
+        let outline = ij_px(cx.ij_tokens().island().border_line_width(), cx);
+        div()
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .left(-outline)
+                    .child(panel),
+            )
+            .into_any_element()
     }
 
     fn render_drop_indicator(
@@ -235,7 +255,10 @@ fn render_tab_strip(
         .items_center()
         .w_full()
         .flex_none()
-        .h(ij_px(tokens.height(), cx))
+        .h(ij_px(
+            tokens.height() + tokens.under_tabs_border_width(),
+            cx,
+        ))
         .bg(tokens.background())
         .when(islands, |this| {
             this.rounded_t(ij_radius(cx.ij_tokens().island().arc(), cx))
@@ -252,7 +275,11 @@ fn render_tab_strip(
                 .h_full()
                 .overflow_x_scroll()
                 .when(islands, |this| {
-                    this.pl(ij_px(tokens.first_tab_offset(), cx))
+                    // The editor's content starts at `Island.Editor.insets`
+                    // (2), one pixel left of the island's edge, so the first
+                    // tab is that much closer to it.
+                    let outline = cx.ij_tokens().island().border_line_width();
+                    this.pl(ij_px(tokens.first_tab_offset() - outline, cx))
                 })
                 .children(tabs)
                 .child(tail_drop),

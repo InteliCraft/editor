@@ -232,3 +232,32 @@ async fn plugins_page_lists_a_real_manager(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+async fn the_tree_follows_intellij_and_home_actions_open_pages(cx: &mut TestAppContext) {
+    setup(cx, None);
+    let handle = open_window(cx).await;
+    let dialog = new_dialog(cx, handle, SettingsPage::Appearance);
+    // A nested page expands its groups.
+    dialog.update(cx, |dialog, cx| {
+        dialog.select_page(SettingsPage::HttpProxy, cx)
+    });
+    cx.update(|cx| {
+        assert_eq!(dialog.read(cx).page(), SettingsPage::HttpProxy);
+        assert_eq!(
+            SettingsPage::HttpProxy.path(),
+            [
+                SettingsPage::AppearanceBehavior,
+                SettingsPage::SystemSettings,
+                SettingsPage::HttpProxy
+            ]
+        );
+    });
+    // The Home frame's Plugins entry opens the dialog on Plugins.
+    cx.update_window(handle, |_, window, cx| {
+        actions::run_action(settings::SHOW_PLUGINS, window, cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-dialog").is_some());
+    })
+    .unwrap();
+}

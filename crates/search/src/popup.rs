@@ -4,19 +4,21 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
+use gpui_kit::base::Button as BaseButton;
+use gpui_kit::component::Icon;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Entity, FocusHandle, Focusable, HighlightStyle,
-    IntoElement, KeyBinding, ScrollHandle, SharedString, StyledText, Subscription, Task,
-    TestSupportExt as _, Window, div,
+    AnyElement, App, Context, ElementId, Entity, FocusHandle, Focusable, FontFeatures,
+    HighlightStyle, IntoElement, KeyBinding, ScrollHandle, SharedString, StyledText, Subscription,
+    Task, TestSupportExt as _, Window, div,
 };
 use ij_assets::{IjIcon, icons};
 use ij_theme::tokens::UI_FONT_SIZE;
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f, ij_radius};
+use ij_ui::ActionButton;
 
 use crate::contributor::{SearchContributor, SearchContributors};
 use crate::item::{CancelFlag, SearchItem, SearchQuery, SearchTab, SearchTarget};
@@ -70,21 +72,13 @@ struct ResultGroup {
 /// A row of the result list, by its stable identity.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum RowKey {
-    Header(SharedString),
     Item(SharedString, SharedString),
     More(SharedString),
 }
 
 impl RowKey {
-    fn is_selectable(&self) -> bool {
-        !matches!(self, RowKey::Header(_))
-    }
-
     fn element_id(&self) -> ElementId {
         match self {
-            RowKey::Header(group) => {
-                ElementId::from(SharedString::from(format!("se-group-{group}")))
-            }
             RowKey::Item(group, item) => {
                 ElementId::from(SharedString::from(format!("se-item-{group}-{item}")))
             }
@@ -93,8 +87,10 @@ impl RowKey {
     }
 }
 
-/// The Search Everywhere popup: a tab header, the search field and the
-/// grouped results.
+/// The Search Everywhere popup: a tab header, the search field, one mixed
+/// list of results (each contributor's items in turn, without group
+/// headers, as the 2026.3 popup shows them) and a footer with the selected
+/// item's path.
 ///
 /// Open it with [`crate::open_search_everywhere`] or
 /// [`crate::open_search_tab`]; the popup is the content of a gpui-kit
@@ -360,13 +356,9 @@ impl SearchEverywhere {
                 }
             })
             .collect();
-        let show_headers = self.tab == SearchTab::All;
         let mut rows = Vec::new();
         for group in &groups {
             let id = group.contributor.id();
-            if show_headers {
-                rows.push(RowKey::Header(id.clone()));
-            }
             rows.extend(
                 group
                     .items
@@ -379,11 +371,11 @@ impl SearchEverywhere {
         }
         let previous = self.selected.take();
         self.selected = if select_first {
-            rows.iter().find(|row| row.is_selectable()).cloned()
+            rows.first().cloned()
         } else {
             previous
                 .filter(|row| rows.contains(row))
-                .or_else(|| rows.iter().find(|row| row.is_selectable()).cloned())
+                .or_else(|| rows.first().cloned())
         };
         self.groups = groups;
         self.rows = rows;
@@ -417,26 +409,16 @@ impl SearchEverywhere {
     }
 
     fn move_selection(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let selectable: Vec<usize> = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| row.is_selectable())
-            .map(|(index, _)| index)
-            .collect();
-        if selectable.is_empty() {
+        let count = self.rows.len();
+        if count == 0 {
             return;
         }
-        let current = self
-            .selected_index()
-            .and_then(|index| selectable.iter().position(|i| *i == index));
         // The list wraps around, as IntelliJ's does.
-        let next = match current {
+        let index = match self.selected_index() {
             None => 0,
-            Some(at) if forward => (at + 1) % selectable.len(),
-            Some(at) => (at + selectable.len() - 1) % selectable.len(),
+            Some(at) if forward => (at + 1) % count,
+            Some(at) => (at + count - 1) % count,
         };
-        let index = selectable[next];
         self.selected = Some(self.rows[index].clone());
         self.scroll.scroll_to_item(index);
         cx.notify();
@@ -491,7 +473,6 @@ impl SearchEverywhere {
     /// Opens an item, or loads more items for a "more" row.
     fn activate(&mut self, row: &RowKey, window: &mut Window, cx: &mut Context<Self>) {
         match row {
-            RowKey::Header(_) => {}
             RowKey::More(group) => {
                 let found = self
                     .groups
@@ -545,11 +526,20 @@ fn ui_font(offset: i32, cx: &App) -> gpui_kit::Pixels {
     ij_px(UI_FONT_SIZE + offset, cx)
 }
 
+/// `path` with the home folder shown as `~`, as IntelliJ's footer shows it.
+fn display_path(path: &std::path::Path) -> SharedString {
+    let text = path.to_string_lossy();
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from)
+        && let Ok(relative) = path.strip_prefix(&home)
+    {
+        return format!("~/{}", relative.to_string_lossy()).into();
+    }
+    text.into_owned().into()
+}
+
 impl SearchEverywhere {
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = *cx.ij_tokens().search_everywhere();
-        let insets = tokens.header_insets();
-        let toolbar = tokens.toolbar_insets();
         let tabs = self.tabs(cx);
         let label = if self.tab == SearchTab::Actions {
             "Include disabled actions"
@@ -562,109 +552,128 @@ impl SearchEverywhere {
             .flex_row()
             .items_center()
             .flex_none()
-            .pt(ij_px(insets.top, cx))
-            .pb(ij_px(insets.bottom, cx))
-            .pl(ij_px(insets.left, cx))
-            .pr(ij_px(insets.right, cx))
+            .h(ij_px(tokens.header_height(), cx))
+            .pl(ij_px(tokens.header_left_inset(), cx))
+            .pr(ij_px(tokens.header_right_inset(), cx))
+            .gap(ij_px(tokens.tab_pill_gap(), cx))
             .bg(tokens.header_background())
-            .border_b(ij_px(1, cx))
+            .border_b(ij_px_f(1., cx))
             .border_color(tokens.separator_color())
             .children(tabs.into_iter().map(|tab| self.render_tab(tab, cx)))
             .child(div().flex_1())
             .when(self.tab != SearchTab::Text, |this| {
-                this.child(
-                    div()
-                        .pt(ij_px(toolbar.top, cx))
-                        .pb(ij_px(toolbar.bottom, cx))
-                        .pl(ij_px(toolbar.left, cx))
-                        .pr(ij_px(toolbar.right, cx))
-                        .text_size(ui_font(0, cx))
-                        .child(
-                            Checkbox::new("se-everywhere")
-                                .checked(self.everywhere)
-                                .label(label)
-                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                    this.set_everywhere(*checked, cx);
-                                })),
-                        ),
-                )
+                this.child(check_box(
+                    "se-everywhere",
+                    label,
+                    self.everywhere,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.set_everywhere(*checked, cx);
+                    }),
+                    cx,
+                ))
             })
-    }
-
-    fn render_tab(&self, tab: SearchTab, cx: &mut Context<Self>) -> AnyElement {
-        let tokens = *cx.ij_tokens().search_everywhere();
-        let insets = tokens.tab_insets();
-        let selected = tab == self.tab;
-        div()
-            .id(SharedString::from(format!("se-tab-{}", tab.id())))
-            .test_support()
-            .relative()
-            .flex()
-            .items_center()
-            .flex_none()
-            .h(ij_px(tokens.tab_height(), cx))
-            .pl(ij_px(insets.left, cx))
-            .pr(ij_px(insets.right, cx))
-            .text_size(ui_font(0, cx))
-            .text_color(tokens.tab_foreground())
-            .whitespace_nowrap()
-            .when(!selected, |this| {
-                this.hover(|style| style.bg(tokens.tab_hover_color()))
-            })
-            .on_click(cx.listener(move |this, _, window, cx| this.set_tab(tab, window, cx)))
-            .child(tab.title())
-            .when(selected, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .h(ij_px(tokens.tab_selection_height(), cx))
-                        .rounded_t(ij_radius(tokens.tab_selection_arc(), cx))
-                        .bg(tokens.tab_underline_color()),
-                )
-            })
-            .into_any_element()
-    }
-
-    fn render_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = *cx.ij_tokens().search_everywhere();
-        let border = tokens.text_field_border_insets();
-        let input = tokens.text_field_input_insets();
-        div()
-            .flex_none()
-            .pl(ij_px(border.left, cx))
-            .pr(ij_px(border.right, cx))
-            .pt(ij_px(border.top, cx))
-            .pb(ij_px(border.bottom, cx))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .min_h(ij_px(tokens.text_field_min_height(), cx))
-                    .pt(ij_px(input.top, cx))
-                    .pb(ij_px(input.bottom, cx))
-                    .pl(ij_px(input.left, cx))
-                    .pr(ij_px(input.right, cx))
+                    .flex_none()
+                    .ml(ij_px(tokens.toolbar_gap() * 3, cx))
+                    .gap(ij_px(tokens.toolbar_gap(), cx))
+                    .child(
+                        ActionButton::new("se-preview", icons::general::PREVIEW_HORIZONTALLY)
+                            .tooltip("Show Preview")
+                            .action("SearchEverywhere.PreviewAction"),
+                    )
+                    .child(
+                        ActionButton::new("se-filter", icons::general::FILTER)
+                            .tooltip("Filter")
+                            .action("SearchEverywhere.FiltersAction"),
+                    )
+                    .child(
+                        ActionButton::new("se-open-in-find", icons::general::OPEN_IN_TOOL_WINDOW)
+                            .tooltip("Open in Find Tool Window")
+                            .action("SearchEverywhere.ShowInFindToolWindowAction"),
+                    ),
+            )
+    }
+
+    fn render_tab(&self, tab: SearchTab, cx: &mut Context<Self>) -> AnyElement {
+        let tokens = *cx.ij_tokens().search_everywhere();
+        let selected = tab == self.tab;
+        div()
+            .id(SharedString::from(format!("se-tab-{}", tab.id())))
+            .test_support()
+            .flex()
+            .items_center()
+            .flex_none()
+            .h(ij_px(tokens.tab_pill_height(), cx))
+            .px(ij_px(tokens.tab_pill_padding(), cx))
+            .rounded(ij_radius(tokens.tab_pill_arc(), cx))
+            .border(ij_px_f(1., cx))
+            .text_size(ui_font(0, cx))
+            .whitespace_nowrap()
+            .map(|this| {
+                if selected {
+                    this.bg(tokens.tab_selected_background())
+                        .border_color(tokens.tab_selected_border())
+                        .text_color(tokens.tab_foreground())
+                } else {
+                    this.border_color(gpui_kit::transparent_black())
+                        .text_color(tokens.tab_foreground())
+                        .hover(|style| style.bg(tokens.tab_hover_color()))
+                }
+            })
+            .on_click(cx.listener(move |this, _, window, cx| this.set_tab(tab, window, cx)))
+            .child(tab.title())
+            .into_any_element()
+    }
+
+    fn render_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = *cx.ij_tokens().search_everywhere();
+        let insets = tokens.field_insets();
+        let width = tokens.field_focus_width();
+        div()
+            .flex_none()
+            .pt(ij_px(insets.top, cx))
+            .pl(ij_px(insets.left, cx))
+            .pr(ij_px(insets.right, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .h(ij_px(tokens.field_height(), cx))
+                    .pl(ij_px(tokens.field_padding() - width, cx))
+                    .pr(ij_px(tokens.field_padding() - width, cx))
                     .gap(ij_px(tokens.text_field_icon_gap(), cx))
-                    .border_b(ij_px(1, cx))
-                    .border_color(tokens.separator_color())
-                    .child(IjIcon::new(icons::general::SEARCH))
+                    .rounded(ij_radius(tokens.field_arc(), cx))
+                    .border(ij_px(width, cx))
+                    .border_color(tokens.field_focus_color())
+                    .bg(tokens.field_background())
+                    .child(IjIcon::new(icons::inline::SEARCH_HISTORY))
                     .child(
                         Input::new(&self.query)
                             .id("se-query")
                             .appearance(false)
                             .flex_1()
+                            .px_0()
                             .text_size(ui_font(0, cx)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(ui_font(0, cx))
+                            .text_color(tokens.text_field_info_foreground())
+                            .child("Type / to see commands"),
                     ),
             )
     }
 
     fn render_rows(&self, list_height: gpui_kit::Pixels, cx: &mut Context<Self>) -> AnyElement {
-        let popup = *cx.ij_tokens().popup();
+        let tokens = *cx.ij_tokens().search_everywhere();
         let text = *cx.ij_tokens().text();
+        let popup = *cx.ij_tokens().popup();
         if self.rows.is_empty() {
             return div()
                 .id("se-results")
@@ -681,16 +690,10 @@ impl SearchEverywhere {
                 })
                 .into_any_element();
         }
-        let mut first_group = true;
         let rows: Vec<AnyElement> = self
             .rows
             .iter()
             .map(|row| match row {
-                RowKey::Header(group) => {
-                    let element = self.render_group_header(group, first_group, cx);
-                    first_group = false;
-                    element
-                }
                 RowKey::Item(group, item) => self.render_item(row, group, item, cx),
                 RowKey::More(_) => self.render_more(row, cx),
             })
@@ -701,50 +704,12 @@ impl SearchEverywhere {
             .h(list_height)
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .pt(ij_px(popup.body_top_inset(), cx))
-            .pb(ij_px(popup.body_bottom_inset(), cx))
+            .pt(ij_px(tokens.list_top_gap(), cx))
+            .bg(tokens.list_background())
             .text_size(ui_font(0, cx))
+            // Swing draws "->" and "!=" as typed.
+            .font_features(FontFeatures::disable_ligatures())
             .children(rows)
-            .into_any_element()
-    }
-
-    fn render_group_header(
-        &self,
-        group: &SharedString,
-        first: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let popup = *cx.ij_tokens().popup();
-        let tokens = *cx.ij_tokens().search_everywhere();
-        let insets = popup.separator_insets();
-        let title = self
-            .groups
-            .iter()
-            .find(|candidate| candidate.contributor.id() == *group)
-            .map(|group| group.contributor.title())
-            .unwrap_or_default();
-        div()
-            .id(RowKey::Header(group.clone()).element_id())
-            .flex()
-            .flex_col()
-            .px(ij_px(popup.selection_inset(), cx))
-            .when(!first, |this| {
-                this.child(
-                    div()
-                        .mt(ij_px(insets.top, cx))
-                        .h(ij_px_f(1., cx))
-                        .bg(tokens.list_separator_color()),
-                )
-            })
-            .child(
-                div()
-                    .pt(ij_px(insets.top, cx))
-                    .pb(ij_px(insets.bottom, cx))
-                    .pl(ij_px(popup.selection_inner_insets().left, cx))
-                    .text_size(ui_font(tokens.list_title_font_size_offset(), cx))
-                    .text_color(tokens.list_title_foreground())
-                    .child(title),
-            )
             .into_any_element()
     }
 
@@ -802,41 +767,76 @@ impl SearchEverywhere {
         let Some((_, item)) = self.find_item(group, item) else {
             return div().into_any_element();
         };
+        let tokens = *cx.ij_tokens().search_everywhere();
         let text = *cx.ij_tokens().text();
         let match_style = HighlightStyle {
             background_color: Some(text.search_match_background().into()),
             color: Some(text.search_match_foreground().into()),
             ..HighlightStyle::default()
         };
-        let highlights: Vec<_> = byte_ranges(item.name(), item.name_matches())
-            .into_iter()
-            .map(|range| (range, match_style))
-            .collect();
+        // The 2026.3 list marks the matched characters in the selected row
+        // only.
+        let selected = self.selected.as_ref() == Some(row);
+        let highlights: Vec<_> = if selected {
+            byte_ranges(item.name(), item.name_matches())
+                .into_iter()
+                .map(|range| (range, match_style))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        // An action shows its shortcut after its name and its group at the
+        // right; any other item its location after the name and its
+        // module, file or project at the right.
+        let is_action = matches!(item.target(), SearchTarget::Action(_));
+        let (after_name, right) = if is_action {
+            (item.trailing().cloned(), item.location().cloned())
+        } else {
+            (item.location().cloned(), item.trailing().cloned())
+        };
         let mut content = Vec::new();
         // An item without an icon keeps the icon's space, so names align.
         content.push(IjIcon::new(item.icon().unwrap_or(icons::EMPTY)).into_any_element());
         content.push(
             div()
-                .flex_none()
-                .child(StyledText::new(item.name().clone()).with_highlights(highlights))
-                .into_any_element(),
-        );
-        content.push(
-            div()
+                .flex()
+                .flex_row()
+                .items_center()
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
-                .text_ellipsis()
-                .text_color(text.info_foreground())
-                .children(item.location().cloned())
+                .gap(ij_px(cx.ij_tokens().popup().icon_gap(), cx))
+                .child(
+                    div()
+                        .flex_none()
+                        .child(StyledText::new(item.name().clone()).with_highlights(highlights)),
+                )
+                .when_some(after_name, |this, secondary| {
+                    this.child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_color(text.info_foreground())
+                            .when(is_action, |this| {
+                                this.text_size(ui_font(tokens.shortcut_font_size_offset(), cx))
+                            })
+                            .child(secondary),
+                    )
+                })
                 .into_any_element(),
         );
-        if let Some(trailing) = item.trailing().cloned() {
+        if right.is_some() || item.trailing_icon().is_some() {
             content.push(
                 div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
                     .flex_none()
+                    .gap(ij_px(cx.ij_tokens().popup().icon_gap(), cx))
                     .text_color(text.info_foreground())
-                    .child(trailing)
+                    .children(right)
+                    .children(item.trailing_icon().map(IjIcon::new))
                     .into_any_element(),
             );
         }
@@ -856,6 +856,125 @@ impl SearchEverywhere {
         ];
         self.row(row, content, cx)
     }
+
+    /// The selected item's file, if it has one.
+    fn selected_path(&self) -> Option<std::path::PathBuf> {
+        let RowKey::Item(group, item) = self.selected.as_ref()? else {
+            return None;
+        };
+        self.find_item(group, item)?.1.path()
+    }
+
+    /// Opens the selected item, then splits the editor to the right, as
+    /// the footer's "Open In Right Split" does.
+    fn open_in_right_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.selected.clone() else {
+            return;
+        };
+        self.activate(&row, window, cx);
+        window.defer(cx, |window, cx| {
+            actions::run_action("SplitVertically", window, cx);
+        });
+    }
+
+    fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = *cx.ij_tokens().search_everywhere();
+        let text = *cx.ij_tokens().text();
+        let path = self.selected_path();
+        let has_path = path.is_some();
+        div()
+            .id("se-footer")
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_none()
+            .h(ij_px(tokens.footer_height(), cx))
+            .px(ij_px(tokens.footer_padding(), cx))
+            .gap(ij_px(tokens.footer_padding(), cx))
+            .bg(tokens.footer_background())
+            .text_size(ui_font(0, cx))
+            .whitespace_nowrap()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_color(tokens.footer_foreground())
+                    .children(path.as_deref().map(display_path)),
+            )
+            .when(has_path, |this| {
+                this.child(
+                    div()
+                        .id("se-open-in-right-split")
+                        .test_support()
+                        .flex_none()
+                        .cursor_pointer()
+                        .text_color(text.link_foreground())
+                        .hover(|style| style.text_color(text.link_hover_foreground()))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_in_right_split(window, cx)),
+                        )
+                        .child("Open In Right Split"),
+                )
+            })
+    }
+}
+
+/// An IntelliJ check box (`DarculaCheckBoxUI`) with its label.
+fn check_box(
+    id: &'static str,
+    label: &'static str,
+    checked: bool,
+    on_click: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let tokens = *cx.ij_tokens().settings();
+    let (background, border) = if checked {
+        (
+            tokens.check_box_selected_background(),
+            tokens.check_box_selected_background(),
+        )
+    } else {
+        (
+            tokens.check_box_background(),
+            tokens.check_box_border_color(),
+        )
+    };
+    let mark = tokens.check_box_selected_foreground();
+    BaseButton::new(id)
+        .accessibility_label(label)
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_none()
+        .gap(ij_px(
+            tokens.check_box_indent() - tokens.check_box_size(),
+            cx,
+        ))
+        .text_size(ui_font(0, cx))
+        .whitespace_nowrap()
+        .on_click(move |_, window, cx| on_click(&!checked, window, cx))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(ij_px(tokens.check_box_size(), cx))
+                .rounded(ij_radius(tokens.check_box_arc(), cx))
+                .border(ij_px_f(1., cx))
+                .border_color(border)
+                .bg(background)
+                .when(checked, |this| {
+                    this.child(
+                        Icon::new(icons::actions::CHECKED)
+                            .size(ij_px(tokens.check_box_size(), cx))
+                            .text_color(mark),
+                    )
+                }),
+        )
+        .child(label)
+        .into_any_element()
 }
 
 impl Render for SearchEverywhere {
@@ -882,8 +1001,15 @@ impl Render for SearchEverywhere {
             .text_color(cx.ij_tokens().text().foreground())
             .child(self.render_header(cx))
             .child(self.render_field(cx))
+            .when(compact, |this| {
+                this.child(div().h(ij_px(
+                    cx.ij_tokens().search_everywhere().field_insets().top,
+                    cx,
+                )))
+            })
             .when(!compact, |this| {
                 this.child(self.render_rows(list_height, cx))
+                    .child(self.render_footer(cx))
             })
     }
 }
@@ -894,30 +1020,33 @@ impl Render for SearchEverywhere {
 pub(crate) fn popup_top(window: &Window, cx: &App) -> gpui_kit::Pixels {
     let height = window.viewport_size().height;
     let compact = compact_height(cx);
-    (height / 4. - compact / 2.).max(ij_px(cx.ij_tokens().popup().body_top_inset(), cx))
+    (height / 4. - compact / 2.)
+        .floor()
+        .max(ij_px(cx.ij_tokens().popup().body_top_inset(), cx))
 }
 
+/// The header, its line, and the field with the gap under it.
 fn compact_height(cx: &App) -> gpui_kit::Pixels {
     let tokens = cx.ij_tokens().search_everywhere();
-    let header = tokens.header_insets();
-    let field = tokens.text_field_border_insets();
+    let field = tokens.field_insets();
     ij_px(
-        header.top
-            + header.bottom
-            + tokens.tab_height()
-            + 1
-            + field.top
-            + field.bottom
-            + tokens.text_field_min_height(),
+        tokens.header_height() + 1 + field.top * 2 + tokens.field_height(),
         cx,
     )
 }
 
+/// The list's height: the popup's height less the header, field, footer
+/// and border, or what fits in the window.
 fn list_height(window: &Window, cx: &App) -> gpui_kit::Pixels {
     let tokens = cx.ij_tokens().search_everywhere();
-    let margin = ij_px(cx.ij_tokens().popup().body_bottom_inset() * 2, cx);
-    let available =
-        window.viewport_size().height - popup_top(window, cx) - compact_height(cx) - margin;
-    ij_px(tokens.max_list_height(), cx)
+    let popup = cx.ij_tokens().popup();
+    let field = tokens.field_insets();
+    let chrome = ij_px(
+        tokens.header_height() + 1 + field.top + tokens.field_height() + tokens.footer_height(),
+        cx,
+    ) + ij_px_f(popup.border_width() * 2., cx);
+    let margin = ij_px(popup.body_bottom_inset() * 2, cx);
+    let available = window.viewport_size().height - popup_top(window, cx) - chrome - margin;
+    (ij_px(tokens.popup_height(), cx) - chrome)
         .min(available.max(ij_px(cx.ij_tokens().list().row_height() * 4, cx)))
 }

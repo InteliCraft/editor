@@ -19,6 +19,7 @@ mod file_editor;
 mod grammar;
 mod gutter;
 pub mod highlight;
+mod indent_guides;
 mod inspection;
 mod languages;
 mod popup;

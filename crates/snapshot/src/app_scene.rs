@@ -6,8 +6,13 @@ use std::fs;
 use std::path::PathBuf;
 
 use editor::FileEditorEvent;
-use gpui_kit::{AnyView, App, Focusable as _, Window};
+use gpui_kit::{AnyView, App, Focusable as _, Window, WindowButton};
 use intelicraft::{AppOptions, Intelicraft};
+use workspace::{FrameButtons, ToolWindowAnchor};
+
+/// The Project tool window's share of the tool window pane in the
+/// references.
+const PROJECT_WEIGHT: f32 = 462. / 1202.;
 
 /// The file shown in the active tab.
 const STORE_RS: &str = include_str!("../fixtures/editor_sample.rs.txt");
@@ -27,6 +32,8 @@ fn main() {
 /// The fixture: a small Cargo package with a built `target/`.
 const FILES: &[(&str, &str)] = &[
     (".git/HEAD", "ref: refs/heads/main\n"),
+    // IntelliJ creates `.idea` when it opens the folder.
+    (".idea/.gitignore", "/workspace.xml\n"),
     (".gitignore", "/target\n"),
     (
         "Cargo.toml",
@@ -42,10 +49,19 @@ const FILES: &[(&str, &str)] = &[
 
 /// Writes the fixture under the system temp folder, replacing an older
 /// copy, and returns its root.
+///
+/// `cargo xtask visual-diff` points the temp folder at
+/// `.cache/visual-fixtures`, and the IntelliJ references were captured from
+/// `.cache/visual-fixtures/inventory`: the fixture goes to that very path, so
+/// the root's location text and the project color (a hash of the path) match
+/// the references. Anywhere else it keeps a folder of its own.
 fn write_fixture() -> std::io::Result<PathBuf> {
-    let root = std::env::temp_dir()
-        .join("intelicraft-snapshot-app")
-        .join("inventory");
+    let temp = std::env::temp_dir();
+    let root = if temp.ends_with("visual-fixtures") {
+        temp.join("inventory")
+    } else {
+        temp.join("intelicraft-snapshot-app").join("inventory")
+    };
     if root.exists() {
         fs::remove_dir_all(&root)?;
     }
@@ -76,11 +92,24 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
         if let FileEditorEvent::Loaded = event {
             let caret = STORE_RS
                 .find("Self { name")
-                .map_or(0, |offset| offset + "Self { name".len());
-            editor.update(cx, |editor, cx| editor.select(caret..caret, cx));
+                .map_or(0, |offset| offset + "Self { name, ".len());
+            // As IntelliJ opens a file at a position: the caret line a
+            // third of the way down.
+            editor.update(cx, |editor, cx| editor.navigate_to(caret, cx));
         }
     })
     .detach();
+    // The references show the Project tool window at the width IntelliJ
+    // gave it on a 1920px screen and kept when the frame shrank to 1280:
+    // 462 of the pane's 1202px.
+    // The capture's desktop (KDE) was set to show only a close button.
+    workspace.update(cx, |workspace, cx| {
+        workspace.set_frame_buttons(FrameButtons::Fixed(vec![WindowButton::Close]), cx);
+    });
+    let tool_windows = workspace.read(cx).tool_windows().clone();
+    tool_windows.update(cx, |manager, cx| {
+        manager.set_weight(ToolWindowAnchor::Left, PROJECT_WEIGHT, cx);
+    });
     if let Some(session) = Intelicraft::session(window.window_handle(), cx) {
         let view = session.read(cx).project_view().clone();
         view.update(cx, |view, cx| view.select_in_project_view(store, cx));

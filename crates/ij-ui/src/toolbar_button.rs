@@ -5,12 +5,12 @@ use std::rc::Rc;
 use actions::{ActionId, RunAction};
 use gpui_kit::IntoElement;
 use gpui_kit::base::Button as BaseButton;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{Action as _, App, ClickEvent, ElementId, SharedString, Window, div};
+use gpui_kit::{Action as _, App, ClickEvent, ElementId, SharedString, Window, div, svg};
 use ij_assets::{IconKey, IconSize, IjIcon, icons};
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_radius};
 
-use crate::action_button::DISABLED_ICON_OPACITY;
 use crate::style::{ButtonLook, Highlight, apply_look, ui_font_size};
 use crate::tooltip::IjTooltip;
 
@@ -113,7 +113,9 @@ impl ToolbarButton {
         self
     }
 
-    /// Disables the button.
+    /// Disables the button. A disabled button draws its icon as a one-color
+    /// shape in the disabled icon color and its text in the disabled
+    /// foreground, so give it a stroke icon (`icons::run::RUN_STROKE`).
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -136,7 +138,7 @@ impl ToolbarButton {
 }
 
 impl RenderOnce for ToolbarButton {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = *cx.ij_tokens().main_toolbar();
         let widget = self.kind == Kind::Widget;
         let look = if widget {
@@ -168,7 +170,11 @@ impl RenderOnce for ToolbarButton {
         let action = self.action;
         let disabled = self.disabled;
         let gap = ij_px(tokens.dropdown_icon_text_gap(), cx);
+        let chevron_gap = ij_px(tokens.dropdown_chevron_gap(), cx);
         let insets = tokens.dropdown_insets();
+        let disabled_icon = cx.ij_tokens().action_button().disabled_icon_color();
+        let mode = cx.theme().mode;
+        let has_icon = self.icon.is_some();
 
         apply_look(
             BaseButton::new(self.id),
@@ -189,7 +195,6 @@ impl RenderOnce for ToolbarButton {
                 let ring = cx.ij_tokens().component().focus_width();
                 this.pl(ij_px(insets.left - ring, cx))
                     .pr(ij_px(insets.right - ring, cx))
-                    .gap(gap)
                     .when(tokens.dropdown_max_width() > 0, |this| {
                         this.max_w(ij_px(tokens.dropdown_max_width(), cx))
                     })
@@ -213,9 +218,20 @@ impl RenderOnce for ToolbarButton {
                 window.dispatch_action(RunAction::new(action.clone()).boxed_clone(), cx);
             }
         })
-        .when(disabled, |this| this.opacity(DISABLED_ICON_OPACITY))
         .when_some(self.icon, |this, (icon, size)| {
-            this.child(IjIcon::new(icon).size(size))
+            if disabled {
+                // IntelliJ paints the disabled variant of the icon; the
+                // one-color shape of the stroke icon stands in for it.
+                this.child(
+                    svg()
+                        .path(icon.asset_path(size, mode))
+                        .size(size.pixels(window.rem_size()))
+                        .flex_none()
+                        .text_color(disabled_icon),
+                )
+            } else {
+                this.child(IjIcon::new(icon).size(size))
+            }
         })
         .when_some(self.label, |this, label| {
             this.child(
@@ -224,11 +240,18 @@ impl RenderOnce for ToolbarButton {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
+                    .when(has_icon, |this| this.ml(gap))
                     .child(label),
             )
         })
         .when(widget && self.chevron, |this| {
-            this.child(IjIcon::new(icons::general::CHEVRON_DOWN))
+            // `ToolbarComboButtonUI.BEFORE_CHEVRON_GAP`.
+            this.child(
+                div()
+                    .flex_none()
+                    .ml(chevron_gap)
+                    .child(IjIcon::new(icons::general::CHEVRON_DOWN)),
+            )
         })
     }
 }

@@ -19,6 +19,8 @@ pub enum ProjectNode {
     Path(Arc<Path>),
     /// The "External Libraries" root.
     ExternalLibraries,
+    /// The "Scratches and Consoles" root (`ScratchTreeStructureProvider`).
+    Scratches,
 }
 
 impl ProjectNode {
@@ -31,7 +33,7 @@ impl ProjectNode {
     pub fn as_path(&self) -> Option<&Path> {
         match self {
             Self::Path(path) => Some(path),
-            Self::ExternalLibraries => None,
+            Self::ExternalLibraries | Self::Scratches => None,
         }
     }
 }
@@ -43,6 +45,7 @@ impl From<ProjectNode> for ElementId {
                 ElementId::Name(SharedString::from(format!("path:{}", path.display())))
             }
             ProjectNode::ExternalLibraries => ElementId::Name("external-libraries".into()),
+            ProjectNode::Scratches => ElementId::Name("scratches-and-consoles".into()),
         }
     }
 }
@@ -58,7 +61,7 @@ pub fn location_text(path: &Path) -> String {
 }
 
 /// Supplies the Project view's nodes from the [`Vfs`]: the project roots,
-/// then "External Libraries". Children appear once their folder is listed.
+/// then "External Libraries" and "Scratches and Consoles". Children appear once their folder is listed.
 pub struct ProjectTree {
     vfs: Entity<Vfs>,
     roots: Vec<Arc<Path>>,
@@ -107,7 +110,7 @@ impl TreeDelegate for ProjectTree {
             .iter()
             .cloned()
             .map(ProjectNode::Path)
-            .chain([ProjectNode::ExternalLibraries])
+            .chain([ProjectNode::ExternalLibraries, ProjectNode::Scratches])
             .collect()
     }
 
@@ -132,6 +135,8 @@ impl TreeDelegate for ProjectTree {
         match node {
             ProjectNode::Path(path) => self.is_dir(path, cx),
             ProjectNode::ExternalLibraries => true,
+            // No scratch files yet, so nothing to expand.
+            ProjectNode::Scratches => false,
         }
     }
 
@@ -139,6 +144,9 @@ impl TreeDelegate for ProjectTree {
         let path = match node {
             ProjectNode::ExternalLibraries => {
                 return TreeNode::new("External Libraries").icon(icons::nodes::LIBRARY);
+            }
+            ProjectNode::Scratches => {
+                return TreeNode::new("Scratches and Consoles").icon(icons::file_types::SCRATCHES);
             }
             ProjectNode::Path(path) => path,
         };

@@ -2,7 +2,8 @@
 //!
 //! - [`SettingsDialog`]: IntelliJ's Settings (`Ctrl+Alt+S`): a searchable
 //!   tree, the page under a breadcrumb, OK / Cancel / Apply. Pages:
-//!   Appearance (theme, zoom, compact mode), Editor > Font, Keymap, Plugins.
+//!   Appearance (theme, UI font size, compact mode), Editor > Font, Keymap,
+//!   Plugins; the rest of IntelliJ's tree shows placeholders.
 //! - [`SettingsStore`]: `settings.toml` in the user's config directory,
 //!   applied at startup by [`init`].
 //! - [`EditorSettings`]: the editor font, a global the editor reads and
@@ -17,9 +18,12 @@
 //! # }
 //! ```
 
+mod appearance;
 mod dialog;
+mod page;
 mod plugins;
 mod store;
+mod widgets;
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -28,10 +32,13 @@ use actions::{ActionRegistry, ActionSpec};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Focusable as _, Window};
+use gpui_kit::{App, Focusable as _, Window, div};
+use ij_assets::icons;
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f};
+use ij_ui::ActionButton;
 
-pub use dialog::{KEY_CONTEXT, SettingsDialog, SettingsPage};
+pub use dialog::{KEY_CONTEXT, SettingsDialog};
+pub use page::SettingsPage;
 pub use plugins::{PluginCatalog, PluginRow, PluginState, set_plugin_catalog, set_plugin_manager};
 pub use store::{
     AppearanceSettings, EditorFontSettings, EditorSettings, SettingsStore, UserSettings,
@@ -40,6 +47,14 @@ pub use store::{
 
 /// The action id that opens the dialog (`Ctrl+Alt+S` in the keymap).
 pub const SHOW_SETTINGS: &str = "ShowSettings";
+
+/// The action id that opens the dialog on Plugins: IntelliJ's welcome
+/// screen "Plugins".
+pub const SHOW_PLUGINS: &str = "WelcomeScreen.Plugins";
+
+/// The action id that opens the dialog on Keymap: IntelliJ's "Switch
+/// Keymap".
+pub const CHANGE_KEYMAP: &str = "ChangeKeymap";
 
 /// Loads `<config dir>/intelicraft/settings.toml`, applies it, and
 /// registers the `ShowSettings` action.
@@ -65,9 +80,20 @@ pub fn init_with_path(path: Option<PathBuf>, cx: &mut App) {
     registry.on_run(SHOW_SETTINGS, |window, cx| {
         open_settings(SettingsPage::Appearance, window, cx)
     });
+    // The Home frame's "Plugins" and "Keymap" entries.
+    for (id, text, page) in [
+        (SHOW_PLUGINS, "Plugins", SettingsPage::Plugins),
+        (CHANGE_KEYMAP, "Switch Keymap…", SettingsPage::Keymap),
+    ] {
+        if registry.spec(id).is_none() {
+            registry.register(ActionSpec::new(id, text));
+        }
+        registry.on_run(id, move |window, cx| open_settings(page, window, cx));
+    }
 }
 
-/// Opens the Settings dialog on `page`.
+/// Opens the Settings dialog on `page`, over the window, with a title bar
+/// standing in for the dialog window's own.
 pub fn open_settings(page: SettingsPage, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| SettingsDialog::new(page, window, cx));
     let tokens = *cx.ij_tokens().settings();
@@ -80,6 +106,27 @@ pub fn open_settings(page: SettingsPage, window: &mut Window, cx: &mut App) {
             content.read(cx).focus_handle(cx).focus(window, cx);
         }
         let view = content.clone();
+        let close = content.clone();
+        let title = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_none()
+            .h(ij_px(tokens.title_height(), cx))
+            .pl(ij_px(tokens.title_inset(), cx))
+            .pr(ij_px(tokens.title_inset() / 2, cx))
+            .border_b(ij_px_f(1., cx))
+            .border_color(tokens.divider_color())
+            .font_family(ij_assets::UI_FONT_FAMILY)
+            .text_color(cx.ij_tokens().text().foreground())
+            .child(div().flex_1().child("Settings"))
+            .child(
+                ActionButton::new("settings-close", icons::general::CLOSE)
+                    .tooltip("Close")
+                    .on_click(move |_, window, cx| {
+                        close.update(cx, |view, cx| view.close(window, cx));
+                    }),
+            );
         dialog
             .w(width)
             .centered()
@@ -95,7 +142,14 @@ pub fn open_settings(page: SettingsPage, window: &mut Window, cx: &mut App) {
                 view.update(cx, |view, cx| view.apply(cx));
                 true
             })
-            .child(content.clone())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .child(title)
+                    .child(content.clone()),
+            )
     });
     view.update(cx, |view, _| view.set_dialog(dialog));
 }

@@ -33,13 +33,14 @@ use lang_lsp::EditorLspAttachment;
 use crate::caret::{CaretBlink, CaretLook, caret_overlay};
 use crate::document::{LineSeparator, TextDocument};
 use crate::gutter::{BreakpointRows, Breakpoints, LineMarkerArea, gutter_marks, gutter_overlay};
+use crate::indent_guides::{IndentGuideLook, indent_guides_overlay};
 use crate::inspection::{InspectionWidget, ProblemCounts};
 use crate::languages;
 use crate::popup::{
     DocumentationView, EditorPopups, IntentionsView, LookupView, Placement, anchored_popup,
     bulb_icon, install_action_handler, new_popups,
 };
-use crate::style::{EditorLook, EditorMetrics, LineNumberLane};
+use crate::style::{EditorLook, EditorMetrics, LineNumberLane, center_scroll_top};
 use crate::syntax::{Breadcrumb, SyntaxTree};
 
 /// What a [`FileEditor`] reports to the views around it: the tab (dirty
@@ -112,6 +113,12 @@ pub struct FileEditor {
     bulb: Option<(usize, IconKey)>,
     /// The caret the light bulb was last looked for at.
     probed_caret: Option<(usize, usize)>,
+    /// A navigation whose `ScrollType.CENTER` scroll waits for a layout.
+    pending_center: bool,
+    /// What the gutter's margin gains so that the text starts on a whole
+    /// pixel: IntelliJ's gutter areas are whole pixels wide, while the
+    /// engine's icon column is a fraction of the line height.
+    gutter_snap: Pixels,
     _intentions_probe: Task<()>,
     lsp: Option<EditorLspAttachment>,
     _load: Option<Task<()>>,
@@ -169,7 +176,9 @@ impl FileEditor {
                 .language(grammar)
                 .line_number(true)
                 .folding(true)
-                .indent_guides(true)
+                // The editor paints IntelliJ's indent guides itself
+                // (`indent_guides_overlay`).
+                .indent_guides(false)
                 .soft_wrap(false)
                 .show_whitespaces(false)
                 .active_line_only_when_focused(false)
@@ -275,6 +284,8 @@ impl FileEditor {
             popups,
             bulb: None,
             probed_caret: None,
+            pending_center: false,
+            gutter_snap: Pixels::ZERO,
             _intentions_probe: Task::ready(()),
             lsp: None,
             _load: None,
@@ -398,6 +409,44 @@ impl FileEditor {
         // Also reached through the state observer; doing it now covers a
         // caller still constructing this view, whose observers are not live.
         self.on_state_changed(cx);
+    }
+
+    /// Navigates to a byte offset: moves the caret there and scrolls the
+    /// caret line to IntelliJ's center (`OpenFileDescriptor.navigateInEditor`
+    /// ends in `scrollToCaret(ScrollType.CENTER)`), a third of the way down
+    /// the editor.
+    pub fn navigate_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.select(offset..offset, cx);
+        self.pending_center = true;
+        cx.notify();
+    }
+
+    /// Applies a pending [`Self::navigate_to`] scroll once the engine has
+    /// laid the text out; before that it asks for another frame.
+    fn center_caret_line(
+        &mut self,
+        line_height: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.state.read(cx);
+        let viewport = state.input_bounds().size.height;
+        if state.line_height().is_none() || viewport <= Pixels::ZERO {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+            return;
+        }
+        let row = self.caret.0.saturating_sub(1) as f32;
+        let top = center_scroll_top(
+            row * line_height.as_f32(),
+            line_height.as_f32(),
+            viewport.as_f32(),
+        );
+        let x = state.scroll_offset().x;
+        self.pending_center = false;
+        self.state.update(cx, |state, cx| {
+            // Measured runtime geometry: a scroll offset in pixels.
+            state.set_scroll_offset(gpui_kit::point(x, gpui_kit::px(-top)), cx);
+        });
     }
 
     /// Folds the fold region starting on a zero-based row once the file is
@@ -828,6 +877,52 @@ impl FileEditor {
         self.toggle_breakpoint(row, cx);
     }
 
+    fn render_indent_guides(&self, metrics: EditorMetrics, cx: &App) -> Option<impl IntoElement> {
+        let (color, selected_color) = self.look.indent_guides()?;
+        let tokens = cx.ij_tokens().code_editor();
+        let look = IndentGuideLook {
+            color,
+            selected_color,
+            tab_size: tokens.tab_size().max(1) as usize,
+            shift: ij_px(tokens.indent_guide_shift(), cx),
+            width: ij_px(1, cx),
+        };
+        Some(indent_guides_overlay(self.state.downgrade(), look, metrics))
+    }
+
+    /// The New UI's line between the gutter and the text, over the whole
+    /// height of the editor (`paintWhitespaceSeparator`).
+    fn render_gutter_separator(&self, cx: &App) -> Option<impl IntoElement> {
+        let color = self.look.whitespace_separator()?;
+        let state = self.state.downgrade();
+        let width = ij_px(1, cx);
+        let inset = ij_px(cx.ij_tokens().code_editor().gutter_separator_inset(), cx);
+        Some(
+            canvas(
+                |_, _, _| {},
+                move |bounds: Bounds<Pixels>, _, window, cx| {
+                    let Some(state) = state.upgrade() else {
+                        return;
+                    };
+                    let state = state.read(cx);
+                    let gutter = state.line_number_width();
+                    if gutter <= inset {
+                        return;
+                    }
+                    let x = state.input_bounds().origin.x + gutter - inset;
+                    window.paint_quad(fill(
+                        Bounds::new(point(x, bounds.top()), size(width, bounds.size.height)),
+                        color,
+                    ));
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+    }
+
     fn render_right_margin(&self, metrics: EditorMetrics, cx: &App) -> Option<impl IntoElement> {
         let color = self.look.right_margin()?;
         let columns = cx.ij_tokens().code_editor().right_margin_columns().max(0) as usize;
@@ -1069,12 +1164,25 @@ impl Render for FileEditor {
                 ..Edges::default()
             });
         });
+        if self.pending_center {
+            self.center_caret_line(line_height, window, cx);
+        }
         let caret = CaretLook::resolve(&self.look, &metrics, window, cx);
         let breakpoints = self.breakpoint_rows.clone();
         let covered: Rc<dyn Fn(usize) -> bool> = Rc::new(move |row| breakpoints.contains(row));
-        let line_numbers = self
-            .look
-            .line_numbers(&metrics, covered, self.line_number_lane.clone());
+        let line_count = self.state.read(cx).text().lines_len();
+        // Measured runtime geometry: the laid-out gutter, snapped.
+        let gutter = self.state.read(cx).line_number_width();
+        if gutter > Pixels::ZERO {
+            self.gutter_snap += gutter.round() - gutter;
+        }
+        let line_numbers = self.look.line_numbers(
+            &metrics,
+            line_count,
+            self.gutter_snap,
+            covered,
+            self.line_number_lane.clone(),
+        );
         let marks = gutter_marks(&self.breakpoint_rows, &self.line_markers);
         let caret_shown = self.caret_blink.read(cx).visible();
         let popups = self.render_popups(metrics, window, cx);
@@ -1095,6 +1203,8 @@ impl Render for FileEditor {
             .capture_action(cx.listener(Self::on_indent_inline))
             .on_action(cx.listener(Self::on_run_action))
             .child(Editor::new(&self.state).with_line_number_renderer(line_numbers))
+            .children(self.render_indent_guides(metrics, cx))
+            .children(self.render_gutter_separator(cx))
             .children(self.render_right_margin(metrics, cx))
             .child(gutter_overlay(
                 self.state.downgrade(),

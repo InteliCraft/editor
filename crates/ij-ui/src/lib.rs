@@ -47,7 +47,7 @@ mod tree;
 
 pub use action_button::ActionButton;
 pub use editor_tab::{EditorTab, EditorTabStrip};
-pub use island::{Island, IslandKind, IslandsFrame};
+pub use island::{Island, IslandKind, IslandsFrame, island_insets};
 pub use popup::{JbPopup, PopupList, PopupListRow};
 pub use row::{ListRow, RowTextStyle, TreeRow};
 pub use search_field::SearchField;
@@ -55,7 +55,7 @@ pub use separator::Separator;
 pub use status_bar::StatusBarWidget;
 pub use stripe_button::{StripeButton, StripeSide};
 pub use style::Highlight;
-pub use tool_window_header::{HeaderTab, ToolWindowHeader};
+pub use tool_window_header::{HeaderTab, TOOL_WINDOW_GROUP, ToolWindowHeader};
 pub use toolbar_button::ToolbarButton;
 pub use tooltip::IjTooltip;
 pub use tree::{LazyTree, TreeDelegate, TreeEvent, TreeNode, TreeState};

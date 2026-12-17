@@ -13,7 +13,7 @@ use ij_assets::{IconKey, IconSize, IjIcon, icons};
 use ij_theme::tokens::RowTokens;
 use ij_theme::{ActiveIjTheme as _, IjColor, IjTokens, ij_px, ij_radius};
 
-use crate::style::ui_font_size;
+use crate::style::{label_baseline_padding, ui_font_size};
 
 type ToggleHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -81,6 +81,10 @@ struct RowContent {
     style: RowTextStyle,
     matches: Vec<Range<usize>>,
     trailing: Option<AnyElement>,
+    /// Whether text that does not fit ends in an ellipsis. A list cell does
+    /// (`SimpleColoredComponent` in a `JBList`); a tree row keeps its
+    /// preferred width and is cut off by the viewport.
+    ellipsis: bool,
 }
 
 impl RowContent {
@@ -97,6 +101,7 @@ impl RowContent {
             style: RowTextStyle::Normal,
             matches: Vec::new(),
             trailing: None,
+            ellipsis: true,
         }
     }
 
@@ -204,7 +209,8 @@ impl RowContent {
                 div()
                     .min_w_0()
                     .overflow_hidden()
-                    .text_ellipsis()
+                    .when(self.ellipsis, |this| this.text_ellipsis())
+                    .pt(label_baseline_padding(tokens.row_height(), cx))
                     .child(self.label(cx)),
             )
     }
@@ -424,7 +430,9 @@ impl RenderOnce for TreeRow {
                     )),
                 None => this.pl(ij_px(geometry.renderer_offset, cx)),
             });
-        render_row(self.content, &tokens, Some(lead.into_any_element()), cx)
+        let mut content = self.content;
+        content.ellipsis = false;
+        render_row(content, &tokens, Some(lead.into_any_element()), cx)
     }
 }
 

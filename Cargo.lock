@@ -9022,6 +9022,7 @@ dependencies = [
  "ij-ui",
  "project",
  "tempfile",
+ "workspace",
 ]
 
 [[package]]

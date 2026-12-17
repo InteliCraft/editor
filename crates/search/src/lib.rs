@@ -1,14 +1,16 @@
 //! Search Everywhere for Intelicraft (IntelliJ New UI).
 //!
 //! - [`SearchEverywhere`]: the popup with the All / Classes / Files /
-//!   Symbols / Actions tabs, the search field and grouped results. Double
+//!   Symbols / Actions / Text tabs, the search field and one mixed list of
+//!   results. Double
 //!   Shift opens it on All, `Ctrl+Shift+A` (Find Action) on Actions,
 //!   `Ctrl+Shift+N` (Go to File) on Files; reopening keeps the last pattern.
 //! - [`SearchContributor`]: a source of results. Matching runs on the
 //!   background executor and a keystroke cancels the previous search.
 //!   Built in: [`ActionsContributor`] (registered by [`init`]),
-//!   [`FilesContributor`] and [`RecentFilesContributor`] over a
-//!   [`FileProvider`] (registered by [`set_file_provider`]), and
+//!   [`FilesContributor`], [`RecentFilesContributor`] and
+//!   [`TextContributor`] over a [`FileProvider`] (registered by
+//!   [`set_file_provider`]), and
 //!   [`SymbolsContributor`] over a `lang_api::SymbolIndex`.
 //! - [`RecentFilesPopup`], the `Ctrl+E` popup.
 //!
@@ -50,7 +52,7 @@ pub use contributor::{
 };
 pub use contributors::{
     ActionsContributor, FileEntry, FileProvider, FilesContributor, RecentFilesContributor,
-    SymbolNavigator, SymbolsContributor, symbol_icon,
+    SymbolNavigator, SymbolsContributor, TextContributor, symbol_icon,
 };
 pub use item::{CancelFlag, SearchItem, SearchQuery, SearchTab, SearchTarget};
 pub use popup::{REBUILD_DELAY, SearchEverywhere};
@@ -114,12 +116,13 @@ pub fn init(cx: &mut App) {
     registry.on_run("RecentFiles", open_recent_files);
 }
 
-/// Sets the project's files: registers [`FilesContributor`] and
-/// [`RecentFilesContributor`] over `provider`, and lets `Ctrl+E` show its
-/// recent files.
+/// Sets the project's files: registers [`FilesContributor`],
+/// [`RecentFilesContributor`] and [`TextContributor`] over `provider`, and
+/// lets `Ctrl+E` show its recent files.
 pub fn set_file_provider(provider: Rc<dyn FileProvider>, cx: &mut App) {
     register_contributor(Rc::new(FilesContributor::new(provider.clone())), cx);
     register_contributor(Rc::new(RecentFilesContributor::new(provider.clone())), cx);
+    register_contributor(Rc::new(TextContributor::new(provider.clone())), cx);
     cx.set_global(FileProviderSlot(provider));
 }
 
@@ -178,9 +181,11 @@ pub fn open_search_with_query(
             let input = content.read(cx).query_input().clone();
             input.update(cx, |input, cx| input.focus(window, cx));
         }
+        // No backdrop: IntelliJ's popup leaves the frame undimmed.
         dialog
             .w(width)
             .margin_top(top)
+            .overlay(false)
             .close_button(false)
             .entrance(DialogEntrance::None)
             .p_0()

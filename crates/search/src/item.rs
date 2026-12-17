@@ -28,7 +28,7 @@ pub enum SearchTab {
     Symbols,
     /// Actions (Find Action).
     Actions,
-    /// Text in files (Find in Files). No built-in contributor fills it yet.
+    /// Text in files (Find in Files): [`crate::TextContributor`].
     Text,
 }
 
@@ -176,6 +176,8 @@ pub enum SearchTarget {
     File(PathBuf),
     /// Navigate to a symbol.
     Symbol(Location),
+    /// Open the file at a 0-based line: a text search result.
+    Line(PathBuf, u32),
     /// A contributor-defined target, interpreted by the contributor.
     Custom(SharedString),
 }
@@ -192,6 +194,7 @@ pub struct SearchItem {
     icon: Option<IconKey>,
     location: Option<SharedString>,
     trailing: Option<SharedString>,
+    trailing_icon: Option<IconKey>,
     score: i32,
     target: SearchTarget,
 }
@@ -211,6 +214,7 @@ impl SearchItem {
             icon: None,
             location: None,
             trailing: None,
+            trailing_icon: None,
             score: 0,
             target,
         }
@@ -237,6 +241,13 @@ impl SearchItem {
     /// Dim text at the right edge: a shortcut or a module.
     pub fn with_trailing(mut self, trailing: impl Into<SharedString>) -> Self {
         self.trailing = Some(trailing.into());
+        self
+    }
+
+    /// An icon after the trailing text, such as the project icon after a
+    /// file's project name.
+    pub fn with_trailing_icon(mut self, icon: IconKey) -> Self {
+        self.trailing_icon = Some(icon);
         self
     }
 
@@ -274,6 +285,21 @@ impl SearchItem {
     /// The dim text at the right edge.
     pub fn trailing(&self) -> Option<&SharedString> {
         self.trailing.as_ref()
+    }
+
+    /// The icon after the trailing text, if any.
+    pub fn trailing_icon(&self) -> Option<IconKey> {
+        self.trailing_icon
+    }
+
+    /// The file the item is in, if it is in one: what the popup's footer
+    /// shows.
+    pub fn path(&self) -> Option<PathBuf> {
+        match &self.target {
+            SearchTarget::File(path) | SearchTarget::Line(path, _) => Some(path.clone()),
+            SearchTarget::Symbol(location) => lang_api::uri_to_path(&location.uri),
+            _ => None,
+        }
     }
 
     /// The rank.

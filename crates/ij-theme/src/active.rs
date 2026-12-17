@@ -251,6 +251,11 @@ fn project(cx: &mut App, zoom: Zoom) {
         let font_sizes = (component_theme.font_size, component_theme.mono_font_size);
         component_theme.apply_config(&config);
         overrides.apply(component_theme);
+        // IntelliJ's scroll bars are always shown except on macOS, where
+        // they follow the system setting (`MacScrollBarUI`).
+        if !cfg!(target_os = "macos") {
+            component_theme.scrollbar_mode = gpui_kit::component::scroll::ScrollbarMode::Always;
+        }
         if zoom == Zoom::Keep {
             (component_theme.font_size, component_theme.mono_font_size) = font_sizes;
         }

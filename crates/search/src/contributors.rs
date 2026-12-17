@@ -1,5 +1,5 @@
-//! The built-in contributors: actions, files, recent files, classes and
-//! symbols.
+//! The built-in contributors: actions, files, recent files, classes,
+//! symbols and text.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -22,6 +22,7 @@ mod order {
     pub const FILES: i32 = 20;
     pub const SYMBOLS: i32 = 30;
     pub const ACTIONS: i32 = 40;
+    pub const TEXT: i32 = 50;
 }
 
 /// Sorts by score, then shorter and alphabetical names, and keeps `limit`.
@@ -221,14 +222,40 @@ impl FileEntry {
         self.in_project
     }
 
+    /// The project folder's name: the path above [`Self::directory`].
+    pub fn project_name(&self) -> Option<SharedString> {
+        let depth = Path::new(self.directory.as_ref()).components().count();
+        self.path
+            .ancestors()
+            .nth(depth + 1)
+            .and_then(Path::file_name)
+            .map(|name| name.to_string_lossy().into_owned().into())
+    }
+
+    /// The path relative to the project: the directory, then the name.
+    fn relative_path(&self) -> String {
+        if self.directory.is_empty() {
+            self.name.to_string()
+        } else {
+            format!("{}/{}", self.directory, self.name)
+        }
+    }
+
     fn item(&self) -> SearchItem {
-        SearchItem::new(
+        let item = SearchItem::new(
             self.path.to_string_lossy().into_owned(),
             self.name.clone(),
             SearchTarget::File(self.path.clone()),
         )
         .with_icon(Some(self.icon.unwrap_or(icons::file_types::TEXT)))
-        .with_location(self.directory.clone())
+        .with_location(self.directory.clone());
+        // IntelliJ names the module the file is in at the right edge.
+        match self.project_name().filter(|_| self.in_project) {
+            Some(project) => item
+                .with_trailing(project)
+                .with_trailing_icon(icons::nodes::IDEA_PROJECT),
+            None => item,
+        }
     }
 }
 
@@ -244,6 +271,12 @@ pub trait FileProvider: 'static {
 
     /// Opens `path` in an editor.
     fn open(&self, path: &Path, window: &mut Window, cx: &mut App);
+
+    /// Opens `path` at the 0-based `line`. By default it opens the file.
+    fn open_at_line(&self, path: &Path, line: u32, window: &mut Window, cx: &mut App) {
+        let _ = line;
+        self.open(path, window, cx);
+    }
 }
 
 /// Go to File: IntelliJ-style matching of file names, and of directories
@@ -501,6 +534,109 @@ impl SearchContributor for SymbolsContributor {
     fn activate(&self, item: &SearchItem, window: &mut Window, cx: &mut App) {
         if let SearchTarget::Symbol(location) = item.target() {
             (self.navigate)(location, window, cx);
+        }
+    }
+}
+
+// MARK: Text
+
+/// The longest file the text search reads, as IntelliJ skips large files in
+/// Find in Files by default.
+const TEXT_SEARCH_MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Text: the lines of the project's files that contain the pattern,
+/// ignoring case (`TextSearchContributor`). Each row shows the line and its
+/// file and line number; Enter opens the file at the line.
+pub struct TextContributor {
+    provider: Rc<dyn FileProvider>,
+}
+
+impl TextContributor {
+    /// Text in the files of `provider`.
+    pub fn new(provider: Rc<dyn FileProvider>) -> Self {
+        Self { provider }
+    }
+}
+
+impl SearchContributor for TextContributor {
+    fn id(&self) -> SharedString {
+        "text".into()
+    }
+
+    fn title(&self) -> SharedString {
+        "Text".into()
+    }
+
+    fn tab(&self) -> SearchTab {
+        SearchTab::Text
+    }
+
+    fn order(&self) -> i32 {
+        order::TEXT
+    }
+
+    fn search(&self, query: &SearchQuery, cx: &App) -> SearchFuture {
+        let files = self.provider.files(cx);
+        let query = query.clone();
+        Box::pin(async move {
+            let pattern = query.text().to_lowercase();
+            if pattern.is_empty() {
+                return Vec::new();
+            }
+            // A file name shows alone unless another file has the same name.
+            let mut names: std::collections::HashMap<&str, usize> = Default::default();
+            for file in files.iter() {
+                *names.entry(file.name.as_ref()).or_default() += 1;
+            }
+            let mut items = Vec::new();
+            'files: for file in files.iter() {
+                if query.is_cancelled() {
+                    return Vec::new();
+                }
+                if !file.in_project && !query.is_everywhere() {
+                    continue;
+                }
+                let too_big = std::fs::metadata(&file.path)
+                    .map(|meta| meta.len() > TEXT_SEARCH_MAX_FILE_BYTES)
+                    .unwrap_or(true);
+                if too_big {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&file.path) else {
+                    continue;
+                };
+                let shown = if names.get(file.name.as_ref()).copied().unwrap_or(0) > 1 {
+                    file.relative_path()
+                } else {
+                    file.name.to_string()
+                };
+                for (line, content) in text.lines().enumerate() {
+                    if !content.to_lowercase().contains(&pattern) {
+                        continue;
+                    }
+                    let line = line as u32;
+                    let content = content.replace('\t', "    ");
+                    items.push(
+                        SearchItem::new(
+                            format!("{}:{line}", file.path.display()),
+                            content.trim_end().to_owned(),
+                            SearchTarget::Line(file.path.clone(), line),
+                        )
+                        .with_icon(Some(icons::nodes::TEXT_AREA))
+                        .with_trailing(format!("{shown} {}", line + 1)),
+                    );
+                    if items.len() >= query.limit() {
+                        break 'files;
+                    }
+                }
+            }
+            items
+        })
+    }
+
+    fn activate(&self, item: &SearchItem, window: &mut Window, cx: &mut App) {
+        if let SearchTarget::Line(path, line) = item.target() {
+            self.provider.open_at_line(path, *line, window, cx);
         }
     }
 }

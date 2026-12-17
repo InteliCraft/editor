@@ -402,6 +402,8 @@ impl Render for HeaderWithMenus {
         let title_clicks = self.title_clicks.clone();
         div().size_full().child(
             ToolWindowHeader::new("header", "Project")
+                // The toolbar shows while the tool window is in use.
+                .active(true)
                 .on_title_click(move |_, _, _| title_clicks.set(title_clicks.get() + 1))
                 .title_menu(move |menu, _, _| {
                     title_built.set(title_built.get() + 1);
