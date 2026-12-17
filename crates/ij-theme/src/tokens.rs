@@ -348,6 +348,11 @@ token_group! {
         /// `ToolWindow.HeaderTab.hoverBackground`, default
         /// `DefaultTabs.hoverBackground` (10% black on light, 35% on dark).
         header_tab_hover_background: IjColor,
+        /// `ToolBar.verticalToolbarInsets`, default 5,7 in the New UI (JBUI
+        /// `Toolbar.verticalToolbarInsets`): the padding of a vertical
+        /// toolbar beside tool window content, such as the Problems view's
+        /// (`ProblemsViewPanel.updateBorders`).
+        vertical_toolbar_insets: IjInsets,
     }
 }
 
@@ -1559,6 +1564,8 @@ impl Source<'_> {
             ),
             header_tab_hover_background: self
                 .color(&["ToolWindow.HeaderTab.hoverBackground"], tabs_hover),
+            vertical_toolbar_insets: self
+                .insets("ToolBar.verticalToolbarInsets", IjInsets::new(5, 7, 5, 7)),
         }
     }
 

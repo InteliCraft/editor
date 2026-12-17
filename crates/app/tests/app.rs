@@ -412,3 +412,49 @@ async fn ctrl_alt_s_opens_settings(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(win(cx, window, |window, cx| window.has_active_dialog(cx)));
 }
+
+#[gpui_kit::test]
+async fn alt_7_and_alt_6_open_structure_and_problems_for_the_active_editor(
+    cx: &mut TestAppContext,
+) {
+    let fixture = fixture();
+    start(cx, options(&fixture));
+    let (window, workspace) = open(cx, &fixture.root).await;
+    open_from_tree(cx, window, &fixture.root.join("src/main.rs"));
+    let tab = active_tab(cx, &workspace);
+    let editor = cx.read(|cx| tab.read(cx).editor().clone());
+    let session = cx.read(|cx| Intelicraft::session(window, cx).expect("a project session"));
+    let manager = cx.read(|cx| workspace.read(cx).tool_windows().clone());
+
+    win(cx, window, |window, cx| window.press("alt-7", cx));
+    cx.run_until_parked();
+    win(cx, window, |window, cx| {
+        assert!(
+            manager
+                .read(cx)
+                .is_active(code_views::STRUCTURE_TOOL_WINDOW, window, cx)
+        );
+    });
+    cx.read(|cx| {
+        let structure = session.read(cx).structure_view().read(cx);
+        assert_eq!(structure.editor(), Some(editor.clone()));
+    });
+
+    win(cx, window, |window, cx| window.press("alt-6", cx));
+    cx.run_until_parked();
+    win(cx, window, |window, cx| {
+        assert!(
+            manager
+                .read(cx)
+                .is_active(code_views::PROBLEMS_TOOL_WINDOW, window, cx)
+        );
+    });
+    cx.read(|cx| {
+        let problems = session.read(cx).problems_view().read(cx);
+        assert_eq!(problems.editor(), Some(editor.clone()));
+        assert_eq!(
+            problems.empty_text(cx).as_deref(),
+            Some("No problems in main.rs")
+        );
+    });
+}

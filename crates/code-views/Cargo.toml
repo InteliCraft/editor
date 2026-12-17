@@ -1,0 +1,23 @@
+[package]
+name = "code-views"
+description = "Intelicraft's Structure and Problems tool windows over the active file editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+actions = { path = "../actions" }
+editor = { path = "../editor" }
+ij-assets = { path = "../ij-assets" }
+ij-theme = { path = "../ij-theme" }
+ij-ui = { path = "../ij-ui" }
+lang-api = { path = "../lang-api" }
+project = { path = "../project" }
+log = "0.4"
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+anyhow.workspace = true
+futures = "0.3"

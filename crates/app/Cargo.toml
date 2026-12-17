@@ -24,6 +24,7 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 actions = { path = "../actions" }
+code-views = { path = "../code-views" }
 editor = { path = "../editor" }
 ij-assets = { path = "../ij-assets" }
 ij-theme = { path = "../ij-theme" }

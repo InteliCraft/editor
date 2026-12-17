@@ -12,6 +12,7 @@
 //! logical pixel. Scenes live in [`scenes`].
 
 mod app_scene;
+mod code_views_scene;
 mod editor_scene;
 mod project_scene;
 mod scenes;

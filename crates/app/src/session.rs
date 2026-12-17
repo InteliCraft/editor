@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use code_views::{PROBLEMS_TOOL_WINDOW, ProblemsView, STRUCTURE_TOOL_WINDOW, StructureView};
 use editor::{FileEditor, FileEditorEvent, LineSeparator};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
@@ -13,7 +14,8 @@ use gpui_kit::{
 };
 use ij_assets::icons;
 use ij_theme::ActiveIjTheme as _;
-use lang_lsp::{LspManagerEvent, LspServerManager};
+use lang_api::{Capability, ServiceRegistry, SharedLanguageService};
+use lang_lsp::{LspManagerEvent, LspServerManager, ServerKey};
 use plugin_host::{Notification, NotificationKind};
 use project::{Project, ProjectView, ProjectViewEvent};
 use workspace::{
@@ -67,6 +69,8 @@ pub struct ProjectSession {
     workspace: WeakEntity<Workspace>,
     project: Entity<Project>,
     view: Entity<ProjectView>,
+    structure: Entity<StructureView>,
+    problems: Entity<ProblemsView>,
     root: PathBuf,
     active: Option<ActiveEditor>,
     status: Option<EditorStatus>,
@@ -92,6 +96,8 @@ impl ProjectSession {
         let project = cx.new(|cx| Project::with_metadata_dir(project_root, metadata_dir, cx));
         let view = cx.new(|cx| ProjectView::new(project.clone(), window, cx));
         let progress = cx.new(|_| TextStatusWidget::new(widget_ids::PROGRESS));
+        let structure = cx.new(|cx| StructureView::new(window, cx));
+        let problems = cx.new(|cx| ProblemsView::new(window, cx));
 
         let tree_focus = view.read(cx).focus_handle(cx);
         let content = view.clone();
@@ -112,6 +118,9 @@ impl ProjectSession {
                 window,
                 cx,
             );
+            for descriptor in code_view_tool_windows(&structure, &problems, cx) {
+                workspace.register_tool_window(descriptor, window, cx);
+            }
             for descriptor in placeholder_tool_windows() {
                 workspace.register_tool_window(descriptor, window, cx);
             }
@@ -144,14 +153,24 @@ impl ProjectSession {
         let servers = languages
             .as_ref()
             .map(|languages| languages.read(cx).manager().clone());
+        structure.update(cx, |structure, cx| {
+            structure.set_service_lookup(symbol_service_lookup(languages.clone(), &root), cx)
+        });
         if let Some(languages) = &languages {
             subscriptions.push(cx.subscribe_in(languages, window, Self::on_languages_event));
         }
         if let Some(servers) = &servers {
-            subscriptions.push(cx.subscribe(servers, |this, _, event, cx| {
-                if let LspManagerEvent::ProgressChanged(_) = event {
-                    this.sync_progress(cx);
+            subscriptions.push(cx.subscribe(servers, |this, _, event, cx| match event {
+                LspManagerEvent::ProgressChanged(_) => this.sync_progress(cx),
+                // A server that started or published diagnostics can answer
+                // the Structure view now.
+                LspManagerEvent::StatusChanged { key, .. }
+                | LspManagerEvent::Diagnostics { key, .. }
+                    if key.root() == this.root =>
+                {
+                    this.structure.update(cx, |view, cx| view.refresh_soon(cx));
                 }
+                _ => {}
             }));
         }
 
@@ -159,6 +178,8 @@ impl ProjectSession {
             workspace: workspace.downgrade(),
             project,
             view,
+            structure,
+            problems,
             placement_file: storage.window_placement_file(&root),
             root,
             active: None,
@@ -181,6 +202,16 @@ impl ProjectSession {
     /// The Project tool window's content.
     pub fn project_view(&self) -> &Entity<ProjectView> {
         &self.view
+    }
+
+    /// The Structure tool window's content.
+    pub fn structure_view(&self) -> &Entity<StructureView> {
+        &self.structure
+    }
+
+    /// The Problems tool window's content.
+    pub fn problems_view(&self) -> &Entity<ProblemsView> {
+        &self.problems
     }
 
     /// The project root.
@@ -287,6 +318,10 @@ impl ProjectSession {
         if id == self.active.as_ref().map(|active| active.id) {
             return;
         }
+        self.structure
+            .update(cx, |view, cx| view.set_editor(editor.clone(), cx));
+        self.problems
+            .update(cx, |view, cx| view.set_editor(editor.clone(), cx));
         self.active = editor.map(|editor| {
             let subscription = cx.subscribe(&editor, |this, _, event, cx| {
                 if matches!(
@@ -501,6 +536,64 @@ fn is_read_only(path: Option<&Path>) -> bool {
         .is_some_and(|metadata| metadata.permissions().readonly())
 }
 
+/// The Structure and Problems tool windows. Both draw their own header.
+fn code_view_tool_windows(
+    structure: &Entity<StructureView>,
+    problems: &Entity<ProblemsView>,
+    cx: &gpui_kit::App,
+) -> Vec<ToolWindowDescriptor> {
+    let structure_focus = structure.read(cx).focus_handle(cx);
+    let problems_focus = problems.read(cx).focus_handle(cx);
+    let structure = structure.clone();
+    let problems = problems.clone();
+    vec![
+        ToolWindowDescriptor::new(
+            STRUCTURE_TOOL_WINDOW,
+            "Structure",
+            icons::toolwindows::STRUCTURE,
+            ToolWindowAnchor::Left,
+            move |_, _| structure.clone().into(),
+        )
+        .own_header(true)
+        .focus_target(structure_focus),
+        ToolWindowDescriptor::new(
+            PROBLEMS_TOOL_WINDOW,
+            "Problems",
+            icons::toolwindows::PROBLEMS,
+            ToolWindowAnchor::Bottom,
+            move |_, _| problems.clone().into(),
+        )
+        .own_header(true)
+        .focus_target(problems_focus),
+    ]
+}
+
+/// How the Structure view finds the service answering document symbols
+/// for an editor: the [`ServiceRegistry`] first (plugins, native engines),
+/// then the language server this window attached the editor to.
+fn symbol_service_lookup(
+    languages: Option<Entity<LanguageServers>>,
+    root: &Path,
+) -> impl Fn(&FileEditor, &gpui_kit::App) -> Option<SharedLanguageService> + 'static {
+    let root = root.to_path_buf();
+    move |editor, cx| {
+        let language = editor.language()?;
+        let registered = ServiceRegistry::try_global(cx)
+            .and_then(|registry| registry.best(language.id(), Capability::DocumentSymbols));
+        if registered.is_some() {
+            return registered;
+        }
+        let languages = languages.as_ref()?.read(cx);
+        let server_id = languages.server_for(editor)?;
+        let key = ServerKey::new(server_id, root.clone());
+        let service = languages.manager().read(cx).service(&key)?;
+        let service: SharedLanguageService = service;
+        service
+            .supports(Capability::DocumentSymbols)
+            .then_some(service)
+    }
+}
+
 /// The tool windows whose features do not exist yet, so the stripes look
 /// like IntelliJ's.
 fn placeholder_tool_windows() -> Vec<ToolWindowDescriptor> {
@@ -515,25 +608,11 @@ fn placeholder_tool_windows() -> Vec<ToolWindowDescriptor> {
     };
     vec![
         placeholder(
-            "Structure",
-            "Structure",
-            icons::toolwindows::STRUCTURE,
-            ToolWindowAnchor::Left,
-            "Nothing to show",
-        ),
-        placeholder(
             "Run",
             "Run",
             icons::toolwindows::RUN,
             ToolWindowAnchor::Bottom,
             "Nothing is running",
-        ),
-        placeholder(
-            "Problems View",
-            "Problems",
-            icons::toolwindows::PROBLEMS,
-            ToolWindowAnchor::Bottom,
-            "No problems found",
         ),
         placeholder(
             "Terminal",

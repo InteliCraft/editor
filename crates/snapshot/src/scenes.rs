@@ -99,6 +99,12 @@ pub const SCENES: &[Scene] = &[
         size: (1280, 800),
         build: crate::app_scene::build,
     },
+    Scene {
+        name: "code-views",
+        about: "the IDE frame with Structure on the left and Problems at the bottom over a Rust file",
+        size: (1280, 800),
+        build: crate::code_views_scene::build,
+    },
 ];
 
 /// The scene called `name`.
