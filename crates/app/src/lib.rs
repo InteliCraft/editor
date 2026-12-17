@@ -24,6 +24,7 @@
 mod file_tab;
 mod language_servers;
 mod plugins;
+mod search_files;
 mod session;
 mod storage;
 mod window_placement;
@@ -209,9 +210,8 @@ pub fn init_foundation(cx: &mut App) -> Result<()> {
 /// plugin host, then the application's own commands. Calling it again does
 /// nothing.
 ///
-/// Feature crates that register their own handlers for commands the
-/// workspace only stubs (Search Everywhere, Settings) are initialized by the
-/// caller right after this.
+/// Search Everywhere and Settings replace the workspace's stand-in
+/// handlers here, so they are initialized after the workspace.
 pub fn init(options: AppOptions, cx: &mut App) {
     if cx.has_global::<Intelicraft>() {
         return;
@@ -236,6 +236,19 @@ pub fn init(options: AppOptions, cx: &mut App) {
         window_projects: HashMap::new(),
     });
     register_handlers(cx);
+    init_search_and_settings(cx);
+}
+
+/// Installs Search Everywhere (with the project file index) and the
+/// Settings dialog (with the plugin list, when plugins are enabled).
+fn init_search_and_settings(cx: &mut App) {
+    let storage = Intelicraft::storage(cx);
+    settings::init_with_path(storage.settings_file(), cx);
+    search::init(cx);
+    search_files::init(cx);
+    if let Some(plugins) = Intelicraft::plugins(cx) {
+        settings::set_plugin_manager(plugins.manager().clone(), cx);
+    }
 }
 
 /// `project::init` loads the user's recent projects; other storage replaces

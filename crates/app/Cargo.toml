@@ -33,9 +33,12 @@ lang-lsp = { path = "../lang-lsp" }
 plugin-host = { path = "../plugin-host" }
 plugin-ui = { path = "../plugin-ui" }
 project = { path = "../project" }
+search = { path = "../search" }
+settings = { path = "../settings" }
 welcome = { path = "../welcome" }
 workspace = { path = "../workspace" }
 dirs = "6"
+ignore = "0.4"
 log = "0.4"
 toml = "1"
 
@@ -43,3 +46,4 @@ toml = "1"
 gpui-kit = { workspace = true, features = ["test-support"] }
 futures = "0.3"
 tempfile = "3"
+search = { path = "../search" }

@@ -53,6 +53,11 @@ impl Storage {
         self.dir().map(|dir| dir.join("projects"))
     }
 
+    /// The user settings (theme, zoom, editor font).
+    pub fn settings_file(&self) -> Option<PathBuf> {
+        self.dir().map(|dir| dir.join("settings.toml"))
+    }
+
     /// The recent projects list.
     pub fn recent_projects_file(&self) -> Option<PathBuf> {
         self.dir().map(|dir| dir.join("recent-projects.toml"))

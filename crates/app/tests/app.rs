@@ -359,3 +359,56 @@ async fn the_sample_plugin_adds_a_stripe_button(cx: &mut TestAppContext) {
         assert!(tool_windows.is_visible(PROJECT_TOOL_WINDOW));
     });
 }
+
+#[gpui_kit::test]
+async fn go_to_file_finds_project_files_and_opens_them(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    start(cx, options(&fixture));
+    let (window, workspace) = open(cx, &fixture.root).await;
+
+    // Ctrl+Shift+N in IntelliJ's keymap.
+    win(cx, window, |window, cx| {
+        window.press("ctrl-shift-n", cx);
+    });
+    cx.run_until_parked();
+    win(cx, window, |window, cx| {
+        assert!(
+            search::search_everywhere_in(window, cx).is_some(),
+            "Go to File opens"
+        );
+        window.render_frame(cx);
+        window.input("lib", cx);
+    });
+    cx.executor().advance_clock(search::REBUILD_DELAY * 4);
+    cx.run_until_parked();
+
+    let results = win(cx, window, |window, cx| {
+        let view = search::search_everywhere_in(window, cx).expect("still open");
+        view.read(cx).results()
+    });
+    let names: Vec<_> = results
+        .iter()
+        .flat_map(|(_, names)| names.clone())
+        .collect();
+    assert!(
+        names.iter().any(|name| name == "lib.rs"),
+        "results: {results:?}"
+    );
+
+    win(cx, window, |window, cx| window.press("enter", cx));
+    cx.run_until_parked();
+    assert_eq!(
+        open_files(cx, &workspace),
+        [fixture.root.join("src/lib.rs")]
+    );
+}
+
+#[gpui_kit::test]
+async fn ctrl_alt_s_opens_settings(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    start(cx, options(&fixture));
+    let (window, _) = open(cx, &fixture.root).await;
+    win(cx, window, |window, cx| window.press("ctrl-alt-s", cx));
+    cx.run_until_parked();
+    assert!(win(cx, window, |window, cx| window.has_active_dialog(cx)));
+}

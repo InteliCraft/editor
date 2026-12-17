@@ -8,7 +8,7 @@ crates and the rules every change, human or agent, must follow.
 ## Crates (dependencies point downward)
 
 ```
-app (bin: intelicraft)          composes features; thin
+app (lib + bin: intelicraft)    composes features: sessions, file tabs, LSP, plugins, search file index
 ├─ workspace     main frame: header, Islands layout, stripes, tool windows, editor tabs, status bar
 ├─ project       VFS, project model, Project tool window
 ├─ editor        IjEditor on gpui-base EditorState: scheme styling, gutter, breadcrumbs
@@ -19,9 +19,10 @@ app (bin: intelicraft)          composes features; thin
 ├─ lang-lsp      LSP client → editor providers
 ├─ lang-api      LanguageService / SymbolIndex traits (PSI-ready seam)
 ├─ ij-ui         IntelliJ-look reusable components (no product logic)
-├─ actions       ActionRegistry, RunAction{id}, IntelliJ keymap import   [done]
-├─ ij-theme      IntelliJ theme/scheme loader and tokens                   [done]
-└─ ij-assets     IjAssets AssetSource, IconKey constants, IjIcon, fonts    [done]
+├─ plugin-ui     renders plugin tool windows, status widgets, balloons
+├─ actions       ActionRegistry, RunAction{id}, IntelliJ keymap import
+├─ ij-theme      IntelliJ theme/scheme loader and tokens
+└─ ij-assets     IjAssets AssetSource, IconKey constants, IjIcon, fonts
 snapshot (bin)   headless renderer: scenes → PNG (tests/visual)
 xtask            import-ij, visual-diff
 ```

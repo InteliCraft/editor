@@ -91,8 +91,6 @@ fn main() {
                 return;
             }
             intelicraft::init(options, cx);
-            // Feature crates that replace the workspace's stand-ins
-            // (`search::init`, `settings::init`) are initialized here.
 
             // Closing the last window ends the application.
             cx.on_window_closed(|cx, _| {
