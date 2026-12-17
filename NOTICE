@@ -30,3 +30,8 @@ The terminal links libghostty-vt from Ghostty (https://ghostty.org),
 Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors, MIT licence,
 built from the pinned libghostty-vt 1.0.1 source release through the
 ghostty-vt / ghostty-vt-sys crates (Apache-2.0).
+
+Debugging uses external Debug Adapter Protocol servers that Intelicraft
+downloads on request and does not redistribute: CodeLLDB (MIT, with LLVM
+lldb under Apache-2.0 WITH LLVM-exception), vscode-js-debug (MIT) and the
+Bun for VS Code extension's adapter (MIT). See docs/debugger.md.

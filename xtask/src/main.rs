@@ -13,6 +13,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 
 mod install_plugins;
+mod setup_tools;
 mod setup_zig;
 mod visual_diff;
 
@@ -86,10 +87,13 @@ fn main() -> Result<()> {
     match command.as_str() {
         "import-ij" => import_ij(),
         "setup-zig" => setup_zig::run(&workspace_root()),
+        "setup-tools" => {
+            setup_tools::run(&workspace_root(), &env::args().skip(2).collect::<Vec<_>>())
+        }
         "install-plugins" => install_plugins::run(&workspace_root(), env::args().skip(2).collect()),
         "visual-diff" => visual_diff::run(&workspace_root(), env::args().skip(2).collect()),
         _ => bail!(
-            "usage: cargo xtask <import-ij | setup-zig | install-plugins [--dest DIR] [NAME...] | visual-diff [--scene NAME] [--update]>"
+            "usage: cargo xtask <import-ij | setup-zig | setup-tools [NAME...] | install-plugins [--dest DIR] [NAME...] | visual-diff [--scene NAME] [--update]>"
         ),
     }
 }

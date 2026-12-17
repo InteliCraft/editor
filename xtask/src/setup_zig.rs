@@ -131,7 +131,7 @@ fn host_platform() -> Result<String> {
     Ok(format!("{arch}-{os}"))
 }
 
-fn sha256_of(path: &Path) -> Result<String> {
+pub(crate) fn sha256_of(path: &Path) -> Result<String> {
     let mut file = fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; 1 << 16];

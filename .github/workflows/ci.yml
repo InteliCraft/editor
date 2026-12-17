@@ -28,6 +28,8 @@ jobs:
           key: zig-${{ runner.os }}-${{ hashFiles('xtask/src/setup_zig.rs') }}
       # Zig builds libghostty-vt (the terminal emulator) from pinned source.
       - run: cargo xtask setup-zig
+      # Debug adapters for the debugger tests (pinned, sha256-checked).
+      - run: cargo xtask setup-tools
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
