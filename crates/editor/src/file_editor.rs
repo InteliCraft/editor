@@ -10,8 +10,9 @@ use actions::RunAction;
 use anyhow::{Context as _, Result, anyhow};
 use gpui_kit::base::input::{
     Diagnostic, DiagnosticSeverity, Editor, EditorState, FoldPlaceholderRenderer, GutterColumn,
-    IndentInline, InputEditsEvent, InputEvent, InputHitArea, LineDecorationCollection,
-    OverviewRulerDecoration, OverviewRulerDecorationCollection, OverviewRulerLane, RangeDecoration,
+    GutterDecoration, GutterDecorationCollection, IndentInline, InputEditsEvent, InputEvent,
+    InputHitArea, LineDecorationCollection, OverviewRulerDecoration,
+    OverviewRulerDecorationCollection, OverviewRulerLane, RangeDecoration,
     RangeDecorationCollection, RangeDecorationStyle, Rope, RopeExt as _, TabSize, TextDecoration,
     TextDecorationCollection, ToggleCodeActions,
 };
@@ -31,6 +32,7 @@ use lang_api::{DocumentId, LanguageConfig, SharedLanguageService};
 use lang_lsp::EditorLspAttachment;
 
 use crate::caret::{CaretBlink, CaretLook, caret_overlay};
+use crate::changes::ChangeMarker;
 use crate::document::{LineSeparator, TextDocument};
 use crate::gutter::{BreakpointRows, Breakpoints, LineMarkerArea, gutter_marks, gutter_overlay};
 use crate::indent_guides::{IndentGuideLook, indent_guides_overlay};
@@ -65,6 +67,14 @@ pub enum FileEditorEvent {
     ProblemsChanged { counts: ProblemCounts },
     /// A breakpoint was added or removed.
     BreakpointsChanged,
+    /// A line marker (see [`FileEditor::set_line_markers`]) was clicked:
+    /// its zero-based row and icon, and the click's window position, where
+    /// IntelliJ opens the marker's popup.
+    LineMarkerClicked {
+        row: usize,
+        icon: IconKey,
+        position: gpui_kit::Point<Pixels>,
+    },
 }
 
 /// Whether the file's contents are available.
@@ -107,6 +117,9 @@ pub struct FileEditor {
     _line_marker_area: LineDecorationCollection,
     line_number_lane: LineNumberLane,
     line_markers: Vec<(usize, IconKey)>,
+    change_markers: Vec<ChangeMarker>,
+    change_gutter: GutterDecorationCollection,
+    change_ruler: OverviewRulerDecorationCollection,
     caret_blink: Entity<CaretBlink>,
     popups: Entity<EditorPopups>,
     /// The intention light bulb: its row and icon.
@@ -220,12 +233,22 @@ impl FileEditor {
             diagnostic_decorations,
             selection_mirror,
             error_stripe,
+            change_gutter,
+            change_ruler,
         ) = state.update(cx, |state, cx| {
             (
                 state.create_line_decorations_collection(Rc::new(LineMarkerArea), cx),
                 state.create_decorations_collection(Vec::new(), cx),
                 state.create_decorations_collection(Vec::new(), cx),
                 state.create_range_decorations_collection(Vec::new(), cx),
+                state.create_overview_ruler_decorations_collection(Vec::new(), cx),
+                {
+                    state.set_gutter_decorations_width(
+                        EditorMetrics::resolve(cx).change_marker_width(),
+                        cx,
+                    );
+                    state.create_gutter_decorations_collection(Vec::new(), cx)
+                },
                 state.create_overview_ruler_decorations_collection(Vec::new(), cx),
             )
         });
@@ -280,6 +303,9 @@ impl FileEditor {
             _line_marker_area: line_marker_area,
             line_number_lane: LineNumberLane::default(),
             line_markers: Vec::new(),
+            change_markers: Vec::new(),
+            change_gutter,
+            change_ruler,
             caret_blink,
             popups,
             bulb: None,
@@ -595,6 +621,53 @@ impl FileEditor {
         cx.notify();
     }
 
+    /// What the editor paints with, for the current theme.
+    pub fn look(&self) -> &EditorLook {
+        &self.look
+    }
+
+    /// The line markers, as [`Self::set_line_markers`] set them.
+    pub fn line_markers(&self) -> &[(usize, IconKey)] {
+        &self.line_markers
+    }
+
+    /// Sets the VCS change markers: the gutter bars and overview-ruler marks
+    /// of IntelliJ's line status tracker (`LineStatusMarkerRenderer`).
+    /// Ranges are byte ranges of the current text, as of the change set the
+    /// caller computed; an empty range marks a deletion between two lines.
+    /// They follow later edits until the caller sets them again.
+    pub fn set_change_markers(
+        &mut self,
+        markers: impl IntoIterator<Item = ChangeMarker>,
+        cx: &mut Context<Self>,
+    ) {
+        let markers: Vec<ChangeMarker> = markers.into_iter().collect();
+        let colors = self.look.change_colors();
+        let gutter: Vec<GutterDecoration> = markers
+            .iter()
+            .map(|marker| {
+                GutterDecoration::new(marker.range.clone()).with_color(colors.of(marker.kind))
+            })
+            .collect();
+        let ruler: Vec<OverviewRulerDecoration> = markers
+            .iter()
+            .map(|marker| {
+                OverviewRulerDecoration::new(marker.range.clone())
+                    .with_lane(OverviewRulerLane::Left)
+                    .with_color(colors.of(marker.kind))
+            })
+            .collect();
+        self.change_gutter.set(gutter, cx);
+        self.change_ruler.set(ruler, cx);
+        self.change_markers = markers;
+        cx.notify();
+    }
+
+    /// The change markers, as [`Self::set_change_markers`] set them.
+    pub fn change_markers(&self) -> &[ChangeMarker] {
+        &self.change_markers
+    }
+
     /// Shows documentation for the symbol at `symbol` (byte offsets) at once,
     /// as Quick Documentation does for the symbol at the caret. The popup
     /// closes on the next edit, caret move or Escape.
@@ -871,6 +944,23 @@ impl FileEditor {
         let Some(row) = hit.row.filter(|_| !hit.spacer) else {
             return;
         };
+        // A line marker (a run marker, say) takes clicks on its own icon.
+        if matches!(
+            hit.area,
+            InputHitArea::Gutter {
+                column: Some(GutterColumn::Icons),
+                ..
+            }
+        ) && let Some(&(_, icon)) = self.line_markers.iter().find(|(r, _)| *r == row)
+        {
+            cx.stop_propagation();
+            cx.emit(FileEditorEvent::LineMarkerClicked {
+                row,
+                icon,
+                position: event.position,
+            });
+            return;
+        }
         // New UI: a click on the line numbers or the icon column toggles a
         // breakpoint and leaves the caret where it is.
         cx.stop_propagation();

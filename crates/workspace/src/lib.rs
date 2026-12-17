@@ -48,7 +48,7 @@ pub use tool_window::{
     PlaceholderToolWindow, ToolWindowAnchor, ToolWindowContentFactory, ToolWindowDescriptor,
     ToolWindowEvent, ToolWindowManager,
 };
-pub use workspace::{ProjectInfo, SplitDirection, Workspace, toggle_theme};
+pub use workspace::{ProjectInfo, RunWidgetState, SplitDirection, Workspace, toggle_theme};
 
 gpui_kit::actions!(
     workspace,

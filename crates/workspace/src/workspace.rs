@@ -23,7 +23,7 @@ use gpui_kit::{
     ModifiersChangedEvent, Render, SharedString, Subscription, Task, WeakEntity, Window, anchored,
     deferred, div, point, relative,
 };
-use ij_assets::{IconSize, IjIcon, icons};
+use ij_assets::{IconKey, IconSize, IjIcon, icons};
 use ij_theme::{ActiveIjTheme as _, IjColor, IjThemeKind, ij_px, ij_px_f};
 use ij_ui::{
     ActionButton, Island, IslandKind, JbPopup, SearchField, Separator, StripeButton, StripeSide,
@@ -101,10 +101,38 @@ impl ProjectInfo {
         &self.name
     }
 
+    /// The branch the VCS widget shows, if any.
+    pub fn branch_name(&self) -> Option<&SharedString> {
+        self.branch.as_ref()
+    }
+
+    /// The selected run configuration, if any.
+    pub fn run_configuration_name(&self) -> Option<&SharedString> {
+        self.run_configuration.as_ref()
+    }
+
     /// The root directory.
     pub fn root(&self) -> &Path {
         &self.root
     }
+}
+
+/// What the header's Run widget shows (IntelliJ's `RedesignedRunWidget`).
+/// Its buttons dispatch the actions `ChooseRunConfiguration`, `Run`,
+/// `Debug` and `Stop`; whoever owns run configurations handles them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunWidgetState {
+    /// The selected configuration; `None` shows "Current File".
+    pub configuration: Option<SharedString>,
+    /// The configuration's type icon; the application icon when `None`.
+    pub icon: Option<IconKey>,
+    /// Whether the selected configuration can run now.
+    pub runnable: bool,
+    /// Whether it can be debugged.
+    pub debuggable: bool,
+    /// How many of the project's runs are active: Run becomes Rerun and
+    /// Stop appears while any is.
+    pub running: usize,
 }
 
 /// Which way Split Right / Split Down divides the active editor group.
@@ -176,6 +204,7 @@ impl Render for SearchEverywhereStub {
 /// - actions: every command is an [`ActionId`] in the `actions` registry.
 pub struct Workspace {
     project: ProjectInfo,
+    run_widget: RunWidgetState,
     color_index: usize,
     frame_buttons: FrameButtons,
     focus: FocusHandle,
@@ -264,6 +293,12 @@ impl Workspace {
         let editor_focus = cx.focus_handle();
         let mut this = Self {
             color_index: project_color_index(project.root()),
+            run_widget: RunWidgetState {
+                configuration: project.run_configuration.clone(),
+                runnable: project.run_configuration.is_some(),
+                debuggable: project.run_configuration.is_some(),
+                ..RunWidgetState::default()
+            },
             frame_buttons: FrameButtons::default(),
             project,
             focus,
@@ -296,6 +331,29 @@ impl Workspace {
     /// The project.
     pub fn project(&self) -> &ProjectInfo {
         &self.project
+    }
+
+    /// Shows `branch` in the header's VCS widget (hidden when `None`).
+    /// Clicking it dispatches `Vcs.Branches`.
+    pub fn set_branch(&mut self, branch: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.project.branch != branch {
+            self.project.branch = branch;
+            cx.notify();
+        }
+    }
+
+    /// What the Run widget shows.
+    pub fn run_widget(&self) -> &RunWidgetState {
+        &self.run_widget
+    }
+
+    /// Updates the Run widget.
+    pub fn set_run_widget(&mut self, state: RunWidgetState, cx: &mut Context<Self>) {
+        if self.run_widget != state {
+            self.project.run_configuration = state.configuration.clone();
+            self.run_widget = state;
+            cx.notify();
+        }
     }
 
     /// Chooses the window buttons the header draws. The default follows
@@ -785,7 +843,8 @@ impl Workspace {
                             slot(cx).child(
                                 ToolbarButton::widget("vcs-widget", branch)
                                     .leading_icon(icons::toolwindows::VCS, IconSize::Small)
-                                    .tooltip("Git Branch"),
+                                    .tooltip("Git Branch")
+                                    .action("Vcs.Branches"),
                             ),
                         )
                     })
@@ -822,19 +881,28 @@ impl Workspace {
         let tokens = *cx.ij_tokens().main_toolbar();
         let insets = tokens.button_insets();
         let gap = ij_px(tokens.run_button_gap(), cx);
-        let configuration = self.project.run_configuration.clone();
-        let runnable = configuration.is_some();
-        let selector = match configuration {
-            Some(name) => ToolbarButton::widget("run-configuration", name)
-                .leading_icon(icons::run_configurations::APPLICATION, IconSize::Small),
+        let state = &self.run_widget;
+        let runnable = state.runnable;
+        let running = state.running > 0;
+        let selector = match state.configuration.clone() {
+            Some(name) => ToolbarButton::widget("run-configuration", name).leading_icon(
+                state.icon.unwrap_or(icons::run_configurations::APPLICATION),
+                IconSize::Small,
+            ),
             None => ToolbarButton::widget("run-configuration", "Current File"),
         }
         .action("ChooseRunConfiguration");
-        let (run, debug) = if runnable {
-            (icons::run::RUN, icons::run::DEBUG)
-        } else {
-            (icons::run::RUN_STROKE, icons::run::DEBUG_STROKE)
+        let run = match (running, runnable) {
+            (true, _) => icons::run::RESTART,
+            (false, true) => icons::run::RUN,
+            (false, false) => icons::run::RUN_STROKE,
         };
+        let debug = if state.debuggable {
+            icons::run::DEBUG
+        } else {
+            icons::run::DEBUG_STROKE
+        };
+        let debuggable = state.debuggable;
         let button = |cx: &App| {
             div()
                 .flex_none()
@@ -856,6 +924,7 @@ impl Workspace {
                 button(cx).child(
                     ToolbarButton::icon("run", run)
                         .leading_icon(run, IconSize::Small)
+                        .tooltip(if running { "Rerun" } else { "Run" })
                         .action("Run")
                         .disabled(!runnable),
                 ),
@@ -865,16 +934,28 @@ impl Workspace {
                     ToolbarButton::icon("debug", debug)
                         .leading_icon(debug, IconSize::Small)
                         .action("Debug")
-                        .disabled(!runnable),
+                        .disabled(!debuggable),
                 ),
             )
+            .when(running, |this| {
+                this.child(
+                    button(cx).child(
+                        ToolbarButton::icon("stop", icons::run::STOP)
+                            .leading_icon(icons::run::STOP, IconSize::Small)
+                            .tooltip("Stop")
+                            .action("Stop"),
+                    ),
+                )
+            })
             .child(
                 button(cx).child(
                     ToolbarButton::icon("run-more", icons::general::MORE_VERTICAL)
                         .tooltip("More Actions"),
                 ),
             )
-            .child(button(cx).w(ij_px(tokens.button_size().width, cx) + gap + gap))
+            .when(!running, |this| {
+                this.child(button(cx).w(ij_px(tokens.button_size().width, cx) + gap + gap))
+            })
     }
 
     fn stripe_button(

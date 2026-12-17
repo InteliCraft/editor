@@ -300,3 +300,78 @@ fn breadcrumbs_follow_the_caret(cx: &mut TestAppContext) {
     });
     assert_eq!(labels, ["impl Store", "put()"]);
 }
+
+#[gpui_kit::test]
+fn clicking_a_line_marker_reports_it_instead_of_toggling_a_breakpoint(cx: &mut TestAppContext) {
+    setup(cx);
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        FileEditor::from_text(
+            Some("src/main.rs".into()),
+            "fn main() {}\n\nfn other() {}\n",
+            window,
+            cx,
+        )
+    });
+    editor.update(cx, |editor, cx| {
+        editor.set_line_markers([(0, ij_assets::icons::gutter::RUN)], cx)
+    });
+    draw(cx);
+    let events = record(&editor, cx);
+    let state = editor.read_with(cx, |editor, _| editor.editor_state().clone());
+
+    let target = cx.update(|_, cx| {
+        let state = state.read(cx);
+        let y = state.row_bounds(0).expect("row 0 is laid out").center().y;
+        let left = state.input_bounds().left() - px(200.);
+        (0..400)
+            .map(|dx| point(left + px(dx as f32), y))
+            .find(|position| {
+                state.hit_test(*position).is_some_and(|hit| {
+                    matches!(
+                        hit.area,
+                        InputHitArea::Gutter {
+                            column: Some(GutterColumn::Icons),
+                            ..
+                        }
+                    )
+                })
+            })
+    });
+    let target = target.expect("the line marker column is hit-testable");
+    cx.simulate_click(target, Modifiers::none());
+    cx.run_until_parked();
+
+    assert!(events.borrow().iter().any(|event| matches!(
+        event,
+        FileEditorEvent::LineMarkerClicked { row: 0, icon, .. } if *icon == ij_assets::icons::gutter::RUN
+    )));
+    assert!(
+        editor
+            .read_with(cx, |editor, cx| editor.breakpoint_rows(cx))
+            .is_empty()
+    );
+}
+
+#[gpui_kit::test]
+fn change_markers_reach_the_gutter_and_the_stripe(cx: &mut TestAppContext) {
+    use editor::{ChangeKind, ChangeMarker};
+    setup(cx);
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        FileEditor::from_text(Some("src/lib.rs".into()), "a\nb\nc\n", window, cx)
+    });
+    editor.update(cx, |editor, cx| {
+        editor.set_change_markers(
+            [
+                ChangeMarker::new(2..4, ChangeKind::Modified),
+                ChangeMarker::new(6..6, ChangeKind::Deleted),
+            ],
+            cx,
+        )
+    });
+    draw(cx);
+    let markers = editor.read_with(cx, |editor, _| editor.change_markers().to_vec());
+    assert_eq!(markers.len(), 2);
+    assert_eq!(markers[0].kind, ChangeKind::Modified);
+    let colors = editor.read_with(cx, |editor, _| editor.look().change_colors());
+    assert_ne!(colors.modified, colors.added, "scheme colors resolved");
+}

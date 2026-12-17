@@ -14,6 +14,7 @@
 //! - Call [`init`] once at startup, after `ij_theme::init`.
 
 mod caret;
+mod changes;
 mod document;
 mod file_editor;
 mod grammar;
@@ -26,6 +27,7 @@ mod popup;
 mod style;
 mod syntax;
 
+pub use changes::{ChangeColors, ChangeKind, ChangeMarker};
 pub use document::{LineSeparator, TextDocument};
 pub use file_editor::{FileEditor, FileEditorEvent, LoadState};
 pub use gutter::Breakpoints;

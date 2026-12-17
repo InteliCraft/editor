@@ -392,3 +392,61 @@ fn ws<R>(
     })
     .unwrap()
 }
+
+#[gpui_kit::test]
+async fn header_widgets_follow_live_branch_and_run_state(cx: &mut TestAppContext) {
+    setup(cx);
+    let ran = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    cx.update(|cx| {
+        for id in ["Vcs.Branches", "Stop", "Run"] {
+            let ran = ran.clone();
+            ActionRegistry::global_mut(cx).on_run(id, move |_, _| ran.borrow_mut().push(id));
+        }
+    });
+    let (handle, workspace) = open(cx, None).await;
+
+    // A branch appears and its widget opens the branches popup.
+    cx.update(|cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.set_branch(Some("feature/x".into()), cx)
+        })
+    });
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        window.click("vcs-widget", cx);
+    });
+    assert_eq!(
+        cx.read(|cx| workspace.read(cx).project().branch_name().cloned()),
+        Some("feature/x".into())
+    );
+
+    // A running configuration shows Stop; Run becomes Rerun.
+    cx.update(|cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.set_run_widget(
+                workspace::RunWidgetState {
+                    configuration: Some("Run app".into()),
+                    icon: None,
+                    runnable: true,
+                    debuggable: false,
+                    running: 1,
+                },
+                cx,
+            )
+        })
+    });
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        window.click("stop", cx);
+        window.click("run", cx);
+    });
+    assert_eq!(*ran.borrow(), ["Vcs.Branches", "Stop", "Run"]);
+    assert_eq!(
+        cx.read(|cx| workspace
+            .read(cx)
+            .project()
+            .run_configuration_name()
+            .cloned()),
+        Some("Run app".into())
+    );
+}

@@ -34,6 +34,7 @@ pub struct EditorLook {
     right_margin: Option<Hsla>,
     whitespace_separator: Option<Hsla>,
     selected_indent_guide: Option<Hsla>,
+    changes: crate::changes::ChangeColors,
     matched_brace: HighlightStyle,
     folded_text: HighlightStyle,
     errors: SeverityLook,
@@ -218,6 +219,11 @@ impl EditorLook {
             right_margin: color(scheme, "RIGHT_MARGIN_COLOR"),
             whitespace_separator: color(scheme, "INDENT_GUIDE"),
             selected_indent_guide: color(scheme, "SELECTED_INDENT_GUIDE"),
+            changes: crate::changes::ChangeColors {
+                added: color(scheme, "ADDED_LINES_COLOR").unwrap_or_default(),
+                modified: color(scheme, "MODIFIED_LINES_COLOR").unwrap_or_default(),
+                deleted: color(scheme, "DELETED_LINES_COLOR").unwrap_or_default(),
+            },
             matched_brace,
             folded_text,
             errors,
@@ -275,6 +281,11 @@ impl EditorLook {
     pub fn indent_guides(&self) -> Option<(Hsla, Hsla)> {
         let guide = self.whitespace_separator?;
         Some((guide, self.selected_indent_guide.unwrap_or(guide)))
+    }
+
+    /// The VCS change marker colors.
+    pub fn change_colors(&self) -> crate::changes::ChangeColors {
+        self.changes
     }
 
     /// `MATCHED_BRACE_ATTRIBUTES`.
@@ -341,6 +352,7 @@ pub struct EditorMetrics {
     line_number_font_size: Pixels,
     line_spacing: f32,
     gutter_gap: Pixels,
+    change_marker_width: Pixels,
     gutter_outer_margin: Pixels,
     line_number_min_width: Pixels,
 }
@@ -384,12 +396,18 @@ impl EditorMetrics {
             // and folding areas; the gaps of `createNewUILayout` around them
             // (after the line numbers, after the icons, at the gutter's end)
             // are one margin before the text.
-            gutter_gap: ij_px(
+            // The engine's change-marker lane (the bar and the engine's gap
+            // after it) stands for part of these gaps, so the text stays
+            // where IntelliJ draws it.
+            gutter_gap: (ij_px(
                 tokens.gutter_gap_after_line_numbers()
                     + tokens.gutter_gap_after_icons()
-                    + tokens.gutter_end_gap(),
+                    + tokens.gutter_end_gap()
+                    - tokens.gutter_change_marker_width(),
                 cx,
-            ),
+            ) - ENGINE_GUTTER_DECORATION_GAP)
+                .max(gpui_kit::px(0.)),
+            change_marker_width: ij_px(tokens.gutter_change_marker_width(), cx),
             // The empty annotations area and the gap before the numbers.
             gutter_outer_margin: ij_px(
                 tokens.gutter_empty_annotation_area_width() + tokens.gutter_gap_after_vcs_markers(),
@@ -408,6 +426,11 @@ impl EditorMetrics {
     /// The editor font.
     pub fn font() -> Font {
         gpui_kit::font(EDITOR_FONT_FAMILY)
+    }
+
+    /// The width of a VCS change bar.
+    pub fn change_marker_width(&self) -> Pixels {
+        self.change_marker_width
     }
 
     /// The margin at the outer edge of the gutter, before the line numbers.
@@ -443,6 +466,11 @@ impl EditorMetrics {
         gpui_kit::px((height * self.line_spacing).ceil())
     }
 }
+
+/// The gap the engine keeps after its gutter decoration strip
+/// (`GUTTER_DECORATION_GAP` in gpui-base's input element): measured engine
+/// geometry, not a theme value.
+const ENGINE_GUTTER_DECORATION_GAP: Pixels = gpui_kit::px(4.);
 
 /// Where `ScrollType.CENTER` scrolls to, as a distance from the top of the
 /// text: `ScrollPositionCalculatorImpl.getVerticalOffset`. The caret line
