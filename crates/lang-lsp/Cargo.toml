@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 gpui-kit.workspace = true
 lang-api = { path = "../lang-api" }
+process = { path = "../process" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

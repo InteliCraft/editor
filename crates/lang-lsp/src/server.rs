@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Result, anyhow};
 use futures::{AsyncRead, AsyncWrite, future::BoxFuture};
 use gpui_kit::SharedString;
 use lsp_types::{
@@ -298,38 +298,7 @@ pub enum ServerEvent {
 }
 
 /// The last lines a server wrote to stderr, for the log and crash reports.
-#[derive(Clone, Default)]
-pub struct StderrLog {
-    lines: Arc<Mutex<std::collections::VecDeque<String>>>,
-}
-
-impl StderrLog {
-    const CAPACITY: usize = 500;
-
-    fn push(&self, line: String) {
-        let mut lines = self.lines.lock().unwrap_or_else(|e| e.into_inner());
-        if lines.len() == Self::CAPACITY {
-            lines.pop_front();
-        }
-        lines.push_back(line);
-    }
-
-    /// The captured lines, oldest first.
-    pub fn lines(&self) -> Vec<String> {
-        self.lines
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .cloned()
-            .collect()
-    }
-}
-
-impl fmt::Debug for StderrLog {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StderrLog").finish_non_exhaustive()
-    }
-}
+pub type StderrLog = process::LineLog;
 
 struct Shared {
     config: LspServerConfig,
@@ -400,33 +369,26 @@ impl fmt::Debug for StartedServer {
 impl LanguageServer {
     /// Launch `config.command` in `root` with piped stdio.
     pub fn spawn(config: LspServerConfig, root: &Path) -> Result<StartedServer> {
-        let mut command = smol::process::Command::new(&config.command);
-        command
+        let mut spec = process::Spec::new(&config.command)
             .args(&config.args)
-            .envs(config.env.iter().map(|(k, v)| (k, v)))
-            .current_dir(root)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
-        let mut child = command
-            .spawn()
-            .with_context(|| format!("failed to start {}", config.command.display()))?;
-        let stdin = child.stdin.take().context("no stdin")?;
-        let stdout = child.stdout.take().context("no stdout")?;
-        let stderr = child.stderr.take().context("no stderr")?;
+            .cwd(root);
+        for (key, value) in &config.env {
+            spec = spec.env(key, value);
+        }
+        let process::Piped {
+            mut child,
+            stdin,
+            stdout,
+            stderr,
+        } = process::spawn_piped(&spec)?;
 
         let started = Self::with_transport(config, root, stdout, stdin);
         let log = started.server.stderr_log();
         let id = started.server.id().clone();
-        let stderr_pump = async move {
-            use futures::{AsyncBufReadExt as _, StreamExt as _};
-            let mut lines = futures::io::BufReader::new(stderr).lines();
-            while let Some(Ok(line)) = lines.next().await {
-                log::debug!(target: "lsp", "[{id}] {line}");
-                log.push(line);
-            }
-        };
+        let stderr_pump = process::for_each_line(stderr, move |line| {
+            log::debug!(target: "lsp", "[{id}] {line}");
+            log.push(line);
+        });
         let io = started.io;
         let events_tx = started.events_sender;
         let server = started.server;
@@ -434,18 +396,7 @@ impl LanguageServer {
         let io = Box::pin(async move {
             futures::future::join(io, stderr_pump).await;
             // Give the process a moment to exit after closing its pipes.
-            let exited = smol::future::or(async { Some(child.status().await.ok()) }, async {
-                smol::Timer::after(Duration::from_secs(2)).await;
-                None
-            })
-            .await;
-            let status = match exited {
-                Some(status) => status,
-                None => {
-                    let _ = child.kill();
-                    child.status().await.ok()
-                }
-            };
+            let status = process::wait_or_kill(&mut child, Duration::from_secs(2)).await;
             let _ = events_tx.try_send(ServerEvent::Exited(ServerExit {
                 status,
                 requested: shared
