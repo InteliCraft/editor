@@ -105,6 +105,30 @@ pub const SCENES: &[Scene] = &[
         size: (1280, 800),
         build: crate::code_views_scene::build,
     },
+    Scene {
+        name: "run-console",
+        about: "the IDE frame with the Run tool window on a finished cargo test run",
+        size: (1280, 800),
+        build: crate::run_console_scene::build,
+    },
+    Scene {
+        name: "terminal",
+        about: "the IDE frame with the Terminal tool window on a fixture screen: prompt, ls --color, cursor",
+        size: (1280, 800),
+        build: crate::terminal_scene::build,
+    },
+    Scene {
+        name: "commit",
+        about: "the IDE frame with the Commit tool window open on two changes and an unversioned file",
+        size: (1280, 800),
+        build: crate::vcs_scene::build_commit,
+    },
+    Scene {
+        name: "git-log",
+        about: "the IDE frame with the Git tool window's log: twelve commits, a merge, branches and a tag",
+        size: (1280, 800),
+        build: crate::vcs_scene::build_log,
+    },
 ];
 
 /// The scene called `name`.

@@ -92,3 +92,25 @@ themes = ["dark", "light"]
 name = "code-views"
 size = "1280x800"
 themes = ["dark", "light"]
+
+[[scene]]
+name = "terminal"
+# No reference yet: the fixture screen (prompt, `ls --color`, a build, the
+# ANSI palette, the cursor) in the Terminal tool window.
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "run-console"
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "commit"
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "git-log"
+size = "1280x800"
+themes = ["dark", "light"]

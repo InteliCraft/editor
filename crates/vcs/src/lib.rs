@@ -1,0 +1,56 @@
+//! Git for Intelicraft, recreating IntelliJ's Git integration.
+//!
+//! - [`Repository`]: one working tree's `HEAD`, branches and changed files,
+//!   read with gix off the UI thread and refreshed when `.git` or the
+//!   working tree changes; writes go through the git CLI ([`git::cli`]) so
+//!   hooks, credentials and signing behave as on the command line.
+//! - [`VcsSession`]: Git in one project window: the header branch widget
+//!   and its popup, the active editor's change markers
+//!   ([`LineStatusTracker`]), the Commit and Git tool windows, the diff
+//!   viewer ([`DiffView`]), and the VCS actions.
+//! - [`project::FileStatuses`] carries the file status colors to the
+//!   Project view and editor tabs.
+//!
+//! Call [`init`] once after `workspace::init`.
+
+mod branch_dialog;
+mod branch_popup;
+mod commit_view;
+mod diff_view;
+pub mod git;
+mod line_status;
+mod log_view;
+mod repository;
+mod session;
+#[doc(hidden)]
+pub mod testing;
+mod widgets;
+
+pub use branch_dialog::{BranchDialog, BranchDialogKind};
+pub use branch_popup::{BranchAction, BranchPopup, PopupAction, PopupRow};
+pub use commit_view::{
+    ChangeGroup, ChangeNode, ChangeRow, CheckState, CommitView, CommitViewEvent,
+};
+pub use diff_view::{DIFF_CONTEXT, DiffLoader, DiffRequest, DiffView};
+pub use line_status::{LINE_STATUS_DEBOUNCE, LineStatusTracker, change_markers};
+pub use log_view::{DateFilter, LOG_PAGE_SIZE, LogView, LogViewEvent, format_date};
+pub use repository::{REFRESH_DEBOUNCE, Repository, RepositoryEvent};
+pub use session::{COMMIT_TOOL_WINDOW, VCS_TOOL_WINDOW, VcsSession};
+pub use widgets::{CheckBox, PushButton, balloon};
+
+/// The right title of a diff of local changes, as IntelliJ names it.
+pub const YOUR_VERSION: &str = "Your version";
+
+/// Binds the keys of the branch popup and the log, and registers the VCS
+/// actions. Idempotent.
+pub fn init(cx: &mut gpui_kit::App) {
+    struct Initialized;
+    impl gpui_kit::Global for Initialized {}
+    if cx.has_global::<Initialized>() {
+        return;
+    }
+    cx.set_global(Initialized);
+    branch_popup::bind_keys(cx);
+    log_view::bind_keys(cx);
+    session::init(cx);
+}

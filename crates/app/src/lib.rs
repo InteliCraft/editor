@@ -48,7 +48,7 @@ pub use language_servers::{
     LanguageServers, LanguageServersEvent, builtin_servers, executable_exists,
 };
 pub use plugins::Plugins;
-pub use session::{PROJECT_TOOL_WINDOW, ProjectSession, open_file, save_all};
+pub use session::{PROJECT_TOOL_WINDOW, ProjectSession, TERMINAL_TOOL_WINDOW, open_file, save_all};
 pub use storage::Storage;
 pub use window_placement::WindowPlacement;
 pub use windows::{open_project, open_welcome, project_workspace};
@@ -220,6 +220,7 @@ pub fn init(options: AppOptions, cx: &mut App) {
     }
     editor::init(cx);
     project::init(cx);
+    vcs::init(cx);
     install_recent_projects(&options.storage, cx);
     welcome::init(cx);
     FileTab::register(cx);

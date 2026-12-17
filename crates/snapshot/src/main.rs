@@ -15,10 +15,13 @@ mod app_scene;
 mod code_views_scene;
 mod editor_scene;
 mod project_scene;
+mod run_console_scene;
 mod scenes;
 mod search_scene;
 mod settings_scene;
 mod showcase;
+mod terminal_scene;
+mod vcs_scene;
 mod welcome_scene;
 mod workspace_scene;
 

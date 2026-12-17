@@ -74,11 +74,13 @@ impl FileTab {
         let path = path.into();
         let editor = cx.new(|cx| FileEditor::open(path.clone(), window, cx));
         let subscription = cx.subscribe_in(&editor, window, Self::on_editor_event);
+        // The title follows the file's VCS status.
+        let statuses = cx.observe_global::<project::FileStatuses>(|_, cx| cx.notify());
         Self {
             editor,
             path,
             project,
-            _subscriptions: vec![subscription],
+            _subscriptions: vec![subscription, statuses],
         }
     }
 
@@ -169,6 +171,13 @@ impl EditorItemView for FileTab {
 
     fn is_modified(&self, cx: &App) -> bool {
         self.editor.read(cx).is_dirty()
+    }
+
+    fn tab_title_color(&self, cx: &App) -> Option<gpui_kit::Hsla> {
+        use ij_theme::ActiveIjTheme as _;
+        let status = project::FileStatuses::status(&self.path, cx)?;
+        let color = status.text_style().foreground(cx.ij_tokens())?;
+        Some(color.into())
     }
 
     fn breadcrumbs(&self, cx: &App) -> Vec<SharedString> {

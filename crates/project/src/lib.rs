@@ -25,6 +25,7 @@
 
 mod avatar;
 mod file_icons;
+mod file_status;
 mod project;
 mod recent;
 mod rules;
@@ -35,6 +36,7 @@ mod watch;
 
 pub use avatar::{PROJECT_COLOR_COUNT, color_index, initials};
 pub use file_icons::{file_icon, folder_icon};
+pub use file_status::{FileStatus, FileStatuses};
 pub use project::{Project, ProjectEvent};
 pub use recent::{RecentProject, RecentProjects};
 pub use rules::{DirEntry, ExcludeRules, FolderRole, compare_entries, is_hidden_name};

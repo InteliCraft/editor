@@ -1,9 +1,25 @@
 [package]
 name = "terminal"
+description = "Intelicraft's terminal and run console on Ghostty's libghostty-vt"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
 
 [dependencies]
+gpui-kit.workspace = true
+anyhow.workspace = true
+actions = { path = "../actions" }
+editor = { path = "../editor" }
 ghostty-vt = { version = "=0.9.0", default-features = false }
+ij-assets = { path = "../ij-assets" }
+ij-theme = { path = "../ij-theme" }
+ij-ui = { path = "../ij-ui" }
+process = { path = "../process" }
+futures = "0.3"
+log = "0.4"
+smol = "2"
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+futures = "0.3"

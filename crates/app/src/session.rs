@@ -18,6 +18,9 @@ use lang_api::{Capability, ServiceRegistry, SharedLanguageService};
 use lang_lsp::{LspManagerEvent, LspServerManager, ServerKey};
 use plugin_host::{Notification, NotificationKind};
 use project::{Project, ProjectView, ProjectViewEvent};
+use run::RunController;
+use terminal::{TerminalOptions, TerminalToolWindow, TerminalToolWindowEvent};
+use vcs::VcsSession;
 use workspace::{
     PlaceholderToolWindow, StatusWidgetScope, TextStatusWidget, ToolWindowAnchor,
     ToolWindowDescriptor, Workspace, widget_ids,
@@ -71,6 +74,9 @@ pub struct ProjectSession {
     view: Entity<ProjectView>,
     structure: Entity<StructureView>,
     problems: Entity<ProblemsView>,
+    runs: Entity<RunController>,
+    terminal: Entity<TerminalToolWindow>,
+    vcs: Option<Entity<VcsSession>>,
     root: PathBuf,
     active: Option<ActiveEditor>,
     status: Option<EditorStatus>,
@@ -98,6 +104,14 @@ impl ProjectSession {
         let progress = cx.new(|_| TextStatusWidget::new(widget_ids::PROGRESS));
         let structure = cx.new(|cx| StructureView::new(window, cx));
         let problems = cx.new(|cx| ProblemsView::new(window, cx));
+        let terminal =
+            cx.new(|cx| TerminalToolWindow::new(TerminalOptions::new(root.clone()), window, cx));
+
+        let vcs = VcsSession::open(workspace, &root, window, cx);
+        let mut vcs_windows = vcs
+            .as_ref()
+            .map(|vcs| vcs.read(cx).tool_windows(cx))
+            .unwrap_or_default();
 
         let tree_focus = view.read(cx).focus_handle(cx);
         let content = view.clone();
@@ -122,8 +136,17 @@ impl ProjectSession {
                 workspace.register_tool_window(descriptor, window, cx);
             }
             for descriptor in placeholder_tool_windows() {
+                // In a Git repository the Commit and Git windows are real.
+                let descriptor = match vcs_windows
+                    .iter()
+                    .position(|vcs| vcs.id() == descriptor.id())
+                {
+                    Some(ix) => vcs_windows.remove(ix),
+                    None => descriptor,
+                };
                 workspace.register_tool_window(descriptor, window, cx);
             }
+            workspace.register_tool_window(terminal_tool_window(&terminal, cx), window, cx);
             workspace.status_bar().update(cx, |status_bar, cx| {
                 status_bar.add(
                     widget_ids::PROGRESS,
@@ -135,8 +158,13 @@ impl ProjectSession {
             });
         });
 
+        let run_store = storage.run_configurations_file(&root);
+        let run_root = root.clone();
+        let runs = cx.new(|cx| RunController::new(workspace, run_root, run_store, window, cx));
+
         let mut subscriptions = vec![
             cx.subscribe_in(&view, window, Self::on_project_view_event),
+            cx.subscribe_in(&terminal, window, Self::on_terminal_event),
             cx.observe_in(workspace, window, |this, _, window, cx| {
                 this.sync_active_editor(window, cx);
             }),
@@ -180,6 +208,9 @@ impl ProjectSession {
             view,
             structure,
             problems,
+            runs,
+            terminal,
+            vcs,
             placement_file: storage.window_placement_file(&root),
             root,
             active: None,
@@ -192,6 +223,11 @@ impl ProjectSession {
         this.close_tabs_of_missing_files(workspace, window, cx);
         this.sync_active_editor(window, cx);
         this
+    }
+
+    /// Git in this window, when the project is in a Git repository.
+    pub fn vcs(&self) -> Option<&Entity<VcsSession>> {
+        self.vcs.as_ref()
     }
 
     /// The project.
@@ -212,6 +248,37 @@ impl ProjectSession {
     /// The Problems tool window's content.
     pub fn problems_view(&self) -> &Entity<ProblemsView> {
         &self.problems
+    }
+
+    /// The Terminal tool window's content.
+    pub fn terminal(&self) -> &Entity<TerminalToolWindow> {
+        &self.terminal
+    }
+
+    /// The Terminal tool window hides on its Hide button and when its last
+    /// tab closes.
+    fn on_terminal_event(
+        &mut self,
+        _: &Entity<TerminalToolWindow>,
+        event: &TerminalToolWindowEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let TerminalToolWindowEvent::Hide = event
+            && let Some(workspace) = self.workspace.upgrade()
+        {
+            workspace.update(cx, |workspace, cx| {
+                workspace.tool_windows().clone().update(cx, |manager, cx| {
+                    manager.hide(TERMINAL_TOOL_WINDOW, window, cx);
+                });
+                workspace.focus_editor_area(window, cx);
+            });
+        }
+    }
+
+    /// The run configurations and runs of this window.
+    pub fn run_controller(&self) -> &Entity<RunController> {
+        &self.runs
     }
 
     /// The project root.
@@ -322,6 +389,11 @@ impl ProjectSession {
             .update(cx, |view, cx| view.set_editor(editor.clone(), cx));
         self.problems
             .update(cx, |view, cx| view.set_editor(editor.clone(), cx));
+        self.runs
+            .update(cx, |runs, cx| runs.set_editor(editor.clone(), window, cx));
+        if let Some(vcs) = &self.vcs {
+            vcs.update(cx, |vcs, cx| vcs.set_active_editor(editor.clone(), cx));
+        }
         self.active = editor.map(|editor| {
             let subscription = cx.subscribe(&editor, |this, _, event, cx| {
                 if matches!(
@@ -594,6 +666,29 @@ fn symbol_service_lookup(
     }
 }
 
+/// The id of the Terminal tool window (`TerminalToolWindowFactory.TOOL_WINDOW_ID`).
+pub const TERMINAL_TOOL_WINDOW: &str = "Terminal";
+
+/// The Terminal tool window: its content draws the header, which holds the
+/// terminal tabs.
+fn terminal_tool_window(
+    terminal: &Entity<TerminalToolWindow>,
+    cx: &gpui_kit::App,
+) -> ToolWindowDescriptor {
+    let content = terminal.clone();
+    ToolWindowDescriptor::new(
+        TERMINAL_TOOL_WINDOW,
+        "Terminal",
+        // The terminal plugin's own icon is not in the platform set; the
+        // shell file type draws the same prompt in a frame.
+        icons::file_types::SHELL,
+        ToolWindowAnchor::Bottom,
+        move |_, _| content.clone().into(),
+    )
+    .own_header(true)
+    .focus_target(terminal.focus_handle(cx))
+}
+
 /// The tool windows whose features do not exist yet, so the stripes look
 /// like IntelliJ's.
 fn placeholder_tool_windows() -> Vec<ToolWindowDescriptor> {
@@ -620,24 +715,6 @@ fn placeholder_tool_windows() -> Vec<ToolWindowDescriptor> {
             icons::toolwindows::SERVICES,
             ToolWindowAnchor::Bottom,
             "No services",
-        ),
-        // IntelliJ keeps Run off the stripe until something has run.
-        placeholder(
-            "Run",
-            "Run",
-            icons::toolwindows::RUN,
-            ToolWindowAnchor::Bottom,
-            "Nothing is running",
-        )
-        .stripe_button(false),
-        placeholder(
-            "Terminal",
-            "Terminal",
-            // The terminal plugin's own icon is not in the platform set;
-            // the shell file type draws the same prompt in a frame.
-            icons::file_types::SHELL,
-            ToolWindowAnchor::Bottom,
-            "The terminal is coming",
         ),
         placeholder(
             "Version Control",

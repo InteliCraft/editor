@@ -170,7 +170,8 @@ impl TreeDelegate for ProjectTree {
                 } else if entry.is_ignored() {
                     RowTextStyle::Ignored
                 } else {
-                    RowTextStyle::Normal
+                    crate::FileStatuses::status(path, cx)
+                        .map_or(RowTextStyle::Normal, crate::FileStatus::text_style)
                 };
                 TreeNode::new(entry.name().clone())
                     .icon(icon)

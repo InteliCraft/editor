@@ -1,0 +1,30 @@
+[package]
+name = "vcs"
+description = "Intelicraft's Git integration: repository model, branches, change markers, Commit and Git tool windows, diff viewer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+actions = { path = "../actions" }
+editor = { path = "../editor" }
+ij-assets = { path = "../ij-assets" }
+ij-theme = { path = "../ij-theme" }
+ij-ui = { path = "../ij-ui" }
+process = { path = "../process" }
+project = { path = "../project" }
+workspace = { path = "../workspace" }
+gix = { version = "0.91", default-features = false, features = ["sha1", "status"] }
+similar = "2"
+notify = "9"
+futures = "0.3"
+log = "0.4"
+tempfile = "3"
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

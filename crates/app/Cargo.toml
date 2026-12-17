@@ -34,8 +34,11 @@ lang-lsp = { path = "../lang-lsp" }
 plugin-host = { path = "../plugin-host" }
 plugin-ui = { path = "../plugin-ui" }
 project = { path = "../project" }
+run = { path = "../run" }
 search = { path = "../search" }
 settings = { path = "../settings" }
+terminal = { path = "../terminal" }
+vcs = { path = "../vcs" }
 welcome = { path = "../welcome" }
 workspace = { path = "../workspace" }
 dirs = "6"

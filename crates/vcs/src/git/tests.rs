@@ -1,0 +1,299 @@
+//! The git layer on temporary repositories made with the git CLI.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use super::cli::Git;
+use super::graph::{self, RowPoint};
+use super::line_status::{LineChange, line_ranges};
+use super::model::{BranchKind, ChangeKind, HeadState};
+use super::read;
+use crate::testing::TestRepo;
+
+fn block<T>(future: impl std::future::Future<Output = T>) -> T {
+    futures::executor::block_on(future)
+}
+
+fn git(root: &Path) -> Git {
+    crate::testing::test_git(root)
+}
+
+#[test]
+fn status_merges_staged_unstaged_and_untracked() {
+    let repo = TestRepo::new();
+    repo.write("kept.txt", "a\n");
+    repo.write("changed.txt", "a\n");
+    repo.write("gone.txt", "a\n");
+    repo.write(".gitignore", "*.log\n");
+    repo.commit_all("initial");
+    repo.write("changed.txt", "b\n");
+    std::fs::remove_file(repo.path("gone.txt")).unwrap();
+    repo.write("staged.txt", "new\n");
+    repo.git(&["add", "staged.txt"]);
+    repo.write("loose.txt", "x\n");
+    repo.write("debug.log", "ignored\n");
+
+    let status = read::status(repo.root()).unwrap();
+    let kinds: Vec<(&str, ChangeKind)> = status.iter().map(|c| (c.path(), c.kind())).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ("changed.txt", ChangeKind::Modified),
+            ("gone.txt", ChangeKind::Deleted),
+            ("loose.txt", ChangeKind::Unversioned),
+            ("staged.txt", ChangeKind::Added),
+        ]
+    );
+}
+
+#[test]
+fn status_of_a_fresh_repository() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    let status = read::status(repo.root()).unwrap();
+    assert_eq!(status.len(), 1);
+    assert_eq!(status[0].kind(), ChangeKind::Unversioned);
+    assert!(matches!(
+        read::head(repo.root()).unwrap(),
+        HeadState::Unborn { .. }
+    ));
+}
+
+#[test]
+fn branches_are_listed_local_first() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit_all("initial");
+    repo.git(&["branch", "feature"]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let branches = read::branches(repo.root()).unwrap();
+    let names: Vec<(&str, BranchKind)> = branches.iter().map(|b| (b.name(), b.kind())).collect();
+    assert_eq!(
+        names,
+        vec![
+            ("feature", BranchKind::Local),
+            ("main", BranchKind::Local),
+            ("origin/main", BranchKind::Remote),
+        ]
+    );
+    assert_eq!(branches[2].remote(), Some("origin"));
+}
+
+#[test]
+fn head_follows_checkouts_on_disk() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit_all("initial");
+    assert_eq!(read::head(repo.root()).unwrap().branch(), Some("main"));
+    repo.git(&["checkout", "-q", "-b", "topic"]);
+    assert_eq!(read::head(repo.root()).unwrap().branch(), Some("topic"));
+    repo.git(&["checkout", "-q", "--detach"]);
+    let head = read::head(repo.root()).unwrap();
+    assert!(matches!(head, HeadState::Detached { .. }));
+    assert_eq!(head.display_text().len(), 8);
+}
+
+#[test]
+fn log_order_parents_and_merge_lanes() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "1\n");
+    repo.commit_all("one");
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.write("b.txt", "side\n");
+    repo.commit_all("side work");
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("a.txt", "2\n");
+    repo.commit_all("two");
+    repo.git(&["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
+
+    let log = read::log(repo.root(), 0, 100).unwrap();
+    let subjects: Vec<&str> = log.iter().map(|c| c.subject()).collect();
+    assert_eq!(subjects[0], "merge side");
+    assert_eq!(subjects[3], "one");
+    assert_eq!(log[0].parents().len(), 2);
+    assert!(log[0].is_merge());
+    // Every commit comes before its parents.
+    for (ix, commit) in log.iter().enumerate() {
+        for parent in commit.parents() {
+            let at = log.iter().position(|c| c.id() == parent).unwrap();
+            assert!(at > ix);
+        }
+    }
+    // Paging continues where the first page stopped.
+    let page = read::log(repo.root(), 2, 10).unwrap();
+    assert_eq!(page[0].id(), log[2].id());
+
+    let labels = read::ref_labels(repo.root()).unwrap();
+    let rows = graph::layout(&log, &labels);
+    assert_eq!(rows.len(), 4);
+    // The merge opens a second lane that the side commit sits on.
+    assert_eq!(rows[0].node_lane(), 0);
+    let to_lanes: Vec<usize> = rows[0]
+        .segments()
+        .iter()
+        .filter(|s| s.from() == RowPoint::Center)
+        .map(|s| s.to_lane())
+        .collect();
+    assert_eq!(to_lanes, vec![0, 1]);
+    let side = log.iter().position(|c| c.subject() == "side work").unwrap();
+    assert_eq!(rows[side].node_lane(), 1);
+    // The side line bends back into lane 0 below the side commit, and the
+    // root sits on lane 0.
+    assert!(
+        rows[side]
+            .segments()
+            .iter()
+            .any(|s| s.from_lane() == 1 && s.from() == RowPoint::Center && s.to_lane() == 0)
+    );
+    assert_eq!(rows[3].node_lane(), 0);
+    assert!(rows.iter().all(|row| row.width() <= 2));
+}
+
+#[test]
+fn branch_colors_follow_the_ref_name() {
+    assert_eq!(graph::java_hash("main"), 3_343_801);
+    assert_eq!(graph::java_hash(""), 0);
+    let empty = HashMap::new();
+    assert!(graph::layout(&[], &empty).is_empty());
+}
+
+#[test]
+fn line_ranges_for_add_modify_delete() {
+    let base = "a\nb\nc\nd\ne\n";
+    let current = "a\nB\nc\nnew\nd\n";
+    let ranges = line_ranges(base, current);
+    let summary: Vec<_> = ranges
+        .iter()
+        .map(|r| (r.kind(), r.current(), r.base()))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (LineChange::Modified, 1..2, 1..2),
+            (LineChange::Added, 3..4, 3..3),
+            (LineChange::Deleted, 5..5, 4..5),
+        ]
+    );
+    assert!(line_ranges(base, base).is_empty());
+}
+
+#[test]
+fn line_status_helpers_convert_and_roll_back() {
+    use super::line_status::{byte_range, line_starts, lines_text, replace_lines};
+    let text = "a\nb\nc";
+    assert_eq!(line_starts(text), vec![0, 2, 4, 5]);
+    assert_eq!(byte_range(&line_starts(text), 1..2), 2..4);
+    assert_eq!(byte_range(&line_starts(text), 3..3), 5..5);
+    assert_eq!(lines_text(text, 1..2), "b\n");
+    assert_eq!(replace_lines(text, 1..2, "B\n"), "a\nB\nc");
+    assert_eq!(replace_lines("a\nb\n", 1..1, "x\n"), "a\nx\nb\n");
+}
+
+#[test]
+fn commit_through_the_cli_clears_the_change() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit_all("initial");
+    repo.write("a.txt", "changed\n");
+    repo.write("b.txt", "not committed\n");
+    repo.write("new.txt", "fresh\n");
+    let git = git(repo.root());
+    block(git.commit(
+        "Change a\n\nWith a body",
+        &["a.txt".into(), "new.txt".into()],
+        &["new.txt".into()],
+        false,
+    ))
+    .unwrap();
+    let status = read::status(repo.root()).unwrap();
+    let paths: Vec<&str> = status.iter().map(|c| c.path()).collect();
+    assert_eq!(paths, vec!["b.txt"]);
+    let log = read::log(repo.root(), 0, 10).unwrap();
+    assert_eq!(log[0].subject(), "Change a");
+    assert_eq!(log[0].author().name(), "Test User");
+    let changes = read::commit_changes(repo.root(), log[0].id()).unwrap();
+    let changes: Vec<_> = changes.iter().map(|c| (c.path(), c.kind())).collect();
+    assert_eq!(
+        changes,
+        vec![
+            ("a.txt", ChangeKind::Modified),
+            ("new.txt", ChangeKind::Added)
+        ]
+    );
+
+    block(git.commit("Reworded", &[], &[], true)).unwrap();
+    let log = read::log(repo.root(), 0, 10).unwrap();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0].subject(), "Reworded");
+}
+
+#[test]
+fn a_failing_commit_reports_git_output() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit_all("initial");
+    let error = block(git(repo.root()).commit("nothing", &[], &[], false)).unwrap_err();
+    assert!(error.to_string().contains("nothing"), "{error}");
+}
+
+#[test]
+fn checkout_new_branch_rename_and_delete() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit_all("initial");
+    let git = git(repo.root());
+    block(git.new_branch("feature", None, true)).unwrap();
+    assert_eq!(read::head(repo.root()).unwrap().branch(), Some("feature"));
+    block(git.new_branch("parked", Some("main"), false)).unwrap();
+    assert_eq!(read::head(repo.root()).unwrap().branch(), Some("feature"));
+    block(git.checkout("main")).unwrap();
+    assert_eq!(read::head(repo.root()).unwrap().branch(), Some("main"));
+    block(git.rename_branch("parked", "renamed")).unwrap();
+    block(git.delete_branch("renamed")).unwrap();
+    let names: Vec<String> = read::branches(repo.root())
+        .unwrap()
+        .iter()
+        .map(|b| b.name().to_owned())
+        .collect();
+    assert_eq!(names, vec!["feature", "main"]);
+}
+
+#[test]
+fn rollback_restores_head_and_unstages_added_files() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit_all("initial");
+    repo.write("a.txt", "edited\n");
+    repo.write("new.txt", "n\n");
+    repo.git(&["add", "new.txt"]);
+    block(git(repo.root()).rollback(&["a.txt".into()], &["new.txt".into()])).unwrap();
+    assert_eq!(std::fs::read_to_string(repo.path("a.txt")).unwrap(), "a\n");
+    let status = read::status(repo.root()).unwrap();
+    assert_eq!(status.len(), 1);
+    assert_eq!(status[0].kind(), ChangeKind::Unversioned);
+    assert_eq!(
+        read::head_blob(repo.root(), "a.txt").unwrap().as_deref(),
+        Some(&b"a\n"[..])
+    );
+    assert_eq!(read::head_blob(repo.root(), "new.txt").unwrap(), None);
+}
+
+#[test]
+fn whole_file_patch_and_ignored_whitespace() {
+    use super::line_status::{line_ranges_with, whole_file_patch};
+    let (patch, ranges) = whole_file_patch("src/a.rs", "a\nb\nc\n", "a\nB\nc\nd\n", false);
+    assert_eq!(ranges.len(), 2);
+    assert_eq!(
+        patch,
+        "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n\
+         @@ -1,3 +1,4 @@\n a\n-b\n+B\n c\n+d\n"
+    );
+    let files = gpui_kit::component::diff::DiffFile::parse(&patch).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!((files[0].additions(), files[0].deletions()), (2, 1));
+    assert!(line_ranges_with("fn a() {}\n", "fn  a()  {}\n", true).is_empty());
+    assert_eq!(
+        line_ranges_with("fn a() {}\n", "fn  a()  {}\n", false).len(),
+        1
+    );
+}

@@ -1,26 +1,26 @@
 //! The terminal: Ghostty's libghostty-vt emulator behind Intelicraft views.
+//!
+//! - [`TerminalView`]: a shell on a pty, painted as a grid.
+//! - [`ConsoleView`]: the same grid without a pty, fed a process's output;
+//!   the Run tool window's console.
+//! - [`TerminalToolWindow`]: the Terminal tool window's content, with tabs.
+//!
+//! libghostty-vt handles are `!Send`: each view has an engine thread that
+//! owns the emulator (and the pty), takes commands over a channel and
+//! publishes render snapshots. See `docs/terminal.md`.
 
-pub use ghostty_vt as vt;
+mod console;
+mod core;
+mod element;
+mod engine;
+mod shell;
+mod tool_window;
+mod view;
 
-#[cfg(test)]
-mod tests {
-    use ghostty_vt::{
-        fmt::{Formatter, FormatterOptions},
-        terminal::{Options, Terminal},
-    };
-
-    #[test]
-    fn libghostty_vt_parses_output() {
-        assert_eq!(ghostty_vt::build_info::pinned_version(), "1.0.1");
-        let mut terminal = Terminal::new(Options {
-            cols: 20,
-            rows: 3,
-            max_scrollback: 0,
-        })
-        .unwrap();
-        terminal.vt_write(b"hello\r\n\x1b[31mred\x1b[0m");
-        let mut formatter = Formatter::new(&terminal, FormatterOptions::new()).unwrap();
-        let text = String::from_utf8(formatter.format_alloc().unwrap().to_vec()).unwrap();
-        assert_eq!(text.trim_end(), "hello\nred");
-    }
-}
+pub use console::ConsoleView;
+pub use shell::{TerminalOptions, default_shell, set_default_shell};
+pub use tool_window::{
+    CloseTab, DEFAULT_TAB_NAME, NewTab, TerminalToolWindow, TerminalToolWindowEvent, tab_title,
+    unique_tab_name,
+};
+pub use view::{TERMINAL_CONTEXT, TerminalEvent, TerminalView, init};

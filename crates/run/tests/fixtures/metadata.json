@@ -1,0 +1,36 @@
+{
+  "packages": [
+    {
+      "name": "inventory",
+      "version": "0.1.0",
+      "id": "path+file:///w#inventory@0.1.0",
+      "manifest_path": "/w/Cargo.toml",
+      "dependencies": [],
+      "targets": [
+        { "kind": ["lib"], "crate_types": ["lib"], "name": "inventory", "src_path": "/w/src/lib.rs", "edition": "2024", "doc": true, "doctest": true, "test": true },
+        { "kind": ["bin"], "crate_types": ["bin"], "name": "inventory", "src_path": "/w/src/main.rs", "edition": "2024", "doc": true, "doctest": false, "test": true },
+        { "kind": ["bin"], "crate_types": ["bin"], "name": "inventory-cli", "src_path": "/w/src/bin/cli/main.rs", "edition": "2024", "doc": true, "doctest": false, "test": true },
+        { "kind": ["test"], "crate_types": ["bin"], "name": "smoke", "src_path": "/w/tests/smoke.rs", "edition": "2024", "doc": false, "doctest": false, "test": true },
+        { "kind": ["custom-build"], "crate_types": ["bin"], "name": "build-script-build", "src_path": "/w/build.rs", "edition": "2024", "doc": false, "doctest": false, "test": false }
+      ],
+      "features": {}
+    },
+    {
+      "name": "store",
+      "version": "0.1.0",
+      "id": "path+file:///w/store#0.1.0",
+      "manifest_path": "/w/store/Cargo.toml",
+      "dependencies": [],
+      "targets": [
+        { "kind": ["lib"], "crate_types": ["lib"], "name": "store", "src_path": "/w/store/src/lib.rs", "edition": "2024", "doc": true, "doctest": true, "test": true }
+      ],
+      "features": {}
+    }
+  ],
+  "workspace_members": ["path+file:///w#inventory@0.1.0", "path+file:///w/store#0.1.0"],
+  "resolve": null,
+  "target_directory": "/w/target",
+  "version": 1,
+  "workspace_root": "/w",
+  "metadata": null
+}

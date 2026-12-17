@@ -48,6 +48,12 @@ impl Storage {
             .map(|store| store.path().with_extension("window.toml"))
     }
 
+    /// The run configurations of the project at `root`, beside its layout.
+    pub fn run_configurations_file(&self, root: &Path) -> Option<PathBuf> {
+        self.layout_store(root)
+            .map(|store| store.path().with_extension("run.toml"))
+    }
+
     /// Where [`project::Project`] metadata is kept.
     pub fn project_metadata_dir(&self) -> Option<PathBuf> {
         self.dir().map(|dir| dir.join("projects"))

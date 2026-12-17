@@ -23,3 +23,6 @@ lsp-types = { version = "0.97.0", features = ["proposed"] }
 search = { path = "../search" }
 settings = { path = "../settings" }
 intelicraft = { path = "../app" }
+run = { path = "../run" }
+terminal = { path = "../terminal" }
+vcs = { path = "../vcs" }

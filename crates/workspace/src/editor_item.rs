@@ -35,6 +35,12 @@ pub trait EditorItemView: Render + Focusable {
         false
     }
 
+    /// The color of the tab title, such as a VCS file status color;
+    /// `None` keeps the tab's own.
+    fn tab_title_color(&self, cx: &App) -> Option<gpui_kit::Hsla> {
+        None
+    }
+
     /// The navigation path the status bar shows while the item is active,
     /// from the project root to the file (and symbol).
     fn breadcrumbs(&self, cx: &App) -> Vec<SharedString> {
@@ -64,6 +70,8 @@ pub trait EditorItem: 'static {
     fn tab_icon(&self, cx: &App) -> Option<IconKey>;
     /// See [`EditorItemView::is_modified`].
     fn is_modified(&self, cx: &App) -> bool;
+    /// See [`EditorItemView::tab_title_color`].
+    fn tab_title_color(&self, cx: &App) -> Option<gpui_kit::Hsla>;
     /// See [`EditorItemView::breadcrumbs`].
     fn breadcrumbs(&self, cx: &App) -> Vec<SharedString>;
     /// See [`EditorItemView::duplicate`].
@@ -87,6 +95,10 @@ impl<T: EditorItemView> EditorItem for Entity<T> {
 
     fn is_modified(&self, cx: &App) -> bool {
         self.read(cx).is_modified(cx)
+    }
+
+    fn tab_title_color(&self, cx: &App) -> Option<gpui_kit::Hsla> {
+        self.read(cx).tab_title_color(cx)
     }
 
     fn breadcrumbs(&self, cx: &App) -> Vec<SharedString> {

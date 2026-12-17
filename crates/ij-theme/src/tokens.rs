@@ -1499,6 +1499,67 @@ token_group! {
     }
 }
 
+token_group! {
+    /// The terminal and the console: IntelliJ's reworked terminal
+    /// (`plugins/terminal`) and `ConsoleViewImpl`. Colors come from the
+    /// editor color scheme, as `JBTerminalSchemeColorPalette` and
+    /// `ConsoleViewContentType` read them.
+    TerminalTokens {
+        /// The space around the grid. Top and bottom are
+        /// `TerminalUi.blockTopInset` / `blockBottomInset` (the insets
+        /// `TerminalEditorFactory.addTopAndBottomInsets` adds); left and
+        /// right are `TerminalUi.blockLeftInset` / `blockRightInset`.
+        insets: IjInsets,
+        /// `DEFAULT_TERMINAL_LINE_SPACING` in
+        /// `plugins/terminal/src/org/jetbrains/plugins/terminal/TerminalFontSettingsService.kt`.
+        line_spacing: f32,
+        /// The terminal font size: the editor's, as
+        /// `TerminalFontSettingsService` defaults to it.
+        font_size: i32,
+        /// The gap between a tab's title and its close button
+        /// (`JBTabsImpl`'s label-to-action gap in tool window headers).
+        tab_close_gap: i32,
+        /// The side of a tab's close button (`closeSmall.svg` is 16px).
+        tab_close_size: i32,
+        /// The width of a bar cursor and the height of an underline cursor
+        /// (`TerminalCursorPainter`'s 2px line).
+        cursor_thickness: i32,
+        /// The width of the scrollback thumb (`ScrollBar.thumb` in the New
+        /// UI is 7px wide inside a 14px track).
+        scrollbar_thumb_width: i32,
+        /// Columns of a console with soft wraps off.
+        console_unwrapped_columns: i32,
+        /// `CONSOLE_BACKGROUND_KEY`.
+        background: IjColor,
+        /// The foreground of `CONSOLE_NORMAL_OUTPUT`.
+        foreground: IjColor,
+        /// The foreground of `CONSOLE_ERROR_OUTPUT`: stderr.
+        error_output: IjColor,
+        /// The foreground of `CONSOLE_SYSTEM_OUTPUT`: "Process finished".
+        system_output: IjColor,
+        /// The foreground of `CONSOLE_USER_INPUT`.
+        user_input: IjColor,
+        /// `SELECTION_BACKGROUND`.
+        selection_background: IjColor,
+        /// `SELECTION_FOREGROUND`, when the scheme sets one.
+        selection_foreground: Option<IjColor>,
+        /// `CARET_COLOR`.
+        cursor: IjColor,
+        /// The scrollback thumb.
+        scrollbar_thumb: IjColor,
+        /// ANSI colors 0-15: `CONSOLE_BLACK_OUTPUT` … `CONSOLE_GRAY_OUTPUT`,
+        /// then `CONSOLE_DARKGRAY_OUTPUT`, the `_BRIGHT_` ones and
+        /// `CONSOLE_WHITE_OUTPUT`.
+        ansi: [IjColor; 16],
+    }
+}
+
+mod vcs;
+pub use vcs::{VcsLogTokens, VcsTokens};
+
+mod run;
+pub use run::RunTokens;
+
 /// Every token group of one theme at one density.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IjTokens {
@@ -1532,6 +1593,10 @@ pub struct IjTokens {
     file_status: FileStatusTokens,
     search_everywhere: SearchEverywhereTokens,
     settings: SettingsTokens,
+    terminal: TerminalTokens,
+    vcs: VcsTokens,
+    vcs_log: VcsLogTokens,
+    run: RunTokens,
 }
 
 macro_rules! group_readers {
@@ -1594,6 +1659,10 @@ impl IjTokens {
             file_status: source.file_status(),
             search_everywhere: source.search_everywhere(),
             settings: source.settings(),
+            terminal: source.terminal(),
+            vcs: source.vcs(),
+            vcs_log: source.vcs_log(),
+            run: source.run(),
         }
     }
 
@@ -1664,6 +1733,14 @@ impl IjTokens {
         search_everywhere: SearchEverywhereTokens,
         /// The Settings dialog.
         settings: SettingsTokens,
+        /// The terminal and the console.
+        terminal: TerminalTokens,
+        /// The Commit tool window, the branch popup and the diff viewer.
+        vcs: VcsTokens,
+        /// The Git log.
+        vcs_log: VcsLogTokens,
+        /// The Run tool window, test results and run configurations.
+        run: RunTokens,
     }
 }
 
@@ -3224,6 +3301,68 @@ impl Source<'_> {
             main_menu_combo_width: 233,
             two_columns_left_width: 277,
             after_columns_gap: 15,
+        }
+    }
+}
+
+impl Source<'_> {
+    fn terminal(&self) -> TerminalTokens {
+        let scheme_color = |key: &str| self.scheme.and_then(|scheme| scheme.color(key));
+        let foreground_of = |key: &str| {
+            self.scheme
+                .and_then(|scheme| scheme.attributes(key))
+                .and_then(|attributes| attributes.foreground())
+        };
+        // The defaults are the Default and Darcula schemes' values in
+        // `platform/platform-resources/src/DefaultColorSchemesManager.xml`.
+        let ansi_keys: [(&str, u32, u32); 16] = [
+            ("CONSOLE_BLACK_OUTPUT", 0x000000, 0x000000),
+            ("CONSOLE_RED_OUTPUT", 0xCE0505, 0xF0524F),
+            ("CONSOLE_GREEN_OUTPUT", 0x3C7C3C, 0x5C962C),
+            ("CONSOLE_YELLOW_OUTPUT", 0x9C8D00, 0xA68A0D),
+            ("CONSOLE_BLUE_OUTPUT", 0x1414C8, 0x3993D4),
+            ("CONSOLE_MAGENTA_OUTPUT", 0x8E108E, 0xA771BF),
+            ("CONSOLE_CYAN_OUTPUT", 0x0E7C7C, 0x00A3A3),
+            ("CONSOLE_GRAY_OUTPUT", 0x808080, 0x808080),
+            ("CONSOLE_DARKGRAY_OUTPUT", 0x656565, 0x595959),
+            ("CONSOLE_RED_BRIGHT_OUTPUT", 0xFF2D2D, 0xFF4050),
+            ("CONSOLE_GREEN_BRIGHT_OUTPUT", 0x5CB85C, 0x4FC414),
+            ("CONSOLE_YELLOW_BRIGHT_OUTPUT", 0xE0C300, 0xE5BF00),
+            ("CONSOLE_BLUE_BRIGHT_OUTPUT", 0x5C5CFF, 0x1FB0FF),
+            ("CONSOLE_MAGENTA_BRIGHT_OUTPUT", 0xFF40FF, 0xED7EED),
+            ("CONSOLE_CYAN_BRIGHT_OUTPUT", 0x0ECFCF, 0x00E5E5),
+            ("CONSOLE_WHITE_OUTPUT", 0xFFFFFF, 0xFFFFFF),
+        ];
+        let foreground = foreground_of("CONSOLE_NORMAL_OUTPUT")
+            .or_else(|| self.scheme.and_then(|scheme| scheme.default_foreground()))
+            .unwrap_or(self.pick(0x000000, 0xBBBBBB));
+        TerminalTokens {
+            insets: IjInsets::new(6, 9, 6, 12),
+            line_spacing: 1.0,
+            font_size: EDITOR_FONT_SIZE,
+            tab_close_gap: 4,
+            tab_close_size: 16,
+            cursor_thickness: 2,
+            scrollbar_thumb_width: 7,
+            console_unwrapped_columns: 500,
+            background: scheme_color("CONSOLE_BACKGROUND_KEY")
+                .or_else(|| self.scheme.and_then(|scheme| scheme.default_background()))
+                .unwrap_or(self.pick(0xFFFFFF, 0x2B2B2B)),
+            foreground,
+            error_output: foreground_of("CONSOLE_ERROR_OUTPUT")
+                .unwrap_or(self.pick(0x7F0000, 0xFF6B68)),
+            system_output: foreground_of("CONSOLE_SYSTEM_OUTPUT").unwrap_or(foreground),
+            user_input: foreground_of("CONSOLE_USER_INPUT")
+                .unwrap_or(self.pick(0x007F00, 0x7F7F00)),
+            selection_background: scheme_color("SELECTION_BACKGROUND")
+                .unwrap_or(self.pick(0xA6D2FF, 0x214283)),
+            selection_foreground: scheme_color("SELECTION_FOREGROUND"),
+            cursor: scheme_color("CARET_COLOR").unwrap_or(foreground),
+            // `ScrollBar.Transparent.thumbColor` as `JBColor(0x33737373, 0x47A6A6A6)`.
+            scrollbar_thumb: scheme_color("ScrollBar.Transparent.thumbColor")
+                .unwrap_or(self.pick_argb(0x3373_7373, 0x47A6_A6A6)),
+            ansi: ansi_keys
+                .map(|(key, light, dark)| foreground_of(key).unwrap_or(self.pick(light, dark))),
         }
     }
 }

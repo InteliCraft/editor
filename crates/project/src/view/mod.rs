@@ -89,6 +89,10 @@ impl ProjectView {
         let subscriptions = vec![
             cx.subscribe(&tree, Self::on_tree_event),
             cx.subscribe(&vfs, Self::on_vfs_event),
+            // VCS statuses color the file names.
+            cx.observe_global::<crate::FileStatuses>(|this, cx| {
+                this.tree.update(cx, |tree, cx| tree.refresh(cx));
+            }),
             cx.observe(&project, |this, project, cx| {
                 // A rename in the metadata changes the root label.
                 let name = project.read(cx).name().clone();

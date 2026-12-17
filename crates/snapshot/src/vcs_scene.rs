@@ -1,0 +1,167 @@
+//! The Git scenes, over a fixture repository made with the git CLI with
+//! fixed authors and dates, so commit ids and dates are the same each run:
+//!
+//! - `commit`: the frame with the Commit tool window open on two modified
+//!   files and an unversioned one;
+//! - `git-log`: the frame with the Git tool window's log of twelve commits,
+//!   a merge among them, branches, a tag and a remote branch.
+
+use std::path::{Path, PathBuf};
+
+use gpui_kit::{AnyView, App, Window, WindowButton};
+use intelicraft::AppOptions;
+use vcs::testing::TestRepo;
+use workspace::{FrameButtons, ToolWindowAnchor};
+
+const MAIN_RS: &str = "\
+mod store;
+
+use store::Store;
+
+fn main() {
+    let mut store = Store::new(\"inventory\");
+    store.put(\"widgets\", b\"42\").expect(\"a small value\");
+    println!(\"{} entries\", store.len());
+}
+";
+
+const STORE_RS: &str = "\
+use std::collections::BTreeMap;
+
+pub struct Store {
+    name: String,
+    entries: BTreeMap<String, Vec<u8>>,
+}
+
+impl Store {
+    pub fn new(name: &str) -> Self {
+        Self { name: name.to_owned(), entries: BTreeMap::new() }
+    }
+
+    pub fn put(&mut self, key: &str, value: &[u8]) -> Result<(), String> {
+        self.entries.insert(key.to_owned(), value.to_vec());
+        Ok(())
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+";
+
+const ALICE: (&str, &str) = ("Alice Martin", "alice@example.com");
+const BOB: (&str, &str) = ("Bob Chen", "bob@example.com");
+
+/// The fixture folder for `scene`, under the system temp folder.
+fn fixture_root(scene: &str) -> PathBuf {
+    std::env::temp_dir()
+        .join(format!("intelicraft-snapshot-{scene}"))
+        .join("inventory")
+}
+
+/// The project's history: twelve commits with a feature branch merged
+/// back, a tag, a second branch and a remote branch.
+fn write_history(root: &Path) -> TestRepo {
+    let repo = TestRepo::at(root);
+    repo.write(".gitignore", "/target\n");
+    repo.write(
+        "Cargo.toml",
+        "[package]\nname = \"inventory\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    repo.write("src/main.rs", "fn main() {}\n");
+    repo.commit_all("Initial commit");
+    repo.write("src/store.rs", "pub struct Store;\n");
+    repo.commit_all_as("Add an empty store", ALICE);
+    repo.write("README.md", "# inventory\n");
+    repo.commit_all("Write a README");
+    repo.git(&["tag", "v0.1.0"]);
+    repo.git(&["checkout", "-q", "-b", "feature/entries"]);
+    repo.write("src/store.rs", STORE_RS);
+    repo.commit_all_as("Keep entries in a BTreeMap", BOB);
+    repo.write("tests/store.rs", "#[test]\nfn puts_and_gets() {}\n");
+    repo.commit_all_as("Test putting and getting", BOB);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("README.md", "# inventory\n\nA tiny key-value store.\n");
+    repo.commit_all_as("Describe the project", ALICE);
+    repo.write("Cargo.lock", "version = 4\n");
+    repo.commit_all("Check in the lock file");
+    repo.git(&[
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "Merge branch 'feature/entries'",
+        "feature/entries",
+    ]);
+    repo.write("src/main.rs", MAIN_RS);
+    repo.commit_all("Use the store from main");
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(&["checkout", "-q", "-b", "fix/len"]);
+    repo.write(
+        "src/store.rs",
+        &STORE_RS.replace("usize {", "usize {\n        // Counts keys.\n"),
+    );
+    repo.commit_all_as("Document len", BOB);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("CHANGELOG.md", "# Changelog\n\n## 0.1.0\n");
+    repo.commit_all_as("Start a changelog", ALICE);
+    repo.write(
+        "CHANGELOG.md",
+        "# Changelog\n\n## 0.1.0\n\n- First release.\n",
+    );
+    repo.commit_all("Fill in the changelog");
+    repo
+}
+
+/// The composed frame over the fixture at `root`, with the frame buttons
+/// the references show.
+fn frame(root: &Path, window: &mut Window, cx: &mut App) -> gpui_kit::Entity<workspace::Workspace> {
+    intelicraft::init(AppOptions::in_memory(), cx);
+    let workspace = intelicraft::project_workspace(root, window, cx);
+    workspace.update(cx, |workspace, cx| {
+        workspace.set_frame_buttons(FrameButtons::Fixed(vec![WindowButton::Close]), cx);
+    });
+    workspace
+}
+
+pub fn build_commit(window: &mut Window, cx: &mut App) -> AnyView {
+    let root = fixture_root("commit");
+    let repo = write_history(&root);
+    // Two changes and a new file.
+    repo.write(
+        "src/main.rs",
+        &MAIN_RS.replace(
+            "    println!",
+            "    store.put(\"gears\", b\"7\").ok();\n    println!",
+        ),
+    );
+    repo.write(
+        "README.md",
+        "# inventory\n\nA tiny key-value store with tests.\n",
+    );
+    repo.write("notes.md", "# Notes\n");
+    let root = repo.root().to_path_buf();
+    let workspace = frame(&root, window, cx);
+    intelicraft::open_file(&workspace, &root.join("src/main.rs"), window, cx);
+    let tool_windows = workspace.read(cx).tool_windows().clone();
+    tool_windows.update(cx, |manager, cx| {
+        manager.set_weight(ToolWindowAnchor::Left, 0.3, cx);
+        manager.show(vcs::COMMIT_TOOL_WINDOW, window, cx);
+    });
+    workspace.into()
+}
+
+pub fn build_log(window: &mut Window, cx: &mut App) -> AnyView {
+    let root = fixture_root("git-log");
+    let repo = write_history(&root);
+    let root = repo.root().to_path_buf();
+    let workspace = frame(&root, window, cx);
+    intelicraft::open_file(&workspace, &root.join("src/main.rs"), window, cx);
+    let tool_windows = workspace.read(cx).tool_windows().clone();
+    tool_windows.update(cx, |manager, cx| {
+        manager.hide(intelicraft::PROJECT_TOOL_WINDOW, window, cx);
+        manager.set_weight(ToolWindowAnchor::Bottom, 0.55, cx);
+        manager.show(vcs::VCS_TOOL_WINDOW, window, cx);
+    });
+    workspace.into()
+}
