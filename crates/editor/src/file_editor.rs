@@ -75,6 +75,15 @@ pub enum FileEditorEvent {
         icon: IconKey,
         position: gpui_kit::Point<Pixels>,
     },
+    /// A VCS change marker (see [`FileEditor::set_change_markers`]) was
+    /// clicked: the marker as set, its byte range now (it follows edits),
+    /// and the click's window position, where IntelliJ opens the change
+    /// popup.
+    ChangeMarkerClicked {
+        marker: ChangeMarker,
+        range: Range<usize>,
+        position: gpui_kit::Point<Pixels>,
+    },
 }
 
 /// Whether the file's contents are available.
@@ -934,14 +943,29 @@ impl FileEditor {
         let Some(hit) = self.state.read(cx).hit_test(event.position) else {
             return;
         };
+        let Some(row) = hit.row.filter(|_| !hit.spacer) else {
+            return;
+        };
+        if let InputHitArea::Gutter {
+            column: Some(GutterColumn::Decorations),
+            ..
+        } = hit.area
+        {
+            if let Some((marker, range)) = self.change_marker_at_row(row, cx) {
+                cx.stop_propagation();
+                cx.emit(FileEditorEvent::ChangeMarkerClicked {
+                    marker,
+                    range,
+                    position: event.position,
+                });
+            }
+            return;
+        }
         let InputHitArea::Gutter {
             column: Some(GutterColumn::LineNumbers | GutterColumn::Icons),
             ..
         } = hit.area
         else {
-            return;
-        };
-        let Some(row) = hit.row.filter(|_| !hit.spacer) else {
             return;
         };
         // A line marker (a run marker, say) takes clicks on its own icon.
@@ -965,6 +989,36 @@ impl FileEditor {
         // breakpoint and leaves the caret where it is.
         cx.stop_propagation();
         self.toggle_breakpoint(row, cx);
+    }
+
+    /// The change marker drawn on `row`, and its current byte range. The
+    /// engine keeps the ranges in the order they were set.
+    fn change_marker_at_row(&self, row: usize, cx: &App) -> Option<(ChangeMarker, Range<usize>)> {
+        let ranges = self.change_gutter.get_ranges(cx);
+        if ranges.len() != self.change_markers.len() {
+            return None;
+        }
+        let text = self.state.read(cx).text().clone();
+        self.change_markers
+            .iter()
+            .zip(ranges)
+            .find(|(_, range)| {
+                let first = text.offset_to_point(range.start.min(text.len())).row;
+                if range.is_empty() {
+                    return first == row;
+                }
+                // The last row a non-empty range touches; a range ending at
+                // a line start does not mark that line.
+                let end = range.end.min(text.len());
+                let last_point = text.offset_to_point(end);
+                let last = if last_point.column == 0 && last_point.row > first {
+                    last_point.row - 1
+                } else {
+                    last_point.row
+                };
+                (first..=last).contains(&row)
+            })
+            .map(|(marker, range)| (marker.clone(), range))
     }
 
     fn render_indent_guides(&self, metrics: EditorMetrics, cx: &App) -> Option<impl IntoElement> {

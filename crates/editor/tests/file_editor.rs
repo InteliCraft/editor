@@ -375,3 +375,64 @@ fn change_markers_reach_the_gutter_and_the_stripe(cx: &mut TestAppContext) {
     let colors = editor.read_with(cx, |editor, _| editor.look().change_colors());
     assert_ne!(colors.modified, colors.added, "scheme colors resolved");
 }
+
+#[gpui_kit::test]
+fn clicking_a_change_marker_reports_it(cx: &mut TestAppContext) {
+    use editor::{ChangeKind, ChangeMarker};
+    setup(cx);
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        FileEditor::from_text(Some("src/lib.rs".into()), "a\nb\nc\n", window, cx)
+    });
+    let modified = ChangeMarker::new(2..4, ChangeKind::Modified);
+    editor.update(cx, |editor, cx| {
+        editor.set_change_markers([modified.clone()], cx)
+    });
+    draw(cx);
+    let events = record(&editor, cx);
+    let state = editor.read_with(cx, |editor, _| editor.editor_state().clone());
+
+    let hit_on_row = |row: usize, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let state = state.read(cx);
+            let y = state.row_bounds(row).expect("laid out").center().y;
+            let left = state.input_bounds().left() - px(200.);
+            (0..400)
+                .map(|dx| point(left + px(dx as f32), y))
+                .find(|position| {
+                    state.hit_test(*position).is_some_and(|hit| {
+                        matches!(
+                            hit.area,
+                            InputHitArea::Gutter {
+                                column: Some(GutterColumn::Decorations),
+                                ..
+                            }
+                        )
+                    })
+                })
+        })
+    };
+
+    // Row 0 has no marker: nothing happens.
+    let empty = hit_on_row(0, cx).expect("the change marker lane is hit-testable");
+    cx.simulate_click(empty, Modifiers::none());
+    cx.run_until_parked();
+    assert!(events.borrow().is_empty());
+
+    let target = hit_on_row(1, cx).unwrap();
+    cx.simulate_click(target, Modifiers::none());
+    cx.run_until_parked();
+    let events = events.borrow();
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            FileEditorEvent::ChangeMarkerClicked { marker, range, .. }
+                if *marker == modified && *range == (2..4)
+        )),
+        "{events:?}"
+    );
+    assert!(
+        editor
+            .read_with(cx, |editor, cx| editor.breakpoint_rows(cx))
+            .is_empty()
+    );
+}
