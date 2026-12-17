@@ -599,6 +599,7 @@ impl ProjectView {
             .separator()
             .submenu("Open In", window, cx, move |menu, _, _| {
                 menu.menu("Files", run("RevealIn"))
+                    .menu("Terminal", run("Terminal.OpenInTerminal"))
             })
     }
 }

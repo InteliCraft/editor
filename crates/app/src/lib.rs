@@ -32,7 +32,7 @@ mod window_placement;
 mod windows;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use actions::ActionRegistry;
 use anyhow::Result;
@@ -281,4 +281,38 @@ fn register_handlers(cx: &mut App) {
     });
     // File | Open…: a folder opens as a project in a new window.
     registry.on_run("OpenFile", |_, cx| windows::prompt_for_project(cx));
+    // Project view | Open In | Terminal: a terminal tab in the selected
+    // directory (a file's parent), or the project root.
+    registry.on_run("Terminal.OpenInTerminal", open_in_terminal);
+}
+
+fn open_in_terminal(window: &mut Window, cx: &mut App) {
+    let Some(session) = Intelicraft::session(window.window_handle(), cx) else {
+        return;
+    };
+    let (dir, terminal) = {
+        let session = session.read(cx);
+        let selected = session.project_view().read(cx).selected_paths(cx);
+        let dir = selected
+            .first()
+            .map(|path| {
+                if path.is_dir() {
+                    path.clone()
+                } else {
+                    path.parent().map(Path::to_path_buf).unwrap_or_default()
+                }
+            })
+            .filter(|dir| dir.is_dir())
+            .unwrap_or_else(|| session.root().to_path_buf());
+        (dir, session.terminal().clone())
+    };
+    terminal.update(cx, |terminal, cx| {
+        terminal.new_tab_in(dir, window, cx);
+    });
+    if let Some(workspace) = Workspace::for_window(window, cx) {
+        let manager = workspace.read(cx).tool_windows().clone();
+        manager.update(cx, |manager, cx| {
+            manager.show(session::TERMINAL_TOOL_WINDOW, window, cx)
+        });
+    }
 }

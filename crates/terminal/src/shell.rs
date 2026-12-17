@@ -50,6 +50,12 @@ impl TerminalOptions {
         self
     }
 
+    /// Starts in `cwd` instead.
+    pub fn with_cwd(mut self, cwd: impl Into<PathBuf>) -> Self {
+        self.cwd = Some(cwd.into());
+        self
+    }
+
     /// The working directory.
     pub fn cwd(&self) -> Option<&Path> {
         self.cwd.as_deref()

@@ -245,3 +245,46 @@ async fn an_exited_shell_closes_its_tab_and_the_last_hides_the_tool_window(
     assert!(is_open(cx, &workspace));
     assert_eq!(titles(cx, window), ["Local"]);
 }
+
+#[gpui_kit::test]
+async fn open_in_terminal_starts_in_the_selected_directory(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let (window, workspace) = open(cx, &fixture).await;
+    let src = fixture.root.join("src");
+    let session = cx.read(|cx| Intelicraft::session(window, cx).unwrap());
+    let project_view = cx.read(|cx| session.read(cx).project_view().clone());
+    project_view.update(cx, |view, cx| view.select_in_project_view(&src, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| project_view.read(cx).selected_paths(cx)),
+        vec![src.clone()]
+    );
+
+    win(cx, window, |window, cx| {
+        window.dispatch_action(
+            Box::new(actions::RunAction::new("Terminal.OpenInTerminal")),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    win(cx, window, |window, cx| window.render_frame(cx));
+    cx.run_until_parked();
+    assert!(is_open(cx, &workspace));
+    assert_eq!(
+        titles(cx, window),
+        ["Local"],
+        "one tab, not a second root tab"
+    );
+
+    let view = terminal(cx, window).read_with(cx, |terminal, _| {
+        terminal.active_terminal().unwrap().clone()
+    });
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.input("pwd; echo d''one", cx);
+        window.press("enter", cx);
+    });
+    screen_contains(cx, &view, "\ndone\n").await;
+    let screen = view.read_with(cx, |view, _| view.screen_text());
+    assert!(screen.contains(&format!("{}\n", src.display())), "{screen}");
+}

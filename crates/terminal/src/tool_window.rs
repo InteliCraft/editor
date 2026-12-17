@@ -10,6 +10,7 @@ use gpui_kit::{
 use ij_assets::icons;
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f, ij_radius};
 use ij_ui::{ActionButton, EditorTab};
+use std::path::PathBuf;
 
 use crate::shell::TerminalOptions;
 use crate::view::{TerminalEvent, TerminalHandle, TerminalView};
@@ -151,6 +152,22 @@ impl TerminalToolWindow {
         let options = self.options.clone();
         let view = cx.new(|cx| TerminalView::new(options, window, cx));
         self.add_tab(view.clone(), window, cx);
+        view
+    }
+
+    /// Opens a tab running the shell in `cwd`, selects and focuses it
+    /// (IntelliJ's Open In | Terminal).
+    pub fn new_tab_in(
+        &mut self,
+        cwd: impl Into<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TerminalView> {
+        let options = self.options.clone().with_cwd(cwd);
+        let view = cx.new(|cx| TerminalView::new(options, window, cx));
+        self.add_tab(view.clone(), window, cx);
+        // As IntelliJ, the opened terminal takes focus.
+        self.focus_active(window, cx);
         view
     }
 
