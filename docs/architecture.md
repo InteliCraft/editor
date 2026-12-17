@@ -14,7 +14,12 @@ app (lib + bin: intelicraft)    composes features: sessions, file tabs, LSP, plu
 ├─ editor        IjEditor on gpui-base EditorState: scheme styling, gutter, breadcrumbs
 ├─ search        Search Everywhere / Find Action
 ├─ settings      Settings dialog
-├─ welcome       Welcome screen
+├─ welcome       Home frame (IntelliJ IDEA Home)
+├─ code-views    Structure and Problems tool windows
+├─ terminal      Terminal tool window and ConsoleView on libghostty-vt (needs `cargo xtask setup-zig`)
+├─ vcs           Git: gix reads, git CLI writes, Commit and Git tool windows, branch popup, diff tab
+├─ run           run configurations, Run tool window, test results, gutter run markers
+├─ process       child processes and ptys (shared by lang-lsp, terminal, vcs, run)
 ├─ plugin-host   Wasmtime component host (WIT in /wit)
 ├─ lang-lsp      LSP client → editor providers
 ├─ lang-api      LanguageService / SymbolIndex traits (PSI-ready seam)
