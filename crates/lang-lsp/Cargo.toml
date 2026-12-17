@@ -1,0 +1,32 @@
+[package]
+name = "lang-lsp"
+description = "Language Server Protocol client for Intelicraft: transport, server lifecycle, editor bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+lang-api = { path = "../lang-api" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+futures = "0.3"
+log = "0.4"
+lsp-types = { version = "0.97.0", features = ["proposed"] }
+# GPUI's own async runtime family: process spawning, pipes, timers.
+smol = "2"
+
+[features]
+# The in-process fake language server used by tests.
+test-support = []
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+lang-lsp = { path = ".", features = ["test-support"] }
+
+
+[[test]]
+name = "fake_server"
+harness = false
