@@ -11,8 +11,12 @@
 //! `tests/visual` are captured at; `--scale 1` renders one device pixel per
 //! logical pixel. Scenes live in [`scenes`].
 
+mod editor_scene;
+mod project_scene;
 mod scenes;
 mod showcase;
+mod welcome_scene;
+mod workspace_scene;
 
 use std::sync::Arc;
 
@@ -111,6 +115,11 @@ fn main() -> Result<()> {
         ij_theme::set_active(options.theme, cx);
         actions::init(cx);
         ij_ui::init(cx);
+        // The keymap supplies the shortcuts that tooltips and the empty
+        // editor area show.
+        let keymap = actions::KeymapLibrary::bundled()?.resolve(actions::LINUX_DEFAULT_KEYMAP)?;
+        actions::install_keymap(&keymap, cx);
+        workspace::init(cx);
         Ok(())
     })?;
     let window = cx.open_window(size(px(width), px(height)), |window, cx| {

@@ -17,3 +17,28 @@ threshold = 0.02
 name = "showcase"
 size = "1200x900"
 themes = ["dark", "light"]
+
+[[scene]]
+name = "workspace-empty"
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "workspace"
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "editor"
+size = "1000x700"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "project-view"
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "welcome"
+size = "1280x800"
+themes = ["dark", "light"]

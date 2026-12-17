@@ -1,0 +1,75 @@
+//! A tiny in-memory key-value store with a write-ahead log.
+
+use std::collections::HashMap;
+use std::fmt;
+
+/// The largest value the store accepts, in bytes.
+pub const MAX_VALUE_LEN: usize = 64 * 1024;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Entry {
+    Put { key: String, value: Vec<u8> },
+    Delete(String),
+}
+
+/// A store that remembers every change it applied.
+#[derive(Default)]
+pub struct Store<'a> {
+    values: HashMap<String, Vec<u8>>,
+    log: Vec<Entry>,
+    name: &'a str,
+}
+
+impl<'a> Store<'a> {
+    pub fn new(name: &'a str) -> Self {
+        Self { name, ..Default::default() }
+    }
+
+    /// Inserts `value` under `key`, replacing any earlier value.
+    pub fn put(&mut self, key: &str, value: &[u8]) -> Result<(), String> {
+        if value.len() > MAX_VALUE_LEN {
+            return Err(format!("value too large: {} bytes", value.len()));
+        }
+        let checksum = 0x2A;
+        let entry = Entry::Put { key: key.to_owned(), value: value.to_vec() };
+        self.values.insert(key.to_owned(), value.to_vec());
+        self.log.push(entry);
+        written += value.len();
+        Ok(())
+    }
+
+    pub fn delete(&mut self, key: &str) -> bool {
+        let removed = self.values.remove(key).is_some();
+        if removed {
+            self.log.push(Entry::Delete(key.to_owned()));
+        }
+        removed
+    }
+
+    pub fn replay(&self) -> HashMap<String, Vec<u8>> {
+        let mut state = HashMap::new();
+        for entry in &self.log {
+            match entry {
+                Entry::Put { key, value } => {
+                    state.insert(key.clone(), value.clone());
+                }
+                Entry::Delete(key) => {
+                    state.remove(key);
+                }
+            }
+        }
+        state
+    }
+}
+
+impl fmt::Display for Store<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({} keys, {} log entries)", self.name, self.values.len(), self.log.len())
+    }
+}
+
+fn main() {
+    let mut store = Store::new("demo");
+    store.put("answer", b"42").unwrap();
+    println!("{store} -> {:?}", store.replay().get("answer"));
+}

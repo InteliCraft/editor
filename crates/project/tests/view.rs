@@ -1,0 +1,234 @@
+//! UI integration tests of the Project view: a real view over a temporary
+//! project in a headless window, driven by keys and actions.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use actions::RunAction;
+use futures::StreamExt as _;
+use futures::channel::mpsc;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    Action as _, AnyWindowHandle, AppContext as _, Bounds, Entity, TestAppContext, WindowBounds,
+    WindowOptions, px, size,
+};
+use project::{Project, ProjectNode, ProjectView, ProjectViewEvent, VfsEvent};
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    window: AnyWindowHandle,
+    view: Entity<ProjectView>,
+    opened: mpsc::UnboundedReceiver<PathBuf>,
+}
+
+async fn open(cx: &mut TestAppContext) -> Fixture {
+    // The file watcher's thread wakes the executor.
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        ij_theme::init(cx);
+        actions::init(cx);
+        ij_ui::init(cx);
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    for file in [
+        "Cargo.toml",
+        "crates/core/src/lib.rs",
+        "crates/core/Cargo.toml",
+        "main.rs",
+    ] {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "").unwrap();
+    }
+    let project_root = root.clone();
+    let (window, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(400.), px(600.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| {
+                    let project = cx.new(|cx| Project::with_metadata_dir(project_root, None, cx));
+                    cx.new(|cx| ProjectView::new(project, window, cx))
+                },
+            )
+        })
+        .await
+        .expect("open test window");
+    let (sender, opened) = mpsc::unbounded();
+    cx.update(|cx| {
+        cx.subscribe(&view, move |_, event: &ProjectViewEvent, _| {
+            if let ProjectViewEvent::OpenFile(path) = event {
+                sender.unbounded_send(path.clone()).ok();
+            }
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    Fixture {
+        _dir: dir,
+        root,
+        window,
+        view,
+        opened,
+    }
+}
+
+fn visible(fixture: &Fixture, cx: &mut TestAppContext) -> Vec<PathBuf> {
+    fixture.view.read_with(cx, |view, cx| {
+        view.tree()
+            .read(cx)
+            .visible_nodes()
+            .filter_map(|node| node.as_path().map(Path::to_path_buf))
+            .collect()
+    })
+}
+
+/// Selects `path`, focuses the tree, and draws a frame.
+fn select(fixture: &Fixture, path: &Path, cx: &mut TestAppContext) {
+    let node = ProjectNode::path(path);
+    let tree = fixture.view.read_with(cx, |view, _| view.tree().clone());
+    cx.update_window(fixture.window, |_, window, cx| {
+        tree.update(cx, |tree, cx| tree.select(&node, cx));
+        let focus = tree.read(cx).focus_handle().clone();
+        window.focus(&focus, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+}
+
+fn press(fixture: &Fixture, key: &str, cx: &mut TestAppContext) {
+    cx.update_window(fixture.window, |_, window, cx| window.press(key, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn run(fixture: &Fixture, id: &'static str, cx: &mut TestAppContext) {
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.dispatch_action(RunAction::new(id).boxed_clone(), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+async fn expanding_a_folder_lists_its_children(cx: &mut TestAppContext) {
+    let fixture = open(cx).await;
+    let root = fixture.root.clone();
+    let shown = visible(&fixture, cx);
+    assert_eq!(
+        shown,
+        [
+            root.clone(),
+            root.join("crates"),
+            root.join("Cargo.toml"),
+            root.join("main.rs")
+        ],
+        "the root starts expanded, folders first"
+    );
+
+    select(&fixture, &root.join("crates"), cx);
+    press(&fixture, "right", cx);
+    assert!(visible(&fixture, cx).contains(&root.join("crates/core")));
+    press(&fixture, "down", cx);
+    press(&fixture, "right", cx);
+    let shown = visible(&fixture, cx);
+    assert!(shown.contains(&root.join("crates/core/src")));
+    assert!(shown.contains(&root.join("crates/core/Cargo.toml")));
+}
+
+#[gpui_kit::test]
+async fn enter_on_a_file_asks_to_open_it(cx: &mut TestAppContext) {
+    let mut fixture = open(cx).await;
+    let file = fixture.root.join("main.rs");
+    select(&fixture, &file, cx);
+    press(&fixture, "enter", cx);
+    assert_eq!(fixture.opened.next().await, Some(file));
+}
+
+#[gpui_kit::test]
+async fn files_created_on_disk_appear(cx: &mut TestAppContext) {
+    let fixture = open(cx).await;
+    let (sender, mut created) = mpsc::unbounded();
+    let vfs = fixture
+        .view
+        .read_with(cx, |view, cx| view.project().read(cx).vfs().clone());
+    cx.update(|cx| {
+        cx.subscribe(&vfs, move |_, event: &VfsEvent, _| {
+            sender.unbounded_send(event.clone()).ok();
+        })
+        .detach();
+    });
+    let file = fixture.root.join("added.rs");
+    fs::write(&file, "").unwrap();
+    while let Some(event) = created.next().await {
+        if event == VfsEvent::Created(file.clone()) {
+            break;
+        }
+    }
+    cx.run_until_parked();
+    assert!(visible(&fixture, cx).contains(&file));
+}
+
+#[gpui_kit::test]
+async fn rename_and_delete_through_their_dialogs(cx: &mut TestAppContext) {
+    let fixture = open(cx).await;
+    let file = fixture.root.join("main.rs");
+
+    // Rename preselects the name without its extension; typing replaces it.
+    select(&fixture, &file, cx);
+    run(&fixture, "RenameElement", cx);
+    cx.update_window(fixture.window, |_, window, cx| {
+        assert!(window.has_active_dialog(cx));
+        window.input("app", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let renamed = fixture.root.join("app.rs");
+    assert!(renamed.exists() && !file.exists());
+    assert!(visible(&fixture, cx).contains(&renamed));
+    let selection = fixture
+        .view
+        .read_with(cx, |view, cx| view.selected_paths(cx));
+    assert_eq!(selection, std::slice::from_ref(&renamed));
+
+    // Delete asks first; confirming deletes.
+    select(&fixture, &renamed, cx);
+    run(&fixture, "$Delete", cx);
+    cx.update_window(fixture.window, |_, window, cx| {
+        assert!(window.has_active_dialog(cx));
+    })
+    .unwrap();
+    assert!(renamed.exists(), "nothing is deleted before confirming");
+    press(&fixture, "enter", cx);
+    assert!(!renamed.exists());
+    assert!(!visible(&fixture, cx).contains(&renamed));
+}
+
+#[gpui_kit::test]
+async fn new_file_creates_reveals_and_opens(cx: &mut TestAppContext) {
+    let mut fixture = open(cx).await;
+    select(&fixture, &fixture.root.join("Cargo.toml"), cx);
+    run(&fixture, "NewFile", cx);
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.input("notes.md", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let file = fixture.root.join("notes.md");
+    assert!(file.is_file());
+    assert_eq!(fixture.opened.next().await, Some(file.clone()));
+    assert!(visible(&fixture, cx).contains(&file));
+}

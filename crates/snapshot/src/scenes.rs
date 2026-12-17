@@ -38,12 +38,44 @@ impl Scene {
 }
 
 /// Every scene, in `--list` order.
-pub const SCENES: &[Scene] = &[Scene {
-    name: "showcase",
-    about: "every ij-ui component in its states",
-    size: (1200, 900),
-    build: crate::showcase::build,
-}];
+pub const SCENES: &[Scene] = &[
+    Scene {
+        name: "showcase",
+        about: "every ij-ui component in its states",
+        size: (1200, 900),
+        build: crate::showcase::build,
+    },
+    Scene {
+        name: "workspace-empty",
+        about: "the main frame with no editor tabs and the Project tool window open",
+        size: (1280, 800),
+        build: crate::workspace_scene::build_empty,
+    },
+    Scene {
+        name: "workspace",
+        about: "the main frame with editor tabs, Project on the left and Run at the bottom",
+        size: (1280, 800),
+        build: crate::workspace_scene::build,
+    },
+    Scene {
+        name: "editor",
+        about: "a Rust file in the code editor: selection, diagnostics, breakpoint, fold",
+        size: (1000, 700),
+        build: crate::editor_scene::build,
+    },
+    Scene {
+        name: "project-view",
+        about: "the Project tool window over a fixture Rust workspace",
+        size: (1280, 800),
+        build: crate::project_scene::build,
+    },
+    Scene {
+        name: "welcome",
+        about: "the Welcome screen with four recent projects",
+        size: (1280, 800),
+        build: crate::welcome_scene::build,
+    },
+];
 
 /// The scene called `name`.
 pub fn find(name: &str) -> Option<&'static Scene> {
