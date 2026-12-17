@@ -242,6 +242,10 @@ token_group! {
         dropdown_insets: IjInsets,
         /// `MainToolbar.Dropdown.arc`, default 12.
         dropdown_arc: i32,
+        /// Gap between a toolbar combo's icons and its text: 6. Not a theme
+        /// key: `AbstractToolbarCombo.iconTextGap` in
+        /// `platform/platform-impl/src/com/intellij/openapi/wm/impl/AbstractToolbarCombo.kt`.
+        dropdown_icon_text_gap: i32,
         /// `MainToolbar.Dropdown.maxWidth`: 350 in the New UI themes. 0 when
         /// the theme does not set it (`AbstractToolbarComboUI` reads it with
         /// `UIManager.getInt`), which means "no limit".
@@ -399,6 +403,13 @@ token_group! {
         unselected_blend: f32,
         /// `EditorTabs.fontSizeOffset`, default 0.
         font_size_offset: i32,
+        /// Gap between the file icon and the name: 4. Not a theme key: the
+        /// `UiDecoration` of `EditorTabbedContainer.kt`.
+        icon_text_gap: i32,
+        /// `EditorTabs.tabContentActionsRightInsets`: padding around a tab's
+        /// content when its close button is on the right, default 0,4,0,6
+        /// (JBUI `EditorTabs.tabContentInsets`, New UI).
+        content_insets: IjInsets,
         /// Height of the rounded tab shape: 28, compact 24
         /// (`IslandsTabPainter.tabShapeBounds`).
         shape_height: i32,
@@ -484,6 +495,10 @@ token_group! {
         widget_pressed_background: IjColor,
         /// `StatusBar.Widget.hoverInsets`, default 3,4,1,4.
         widget_hover_insets: IjInsets,
+        /// Corner arc of a widget's hover shape: 4. Not a theme key:
+        /// `WidgetEffectRenderer.paintHover` in
+        /// `platform/platform-impl/src/com/intellij/openapi/wm/impl/status/WidgetEffectRenderer.kt`.
+        widget_hover_arc: i32,
         /// `StatusBar.Breadcrumbs.foreground`, default the widget
         /// foreground: the navigation bar in the status bar.
         breadcrumbs_foreground: IjColor,
@@ -551,6 +566,19 @@ token_group! {
         /// Tree only: `Tree.rightChildIndent`. The bundled themes set 11,
         /// which is also the fallback here. 0 for lists.
         right_child_indent: i32,
+        /// Space before a cell renderer's icon: 3, the empty border of 1
+        /// plus the left `ipad` of 2 that `SimpleColoredComponent` sets in
+        /// its constructor
+        /// (`platform/platform-api/src/com/intellij/ui/SimpleColoredComponent.java`).
+        renderer_padding: i32,
+        /// Gap between a cell renderer's icon and its text: 4, the
+        /// `myIconTextGap` of 2 plus the left `ipad` of 2 that
+        /// `SimpleColoredComponent.doPaintText` adds again before the text.
+        icon_text_gap: i32,
+        /// Minimal gap between the expand chevron and the renderer: 2
+        /// (`ClassicPainter.GAP` in
+        /// `platform/ui.tree/src/com/intellij/ui/tree/ui/ClassicPainter.java`).
+        expand_control_gap: i32,
     }
 }
 
@@ -595,6 +623,10 @@ token_group! {
         /// `Popup.Selection.innerInsets`, default 0,8: padding inside the
         /// selection shape. Upstream ignores top and bottom.
         selection_inner_insets: IjInsets,
+        /// `ActionsList.icon.gap`, default 6 (JBUI
+        /// `ActionsList.elementIconGap`): the gap between an item's icon and
+        /// its text in popup lists.
+        icon_gap: i32,
         /// `Popup.Body.topInsetNoHeader`, default 8.
         body_top_inset: i32,
         /// `Popup.Body.bottomInsetNoAd`, default 8.
@@ -680,6 +712,14 @@ token_group! {
         text_field_background: IjColor,
         /// `TextField.minimumSize`, default 49×24 (JBUI `TextField`).
         text_field_minimum_size: IjSize,
+        /// The text margin of a text field with the New UI border: 2,9,2,6
+        /// (`DarculaTextFieldUI.getDefaultMargins`). It sits inside the
+        /// border insets of 3, which include the focus ring width
+        /// (`DarculaTextBorder.getBorderInsets`).
+        text_field_margin: IjInsets,
+        /// Gap between a search field's magnifier or clear icon and the
+        /// text: 2 (`TextFieldWithPopupHandlerUI.getSearchIconGap`).
+        text_field_icon_gap: i32,
     }
 }
 
@@ -707,6 +747,14 @@ token_group! {
         /// `Link.hoverForeground`, then `link.hover.foreground`, default the
         /// link foreground.
         link_hover_foreground: IjColor,
+        /// `SearchMatch.startBackground`, then `SearchMatch.startColor`,
+        /// default 0xFFEAA2 at 70% (`UIUtil.getSearchMatchGradientStartColor`):
+        /// the speed search match highlight.
+        search_match_background: IjColor,
+        /// Text drawn over a speed search match: black
+        /// (`SpeedSearchUtil.applySpeedSearchHighlighting` uses
+        /// `JBColor.BLACK`).
+        search_match_foreground: IjColor,
     }
 }
 
@@ -753,6 +801,10 @@ token_group! {
         /// `ToolTip.multilineBorderCornerRadius`, default the single-line
         /// radius.
         multiline_corner_radius: i32,
+        /// `HelpTooltip.smallTextBorderInsets`: padding of a one-line help
+        /// tooltip such as a toolbar button's, default 8,12,9,12 in the New
+        /// UI (JBUI `HelpTooltip.smallTextBorderInsets`).
+        insets: IjInsets,
     }
 }
 
@@ -1070,6 +1122,7 @@ impl Source<'_> {
                 IjInsets::new(5, 10, 5, 6),
             ),
             dropdown_arc: self.int("MainToolbar.Dropdown.arc", 12),
+            dropdown_icon_text_gap: 6,
             dropdown_max_width: self.int("MainToolbar.Dropdown.maxWidth", 0),
             dropdown_hover_background: self.color(
                 &[
@@ -1223,6 +1276,11 @@ impl Source<'_> {
             unselected_alpha: self.float("EditorTabs.unselectedAlpha", 1.0),
             unselected_blend: self.float("EditorTabs.unselectedBlend", 1.0),
             font_size_offset: self.int("EditorTabs.fontSizeOffset", 0),
+            icon_text_gap: 4,
+            content_insets: self.insets(
+                "EditorTabs.tabContentActionsRightInsets",
+                IjInsets::new(0, 4, 0, 6),
+            ),
             shape_height: self.density.pick(28, 24),
             shape_horizontal_offset: self.density.pick(4, 2),
             shape_arc: main_toolbar.button_arc,
@@ -1273,6 +1331,7 @@ impl Source<'_> {
             ),
             widget_hover_insets: self
                 .insets("StatusBar.Widget.hoverInsets", IjInsets::new(3, 4, 1, 4)),
+            widget_hover_arc: 4,
             breadcrumbs_foreground: self
                 .color(&["StatusBar.Breadcrumbs.foreground"], widget_foreground),
             breadcrumbs_hover_background: self.color(
@@ -1323,6 +1382,9 @@ impl Source<'_> {
             content_insets: self.insets(&key("border"), IjInsets::uniform(0)),
             left_child_indent: 0,
             right_child_indent: 0,
+            renderer_padding: 3,
+            icon_text_gap: 4,
+            expand_control_gap: 2,
         }
     }
 
@@ -1378,6 +1440,7 @@ impl Source<'_> {
             selection_inset: self.int("Popup.Selection.leftRightInset", 8),
             selection_inner_insets: self
                 .insets("Popup.Selection.innerInsets", IjInsets::new(0, 8, 0, 8)),
+            icon_gap: self.int("ActionsList.icon.gap", 6),
             body_top_inset: self.int("Popup.Body.topInsetNoHeader", 8),
             body_bottom_inset: self.int("Popup.Body.bottomInsetNoAd", 8),
             advertiser_background: self.color(
@@ -1503,6 +1566,8 @@ impl Source<'_> {
             panel_background: self.panel_background(),
             text_field_background: self.text_field_background(),
             text_field_minimum_size: self.size("TextField.minimumSize", IjSize::new(49, 24)),
+            text_field_margin: IjInsets::new(2, 9, 2, 6),
+            text_field_icon_gap: 2,
         }
     }
 
@@ -1524,6 +1589,11 @@ impl Source<'_> {
             link_foreground: link,
             link_hover_foreground: self
                 .color(&["Link.hoverForeground", "link.hover.foreground"], link),
+            search_match_background: self.color(
+                &["SearchMatch.startBackground", "SearchMatch.startColor"],
+                IjColor::from_rgb_u32(0xFFEAA2).with_alpha(0xB3),
+            ),
+            search_match_foreground: IjColor::from_rgb_u32(0x000000),
         }
     }
 
@@ -1561,6 +1631,10 @@ impl Source<'_> {
             ),
             corner_radius,
             multiline_corner_radius: self.int("ToolTip.multilineBorderCornerRadius", corner_radius),
+            insets: self.insets(
+                "HelpTooltip.smallTextBorderInsets",
+                IjInsets::new(8, 12, 9, 12),
+            ),
         }
     }
 

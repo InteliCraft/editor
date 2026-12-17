@@ -9,5 +9,7 @@ publish.workspace = true
 [dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 anyhow.workspace = true
+actions = { path = "../actions" }
 ij-assets = { path = "../ij-assets" }
 ij-theme = { path = "../ij-theme" }
+ij-ui = { path = "../ij-ui" }

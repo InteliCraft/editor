@@ -1,0 +1,234 @@
+//! [`ToolbarButton`]: buttons of the main toolbar in the window header.
+
+use std::rc::Rc;
+
+use actions::{ActionId, RunAction};
+use gpui_kit::IntoElement;
+use gpui_kit::base::Button as BaseButton;
+use gpui_kit::prelude::*;
+use gpui_kit::{Action as _, App, ClickEvent, ElementId, SharedString, Window, div};
+use ij_assets::{IconKey, IconSize, IjIcon, icons};
+use ij_theme::{ActiveIjTheme as _, ij_px, ij_radius};
+
+use crate::action_button::DISABLED_ICON_OPACITY;
+use crate::style::{ButtonLook, Highlight, apply_look, ui_font_size};
+use crate::tooltip::IjTooltip;
+
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Icon,
+    Widget,
+}
+
+/// A main toolbar button, drawn on the header background.
+///
+/// - [`Self::icon`]: a 30×30 button with a 20px icon (`MainToolbar.Button.*`),
+///   such as Run, Debug, Search Everywhere, or Settings.
+/// - [`Self::widget`]: a toolbar combo (`MainToolbar.Dropdown.*`) with an
+///   optional icon, text, and a chevron, such as the project, VCS, and run
+///   configuration widgets.
+///
+/// ```no_run
+/// use ij_assets::{IconSize, icons};
+/// use ij_ui::ToolbarButton;
+///
+/// let run = ToolbarButton::icon("run", icons::run::RUN).tooltip("Run");
+/// let branch = ToolbarButton::widget("vcs", "main").leading_icon(icons::toolwindows::VCS, IconSize::Small);
+/// ```
+#[derive(IntoElement)]
+pub struct ToolbarButton {
+    id: ElementId,
+    kind: Kind,
+    icon: Option<(IconKey, IconSize)>,
+    label: Option<SharedString>,
+    chevron: bool,
+    tooltip: Option<SharedString>,
+    action: Option<ActionId>,
+    selected: bool,
+    disabled: bool,
+    highlight: Highlight,
+    on_click: Option<ClickHandler>,
+}
+
+impl ToolbarButton {
+    fn base(id: ElementId, kind: Kind) -> Self {
+        Self {
+            id,
+            kind,
+            icon: None,
+            label: None,
+            chevron: kind == Kind::Widget,
+            tooltip: None,
+            action: None,
+            selected: false,
+            disabled: false,
+            highlight: Highlight::None,
+            on_click: None,
+        }
+    }
+
+    /// An icon-only button with a 20px icon.
+    pub fn icon(id: impl Into<ElementId>, icon: IconKey) -> Self {
+        let mut button = Self::base(id.into(), Kind::Icon);
+        button.icon = Some((icon, IconSize::Toolbar));
+        button
+    }
+
+    /// A widget showing `label` and a chevron.
+    pub fn widget(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        let mut button = Self::base(id.into(), Kind::Widget);
+        button.label = Some(label.into());
+        button
+    }
+
+    /// The icon before a widget's text.
+    pub fn leading_icon(mut self, icon: IconKey, size: IconSize) -> Self {
+        self.icon = Some((icon, size));
+        self
+    }
+
+    /// Shows or hides a widget's chevron. Widgets show it by default.
+    pub fn chevron(mut self, chevron: bool) -> Self {
+        self.chevron = chevron;
+        self
+    }
+
+    /// The tooltip title.
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
+        self
+    }
+
+    /// Binds the button to an action: a click dispatches [`RunAction`].
+    pub fn action(mut self, id: impl Into<ActionId>) -> Self {
+        self.action = Some(id.into());
+        self
+    }
+
+    /// Shows the button toggled on.
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// Disables the button.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Pins the hover or pressed look, as while the widget's popup is open.
+    pub fn highlight(mut self, highlight: Highlight) -> Self {
+        self.highlight = highlight;
+        self
+    }
+
+    /// Runs `handler` on click.
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for ToolbarButton {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = *cx.ij_tokens().main_toolbar();
+        let widget = self.kind == Kind::Widget;
+        let look = if widget {
+            ButtonLook {
+                hover: tokens.dropdown_hover_background(),
+                pressed: tokens.dropdown_pressed_background(),
+                selected: tokens.dropdown_pressed_background(),
+                radius: ij_radius(tokens.dropdown_arc(), cx),
+            }
+        } else {
+            ButtonLook {
+                hover: tokens.button_hover_background(),
+                pressed: tokens.button_pressed_background(),
+                selected: tokens.button_pressed_background(),
+                radius: ij_radius(tokens.button_arc(), cx),
+            }
+        };
+        let size = tokens.button_size();
+        let tooltip = match (&self.action, self.tooltip.clone()) {
+            (Some(action), title) => Some(IjTooltip::for_action(action.as_str(), title, cx)),
+            (None, Some(title)) => Some(IjTooltip::new(title)),
+            (None, None) => None,
+        };
+        let accessibility_label = tooltip
+            .as_ref()
+            .map(|tooltip| tooltip.title().clone())
+            .or_else(|| self.label.clone());
+        let on_click = self.on_click;
+        let action = self.action;
+        let disabled = self.disabled;
+        let gap = ij_px(tokens.dropdown_icon_text_gap(), cx);
+        let insets = tokens.dropdown_insets();
+
+        apply_look(
+            BaseButton::new(self.id),
+            look,
+            self.highlight,
+            self.selected,
+            disabled,
+            cx,
+        )
+        .disabled(disabled)
+        .selected(self.selected)
+        .h(ij_px(size.height, cx))
+        .flex_none()
+        .map(|this| {
+            if widget {
+                // The border insets hold the 2px focus ring that
+                // `apply_look` reserves, so the padding is what remains.
+                let ring = cx.ij_tokens().component().focus_width();
+                this.pl(ij_px(insets.left - ring, cx))
+                    .pr(ij_px(insets.right - ring, cx))
+                    .gap(gap)
+                    .when(tokens.dropdown_max_width() > 0, |this| {
+                        this.max_w(ij_px(tokens.dropdown_max_width(), cx))
+                    })
+            } else {
+                this.w(ij_px(size.width, cx))
+            }
+        })
+        .text_size(ui_font_size(tokens.font_size_offset(), cx))
+        .text_color(tokens.foreground())
+        .when_some(accessibility_label, |this, label| {
+            this.accessibility_label(label)
+        })
+        .when_some(tooltip, |this, tooltip| {
+            this.tooltip(move |window, cx| tooltip.clone().build(window, cx))
+        })
+        .on_click(move |event, window, cx| {
+            if let Some(handler) = &on_click {
+                handler(event, window, cx);
+            }
+            if let Some(action) = &action {
+                window.dispatch_action(RunAction::new(action.clone()).boxed_clone(), cx);
+            }
+        })
+        .when(disabled, |this| this.opacity(DISABLED_ICON_OPACITY))
+        .when_some(self.icon, |this, (icon, size)| {
+            this.child(IjIcon::new(icon).size(size))
+        })
+        .when_some(self.label, |this, label| {
+            this.child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(label),
+            )
+        })
+        .when(widget && self.chevron, |this| {
+            this.child(IjIcon::new(icons::general::CHEVRON_DOWN))
+        })
+    }
+}

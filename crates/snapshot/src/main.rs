@@ -1,37 +1,104 @@
-//! Spike: render a view headlessly and save a PNG.
+//! Renders an Intelicraft scene headlessly and saves it as a PNG.
+//!
+//! ```sh
+//! cargo run -p snapshot -- <scene> <out.png> [--theme dark|light] [--size WxH] [--scale N]
+//! cargo run -p snapshot -- --list
+//! ```
+//!
+//! Text is shaped by the platform text system with the bundled Inter and
+//! JetBrains Mono, so it measures as in the application. The headless window
+//! renders at scale factor 2 by default, the scale the visual references in
+//! `tests/visual` are captured at; `--scale 1` renders one device pixel per
+//! logical pixel. Scenes live in [`scenes`].
+
+mod scenes;
+mod showcase;
 
 use std::sync::Arc;
 
-use anyhow::Result;
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::*;
+use anyhow::{Context as _, Result, bail};
+use gpui_kit::{AppContext as _, HeadlessAppContext, px, size};
+use ij_theme::IjThemeKind;
 
-struct Probe;
+struct Options {
+    scene: String,
+    out: String,
+    theme: IjThemeKind,
+    size: Option<(f32, f32)>,
+    scale: Option<f32>,
+}
 
-impl Render for Probe {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .p_4()
-            .gap_2()
-            .flex()
-            .flex_col()
-            .child("Intelicraft headless snapshot — Inter 13")
-            .child(
-                div()
-                    .font_family("JetBrains Mono")
-                    .child("fn main() { println!(\"JetBrains Mono\"); }"),
-            )
-            .child(ij_assets::ij_icon(ij_assets::icons::general::SETTINGS))
+const USAGE: &str = "usage: snapshot <scene> <out.png> [--theme dark|light] [--size WxH] [--scale N]\n       snapshot --list";
+
+fn parse_args() -> Result<Option<Options>> {
+    let mut args = std::env::args().skip(1);
+    let mut positional = Vec::new();
+    let mut theme = IjThemeKind::IslandsDark;
+    let mut window_size = None;
+    let mut scale = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--list" => {
+                for scene in scenes::SCENES {
+                    let (width, height) = scene.size();
+                    println!("{:<12} {width}x{height}  {}", scene.name(), scene.about());
+                }
+                return Ok(None);
+            }
+            "--theme" => {
+                theme = match args.next().as_deref() {
+                    Some("dark") => IjThemeKind::IslandsDark,
+                    Some("light") => IjThemeKind::IslandsLight,
+                    other => bail!("--theme takes dark or light, got {other:?}"),
+                }
+            }
+            "--size" => {
+                let value = args.next().context("--size needs WxH")?;
+                let (width, height) = value
+                    .split_once('x')
+                    .with_context(|| format!("--size {value}: expected WxH"))?;
+                window_size = Some((width.parse()?, height.parse()?));
+            }
+            "--scale" => {
+                let value = args.next().context("--scale needs a number")?;
+                scale = Some(value.parse()?);
+            }
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return Ok(None);
+            }
+            flag if flag.starts_with("--") => bail!("unknown option {flag}\n{USAGE}"),
+            _ => positional.push(arg),
+        }
     }
+    let [scene, out] = <[String; 2]>::try_from(positional)
+        .map_err(|_| anyhow::anyhow!("expected a scene and an output path\n{USAGE}"))?;
+    Ok(Some(Options {
+        scene,
+        out,
+        theme,
+        size: window_size,
+        scale,
+    }))
 }
 
 fn main() -> Result<()> {
-    let out = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "snapshot.png".into());
+    let Some(options) = parse_args()? else {
+        return Ok(());
+    };
+    let scene = scenes::find(&options.scene).with_context(|| {
+        let names: Vec<_> = scenes::SCENES.iter().map(|scene| scene.name()).collect();
+        format!(
+            "unknown scene {:?}; scenes: {}",
+            options.scene,
+            names.join(", ")
+        )
+    })?;
+    let (width, height) = options.size.unwrap_or_else(|| {
+        let (width, height) = scene.size();
+        (width as f32, height as f32)
+    });
+
     let text_system = gpui_kit::platform::current_platform(true).text_system();
     let mut cx =
         HeadlessAppContext::with_platform(text_system, Arc::new(ij_assets::IjAssets), || {
@@ -41,12 +108,31 @@ fn main() -> Result<()> {
         gpui_kit::init(cx);
         ij_assets::init(cx)?;
         ij_theme::init(cx);
+        ij_theme::set_active(options.theme, cx);
+        actions::init(cx);
+        ij_ui::init(cx);
         Ok(())
     })?;
-    let window = cx.open_window(size(px(600.), px(200.)), |_, cx| cx.new(|_| Probe))?;
+    let window = cx.open_window(size(px(width), px(height)), |window, cx| {
+        let view = scene.build(window, cx);
+        cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+    })?;
+    if let Some(scale) = options.scale {
+        cx.simulate_window_scale_factor_change(window.into(), scale);
+    }
+    // Icons rasterize on the background executor; let them land, then draw
+    // the frame that shows them.
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, _| window.refresh())?;
     cx.run_until_parked();
     let image = cx.capture_screenshot(window.into())?;
-    image.save(&out)?;
-    println!("saved {out} {}x{}", image.width(), image.height());
+    image.save(&options.out)?;
+    println!(
+        "saved {} ({}, {}x{})",
+        options.out,
+        scene.name(),
+        image.width(),
+        image.height()
+    );
     Ok(())
 }
