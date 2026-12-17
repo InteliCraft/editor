@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui_kit::{App, ElementId, Entity, SharedString};
 use ij_assets::icons;
-use ij_ui::{TreeDelegate, TreeNode};
+use ij_ui::{RowTextStyle, TreeDelegate, TreeNode};
 
 use crate::file_icons::{file_icon, folder_icon};
 use crate::rules::DirEntry;
@@ -143,8 +143,10 @@ impl TreeDelegate for ProjectTree {
             ProjectNode::Path(path) => path,
         };
         if self.is_root(path) {
+            // `ProjectViewProjectNode`: the root name is bold.
             return TreeNode::new(self.name.clone())
                 .icon(icons::nodes::MODULE)
+                .bold(true)
                 .secondary(location_text(path));
         }
         match self.vfs.read(cx).entry(path) {
@@ -153,7 +155,18 @@ impl TreeDelegate for ProjectTree {
                     Some(role) => folder_icon(role),
                     None => file_icon(entry.name()),
                 };
-                TreeNode::new(entry.name().clone()).icon(icon)
+                // Excluded folders and their contents use the ignored
+                // file-status color, as do `.gitignore`d entries.
+                let style = if entry.is_excluded() || entry.is_in_excluded() {
+                    RowTextStyle::Excluded
+                } else if entry.is_ignored() {
+                    RowTextStyle::Ignored
+                } else {
+                    RowTextStyle::Normal
+                };
+                TreeNode::new(entry.name().clone())
+                    .icon(icon)
+                    .text_style(style)
             }
             None => {
                 let name = path

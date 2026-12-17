@@ -4,16 +4,17 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui_kit::test::TestWindowExt;
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _,
-    IntoElement, Modifiers, ParentElement as _, Render, SharedString, Styled as _, Subscription,
-    TestAppContext, Window, WindowBounds, WindowOptions, div, px, size,
+    IntoElement, Modifiers, ParentElement as _, Render, Role, SharedString, Styled as _,
+    Subscription, TestAppContext, Window, WindowBounds, WindowOptions, div, px, size,
 };
 use ij_assets::icons;
 use ij_ui::{
-    ActionButton, EditorTab, EditorTabStrip, LazyTree, StatusBarWidget, ToolbarButton,
-    TreeDelegate, TreeEvent, TreeNode, TreeState,
+    ActionButton, EditorTab, EditorTabStrip, LazyTree, StatusBarWidget, ToolWindowHeader,
+    ToolbarButton, TreeDelegate, TreeEvent, TreeNode, TreeState,
 };
 
 fn setup(cx: &mut TestAppContext) {
@@ -384,6 +385,86 @@ async fn tree_speed_search_selects_and_highlights(cx: &mut TestAppContext) {
         window.press("escape", cx);
         assert_eq!(tree.read(cx).query(), "");
         assert!(tree.read(cx).matches(&"a2x".into()).is_empty());
+    })
+    .unwrap();
+}
+
+struct HeaderWithMenus {
+    title_built: Rc<Cell<usize>>,
+    options_built: Rc<Cell<usize>>,
+    title_clicks: Rc<Cell<usize>>,
+}
+
+impl Render for HeaderWithMenus {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let title_built = self.title_built.clone();
+        let options_built = self.options_built.clone();
+        let title_clicks = self.title_clicks.clone();
+        div().size_full().child(
+            ToolWindowHeader::new("header", "Project")
+                .on_title_click(move |_, _, _| title_clicks.set(title_clicks.get() + 1))
+                .title_menu(move |menu, _, _| {
+                    title_built.set(title_built.get() + 1);
+                    menu.item(PopupMenuItem::new("Project").checked(true))
+                })
+                .options_menu(move |menu, _, _| {
+                    options_built.set(options_built.get() + 1);
+                    menu.item(PopupMenuItem::new("Expand All"))
+                })
+                .action(ActionButton::new("hide", icons::general::HIDE).tooltip("Hide")),
+        )
+    }
+}
+
+#[gpui_kit::test]
+async fn header_title_and_options_open_popup_menus(cx: &mut TestAppContext) {
+    setup(cx);
+    let title_built = Rc::new(Cell::new(0));
+    let options_built = Rc::new(Cell::new(0));
+    let title_clicks = Rc::new(Cell::new(0));
+    let (handle, _) = open(cx, {
+        let (title_built, options_built, title_clicks) = (
+            title_built.clone(),
+            options_built.clone(),
+            title_clicks.clone(),
+        );
+        move |_, _| HeaderWithMenus {
+            title_built,
+            options_built,
+            title_clicks,
+        }
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find_all_by_role(Role::Menu).is_empty());
+        window.click("tool-window-options", cx);
+        window.render_frame(cx);
+        assert_eq!(options_built.get(), 1, "the options menu is built on open");
+        assert_eq!(window.find_all_by_role(Role::Menu).len(), 1);
+        assert!(window.try_find_by_label("Expand All").is_some());
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.press("escape", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.find_all_by_role(Role::Menu).is_empty(),
+            "Escape closes the menu"
+        );
+        window.click("tool-window-title", cx);
+        window.render_frame(cx);
+        assert_eq!(title_clicks.get(), 1);
+        assert_eq!(title_built.get(), 1, "the title menu is built on open");
+        assert!(window.try_find_by_label("Project").is_some());
     })
     .unwrap();
 }

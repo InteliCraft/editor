@@ -3,11 +3,18 @@
 use std::rc::Rc;
 
 use gpui_kit::IntoElement;
+use gpui_kit::base::Selectable;
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ClickEvent, ElementId, FontWeight, SharedString, Window, div};
+use gpui_kit::{
+    Anchor, AnyElement, App, ClickEvent, Context, ElementId, FontWeight, SharedString, Window, div,
+};
+use gpui_kit::{Role, TestSupportExt as _};
 use ij_assets::{IjIcon, icons};
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_radius};
 
+use crate::action_button::ActionButton;
+use crate::menu::{MenuBuilder, menu_popover};
 use crate::style::ui_font_size;
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -99,6 +106,55 @@ impl RenderOnce for HeaderTab {
     }
 }
 
+/// The header's title and its dropdown chevron: the trigger of the title
+/// menu.
+#[derive(IntoElement)]
+struct HeaderTitle {
+    title: SharedString,
+    dropdown: bool,
+    open: bool,
+    on_click: Option<ClickHandler>,
+}
+
+impl Selectable for HeaderTitle {
+    fn selected(mut self, selected: bool) -> Self {
+        self.open = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.open
+    }
+}
+
+impl RenderOnce for HeaderTitle {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let clickable = self.dropdown || self.on_click.is_some();
+        div()
+            .id("tool-window-title")
+            .test_support()
+            .when(clickable, |this| this.role(Role::Button))
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_none()
+            .when(clickable, |this| this.cursor_pointer())
+            .when_some(self.on_click, |this, handler| {
+                this.on_click(move |event, window, cx| handler(event, window, cx))
+            })
+            .child(self.title)
+            .when(self.dropdown, |this| {
+                this.child(IjIcon::new(icons::general::CHEVRON_DOWN))
+            })
+    }
+}
+
+/// An entry of the header's right toolbar.
+enum HeaderAction {
+    Element(AnyElement),
+    Options(MenuBuilder),
+}
+
 /// The header of a tool window (`ToolWindowHeader`): a bold title, an
 /// optional title dropdown chevron, optional content tabs, and a row of
 /// [`ActionButton`](crate::ActionButton)s on the right.
@@ -119,7 +175,9 @@ pub struct ToolWindowHeader {
     title_dropdown: bool,
     active: bool,
     tabs: Vec<HeaderTab>,
-    actions: Vec<AnyElement>,
+    actions: Vec<HeaderAction>,
+    on_title_click: Option<ClickHandler>,
+    title_menu: Option<MenuBuilder>,
 }
 
 impl ToolWindowHeader {
@@ -132,6 +190,8 @@ impl ToolWindowHeader {
             active: false,
             tabs: Vec::new(),
             actions: Vec::new(),
+            on_title_click: None,
+            title_menu: None,
         }
     }
 
@@ -156,13 +216,46 @@ impl ToolWindowHeader {
 
     /// Adds an element, normally an `ActionButton`, to the right toolbar.
     pub fn action(mut self, action: impl IntoElement) -> Self {
-        self.actions.push(action.into_any_element());
+        self.actions
+            .push(HeaderAction::Element(action.into_any_element()));
+        self
+    }
+
+    /// Runs `handler` when the title (or its chevron) is clicked.
+    pub fn on_title_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_title_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// Opens a popup menu under the title on click, as the Project tool
+    /// window's title switches between views. It is built each time it
+    /// opens, and implies [`Self::title_dropdown`].
+    pub fn title_menu(
+        mut self,
+        builder: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    ) -> Self {
+        self.title_dropdown = true;
+        self.title_menu = Some(Rc::new(builder));
+        self
+    }
+
+    /// Adds the Options button (⋮, id `tool-window-options`) to the right
+    /// toolbar at this position. It opens a popup menu built by `builder`
+    /// each time, and looks pressed while the menu is open.
+    pub fn options_menu(
+        mut self,
+        builder: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    ) -> Self {
+        self.actions.push(HeaderAction::Options(Rc::new(builder)));
         self
     }
 }
 
 impl RenderOnce for ToolWindowHeader {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = *cx.ij_tokens().tool_window();
         let foreground = cx.ij_tokens().text().foreground();
         let label = tokens.header_label_insets();
@@ -175,6 +268,39 @@ impl RenderOnce for ToolWindowHeader {
         let active = self.active;
         let islands = cx.ij_tokens().island().enabled();
         let island_radius = ij_radius(cx.ij_tokens().island().arc(), cx);
+        let title = HeaderTitle {
+            title: self.title,
+            dropdown: self.title_dropdown,
+            open: false,
+            on_click: self.on_title_click,
+        };
+        let title = match self.title_menu {
+            Some(builder) => menu_popover(
+                "tool-window-title".into(),
+                Anchor::TopLeft,
+                title,
+                builder,
+                window,
+                cx,
+            )
+            .into_any_element(),
+            None => title.into_any_element(),
+        };
+        let actions: Vec<AnyElement> = self
+            .actions
+            .into_iter()
+            .map(|action| match action {
+                HeaderAction::Element(element) => element,
+                HeaderAction::Options(builder) => {
+                    ActionButton::new("tool-window-options", icons::general::MORE_VERTICAL)
+                        .tooltip("Options")
+                        .popup_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                            builder(menu, window, cx)
+                        })
+                        .into_any_element()
+                }
+            })
+            .collect();
         div()
             .id(self.id)
             .flex()
@@ -203,10 +329,7 @@ impl RenderOnce for ToolWindowHeader {
                     // The New UI draws the tool window title in bold; with
                     // Inter that is the semibold face.
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.title)
-                    .when(self.title_dropdown, |this| {
-                        this.child(IjIcon::new(icons::general::CHEVRON_DOWN))
-                    }),
+                    .child(title),
             )
             .when(!self.tabs.is_empty(), |this| {
                 this.child(
@@ -232,7 +355,7 @@ impl RenderOnce for ToolWindowHeader {
                     .flex_none()
                     .pl(ij_px(toolbar.left, cx))
                     .pr(ij_px(toolbar.right, cx))
-                    .children(self.actions),
+                    .children(actions),
             )
     }
 }

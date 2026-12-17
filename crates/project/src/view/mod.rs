@@ -59,6 +59,7 @@ pub struct ProjectView {
     header_visible: bool,
     pending_reveal: Option<PathBuf>,
     expanding_all: bool,
+    always_select_opened: bool,
     dialog: Option<dialogs::NameDialog>,
     _subscriptions: Vec<Subscription>,
 }
@@ -104,6 +105,7 @@ impl ProjectView {
             header_visible: true,
             pending_reveal: None,
             expanding_all: false,
+            always_select_opened: false,
             dialog: None,
             _subscriptions: subscriptions,
         };
@@ -258,6 +260,24 @@ impl ProjectView {
             tree.delegate_mut().set_show_excluded(show);
             tree.refresh(cx);
         });
+    }
+
+    /// Whether excluded folders are shown.
+    pub fn shows_excluded(&self, cx: &App) -> bool {
+        self.tree.read(cx).delegate().shows_excluded()
+    }
+
+    /// Whether "Always Select Opened File" is on: the host should reveal
+    /// the file of the active editor whenever it changes
+    /// (`ProjectView.AutoscrollFromSource`).
+    pub fn always_select_opened(&self) -> bool {
+        self.always_select_opened
+    }
+
+    /// Turns "Always Select Opened File" on or off.
+    pub fn set_always_select_opened(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.always_select_opened = on;
+        cx.notify();
     }
 
     fn on_tree_event(
@@ -447,6 +467,16 @@ impl ProjectView {
             "ExpandAll" => self.expand_all(cx),
             "CollapseAll" => self.collapse_all(cx),
             "SelectInProjectView" => cx.emit(ProjectViewEvent::SelectOpenedFile),
+            "ProjectView.ShowExcludedFiles" => {
+                let show = !self.shows_excluded(cx);
+                self.set_show_excluded(show, cx);
+            }
+            "ProjectView.AutoscrollFromSource" => {
+                let on = !self.always_select_opened;
+                self.set_always_select_opened(on, cx);
+            }
+            // The Project pane is the only one, and already shown.
+            "ProjectView.SelectPane.Project" => {}
             _ => cx.propagate(),
         }
     }
@@ -461,8 +491,12 @@ impl ProjectView {
                 .action(action)
                 .on_click(move |_, window, cx| window.focus(&focus, cx))
         };
+        let title_focus = focus.clone();
+        let options_focus = focus.clone();
+        let show_excluded = self.shows_excluded(cx);
+        let always_select_opened = self.always_select_opened;
         ToolWindowHeader::new("project-header", "Project")
-            .title_dropdown(true)
+            .title_menu(move |menu, _, _| Self::pane_menu(menu, title_focus.clone()))
             .active(active)
             .action(button(
                 "project-select-opened",
@@ -479,15 +513,65 @@ impl ProjectView {
                 icons::general::COLLAPSE_ALL,
                 "CollapseAll",
             ))
-            .action(
-                ActionButton::new("project-options", icons::general::MORE_VERTICAL)
-                    .tooltip("Options"),
-            )
+            .options_menu(move |menu, _, _| {
+                Self::options_menu(
+                    menu,
+                    options_focus.clone(),
+                    show_excluded,
+                    always_select_opened,
+                )
+            })
             .action(
                 ActionButton::new("project-hide", icons::general::HIDE)
                     .tooltip("Hide")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ProjectViewEvent::Hide))),
             )
+    }
+
+    /// The title dropdown: the Project view's panes (`ProjectViewImpl`'s
+    /// pane selector). Only "Project" exists here.
+    fn pane_menu(menu: PopupMenu, focus: FocusHandle) -> PopupMenu {
+        let run = |id: &'static str| RunAction::new(id).boxed_clone();
+        menu.action_context(focus)
+            .menu_with_check("Project", true, run("ProjectView.SelectPane.Project"))
+            .menu_with_check_and_disabled(
+                "Project Files",
+                false,
+                run("ProjectView.SelectPane.ProjectFiles"),
+                true,
+            )
+            .menu_with_check_and_disabled(
+                "Open Files",
+                false,
+                run("ProjectView.SelectPane.OpenFiles"),
+                true,
+            )
+    }
+
+    /// The Options (⋮) menu of the header (`ProjectViewImpl` gear actions).
+    fn options_menu(
+        menu: PopupMenu,
+        focus: FocusHandle,
+        show_excluded: bool,
+        always_select_opened: bool,
+    ) -> PopupMenu {
+        let run = |id: &'static str| RunAction::new(id).boxed_clone();
+        menu.action_context(focus)
+            .menu("Expand All", run("ExpandAll"))
+            .menu("Collapse All", run("CollapseAll"))
+            .separator()
+            .menu_with_check(
+                "Show Excluded Files",
+                show_excluded,
+                run("ProjectView.ShowExcludedFiles"),
+            )
+            .menu_with_check(
+                "Always Select Opened File",
+                always_select_opened,
+                run("ProjectView.AutoscrollFromSource"),
+            )
+            .separator()
+            .menu_with_disabled("Group Tabs…", run("ProjectView.GroupTabs"), true)
     }
 
     fn context_menu(

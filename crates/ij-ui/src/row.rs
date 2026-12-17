@@ -6,16 +6,67 @@ use std::rc::Rc;
 use gpui_kit::IntoElement;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, HighlightStyle, Hsla, SharedString, StyledText, Window,
-    div,
+    AnyElement, App, ClickEvent, ElementId, FontWeight, HighlightStyle, Hsla, SharedString,
+    StyledText, UnderlineStyle, Window, div,
 };
 use ij_assets::{IconKey, IconSize, IjIcon, icons};
 use ij_theme::tokens::RowTokens;
-use ij_theme::{ActiveIjTheme as _, ij_px, ij_radius};
+use ij_theme::{ActiveIjTheme as _, IjColor, IjTokens, ij_px, ij_radius};
 
 use crate::style::ui_font_size;
 
 type ToggleHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// How a row's main text is painted, as IntelliJ's tree and list renderers
+/// color a node by its state (`SimpleTextAttributes`, `FileStatus`).
+///
+/// Each style resolves to theme tokens, so call sites never name a color.
+/// The secondary text keeps the info color whatever the style.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RowTextStyle {
+    /// The row foreground.
+    #[default]
+    Normal,
+    /// Grayed text (`SimpleTextAttributes.GRAYED_ATTRIBUTES`).
+    Dim,
+    /// An ignored file: `FILESTATUS_IDEA_FILESTATUS_IGNORED`.
+    Ignored,
+    /// An excluded folder. IntelliJ paints it in the ignored color too.
+    Excluded,
+    /// A file with problems: the row foreground with the wavy
+    /// `FILESTATUS_ERRORS` underline.
+    Error,
+    /// A modified file: `FILESTATUS_MODIFIED`.
+    Modified,
+    /// An added file: `FILESTATUS_ADDED`.
+    Added,
+    /// An unversioned file: `FILESTATUS_UNKNOWN`.
+    Unversioned,
+}
+
+impl RowTextStyle {
+    /// The text color, or `None` to keep the row foreground.
+    pub fn foreground(self, tokens: &IjTokens) -> Option<IjColor> {
+        let status = tokens.file_status();
+        match self {
+            Self::Normal | Self::Error => None,
+            Self::Dim => Some(tokens.text().info_foreground()),
+            Self::Ignored | Self::Excluded => Some(status.ignored()),
+            Self::Modified => Some(status.modified()),
+            Self::Added => Some(status.added()),
+            Self::Unversioned => Some(status.unknown()),
+        }
+    }
+
+    /// The color of a wavy underline, if the style draws one.
+    pub fn wavy_underline(self, tokens: &IjTokens) -> Option<IjColor> {
+        match self {
+            Self::Error => Some(tokens.file_status().errors_effect_color()),
+            _ => None,
+        }
+    }
+}
 
 /// What rows of lists and trees share.
 struct RowContent {
@@ -26,6 +77,8 @@ struct RowContent {
     selected: bool,
     focused: bool,
     hovered: bool,
+    bold: bool,
+    style: RowTextStyle,
     matches: Vec<Range<usize>>,
     trailing: Option<AnyElement>,
 }
@@ -40,6 +93,8 @@ impl RowContent {
             selected: false,
             focused: true,
             hovered: false,
+            bold: false,
+            style: RowTextStyle::Normal,
             matches: Vec::new(),
             trailing: None,
         }
@@ -64,8 +119,27 @@ impl RowContent {
         }
     }
 
-    /// The label: the text, then the secondary text in the info color, with
-    /// speed search matches highlighted (`SpeedSearchUtil`).
+    /// The main text's own style: bold and the [`RowTextStyle`].
+    fn text_highlight(&self, cx: &App) -> HighlightStyle {
+        let tokens = cx.ij_tokens();
+        HighlightStyle {
+            color: self.style.foreground(tokens).map(Into::into),
+            font_weight: self.bold.then_some(FontWeight::SEMIBOLD),
+            underline: self
+                .style
+                .wavy_underline(tokens)
+                .map(|color| UnderlineStyle {
+                    thickness: ij_px(tokens.file_status().wave_thickness(), cx),
+                    color: Some(color.into()),
+                    wavy: true,
+                }),
+            ..HighlightStyle::default()
+        }
+    }
+
+    /// The label: the text in its style, then the secondary text in the
+    /// info color, with speed search matches highlighted
+    /// (`SpeedSearchUtil`).
     fn label(&self, cx: &App) -> StyledText {
         let text_tokens = cx.ij_tokens().text();
         let match_style = HighlightStyle {
@@ -73,12 +147,28 @@ impl RowContent {
             color: Some(text_tokens.search_match_foreground().into()),
             ..HighlightStyle::default()
         };
-        let mut highlights: Vec<(Range<usize>, HighlightStyle)> = self
+        let base = self.text_highlight(cx);
+        // Highlights must be sorted and disjoint: split the main text at the
+        // matches, which keep the base weight and underline.
+        let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+        let mut cursor = 0;
+        for range in self
             .matches
             .iter()
             .filter(|range| range.end <= self.text.len() && range.start < range.end)
-            .map(|range| (range.clone(), match_style))
-            .collect();
+        {
+            if range.start < cursor {
+                continue;
+            }
+            if cursor < range.start {
+                highlights.push((cursor..range.start, base));
+            }
+            highlights.push((range.clone(), base.highlight(match_style)));
+            cursor = range.end;
+        }
+        if cursor < self.text.len() {
+            highlights.push((cursor..self.text.len(), base));
+        }
         let text = match &self.secondary {
             Some(secondary) => {
                 let start = self.text.len() + 1;
@@ -159,6 +249,18 @@ macro_rules! row_builders {
         /// Pins the hover look.
         pub fn hovered(mut self, hovered: bool) -> Self {
             self.content.hovered = hovered;
+            self
+        }
+
+        /// Draws the main text bold, as IntelliJ shows a project root.
+        pub fn bold(mut self, bold: bool) -> Self {
+            self.content.bold = bold;
+            self
+        }
+
+        /// Paints the main text in a semantic style, such as a file status.
+        pub fn text_style(mut self, style: RowTextStyle) -> Self {
+            self.content.style = style;
             self
         }
 
@@ -380,5 +482,32 @@ mod tests {
         let nested = TreeGeometry::new(&tokens, 2);
         assert_eq!(nested.control_offset, 38);
         assert_eq!(nested.renderer_offset, 57);
+    }
+
+    #[test]
+    fn row_text_styles_resolve_to_file_status_tokens() {
+        let themes = IjThemes::builtin().unwrap();
+        for kind in [IjThemeKind::IslandsDark, IjThemeKind::IslandsLight] {
+            let tokens = themes.get(kind).tokens(IjDensity::Default);
+            let status = tokens.file_status();
+            let fg = |style: RowTextStyle| style.foreground(tokens);
+            assert_eq!(fg(RowTextStyle::Normal), None);
+            assert_eq!(fg(RowTextStyle::Dim), Some(tokens.text().info_foreground()));
+            assert_eq!(fg(RowTextStyle::Ignored), Some(status.ignored()));
+            assert_eq!(
+                fg(RowTextStyle::Excluded),
+                Some(status.ignored()),
+                "excluded folders use the ignored color"
+            );
+            assert_eq!(fg(RowTextStyle::Modified), Some(status.modified()));
+            assert_eq!(fg(RowTextStyle::Added), Some(status.added()));
+            assert_eq!(fg(RowTextStyle::Unversioned), Some(status.unknown()));
+            assert_eq!(fg(RowTextStyle::Error), None, "errors keep the text color");
+            assert_eq!(
+                RowTextStyle::Error.wavy_underline(tokens),
+                Some(status.errors_effect_color())
+            );
+            assert_eq!(RowTextStyle::Ignored.wavy_underline(tokens), None);
+        }
     }
 }

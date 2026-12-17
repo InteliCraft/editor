@@ -9,10 +9,13 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
 use gpui_kit::{
     Action as _, AnyWindowHandle, AppContext as _, Bounds, Entity, TestAppContext, WindowBounds,
     WindowOptions, px, size,
 };
+use gpui_kit::{MouseButton, Role};
+use ij_ui::RowTextStyle;
 use project::{Project, ProjectNode, ProjectView, ProjectViewEvent, VfsEvent};
 
 struct Fixture {
@@ -24,6 +27,19 @@ struct Fixture {
 }
 
 async fn open(cx: &mut TestAppContext) -> Fixture {
+    open_with(
+        cx,
+        &[
+            "Cargo.toml",
+            "crates/core/src/lib.rs",
+            "crates/core/Cargo.toml",
+            "main.rs",
+        ],
+    )
+    .await
+}
+
+async fn open_with(cx: &mut TestAppContext, files: &[&str]) -> Fixture {
     // The file watcher's thread wakes the executor.
     cx.executor().allow_parking();
     cx.update(|cx| {
@@ -34,12 +50,7 @@ async fn open(cx: &mut TestAppContext) -> Fixture {
     });
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    for file in [
-        "Cargo.toml",
-        "crates/core/src/lib.rs",
-        "crates/core/Cargo.toml",
-        "main.rs",
-    ] {
+    for file in files {
         let path = root.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, "").unwrap();
@@ -231,4 +242,61 @@ async fn new_file_creates_reveals_and_opens(cx: &mut TestAppContext) {
     assert!(file.is_file());
     assert_eq!(fixture.opened.next().await, Some(file.clone()));
     assert!(visible(&fixture, cx).contains(&file));
+}
+
+#[gpui_kit::test]
+async fn the_root_is_bold_and_excluded_folders_are_dimmed(cx: &mut TestAppContext) {
+    let fixture = open_with(cx, &["Cargo.toml", "src/main.rs", "target/debug/app"]).await;
+    let root = fixture.root.clone();
+    fixture.view.read_with(cx, |view, cx| {
+        let tree = view.tree().read(cx);
+        let node = |path: &Path| tree.node(&ProjectNode::path(path)).cloned().unwrap();
+        assert!(
+            node(&root).is_bold(),
+            "IntelliJ shows the project root bold"
+        );
+        assert!(!node(&root.join("src")).is_bold());
+        assert_eq!(node(&root.join("src")).style(), RowTextStyle::Normal);
+        assert_eq!(node(&root.join("target")).style(), RowTextStyle::Excluded);
+    });
+}
+
+#[gpui_kit::test]
+async fn the_header_menus_open_and_toggle_excluded_files(cx: &mut TestAppContext) {
+    let fixture = open_with(cx, &["Cargo.toml", "src/main.rs", "target/debug/app"]).await;
+    let target = fixture.root.join("target");
+    assert!(visible(&fixture, cx).contains(&target));
+
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("tool-window-options", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_all_by_role(Role::Menu).len(), 1);
+        let item = window.find_by_label("Show Excluded Files");
+        assert_eq!(item.checked(), Some(true));
+        let at = item.bounds().center();
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        !visible(&fixture, cx).contains(&target),
+        "Show Excluded Files is a toggle"
+    );
+    assert!(
+        !fixture
+            .view
+            .read_with(cx, |view, cx| view.shows_excluded(cx))
+    );
+
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("tool-window-title", cx);
+        window.render_frame(cx);
+        assert!(window.try_find_by_label("Project Files").is_some());
+        assert!(window.try_find_by_label("Open Files").is_some());
+    })
+    .unwrap();
 }

@@ -6,11 +6,16 @@ use std::rc::Rc;
 use actions::{ActionId, RunAction};
 use gpui_kit::IntoElement;
 use gpui_kit::base::Button as BaseButton;
+use gpui_kit::base::Selectable;
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::prelude::*;
-use gpui_kit::{Action as _, App, ClickEvent, ElementId, SharedString, Window, div};
+use gpui_kit::{
+    Action as _, Anchor, AnyElement, App, ClickEvent, Context, ElementId, SharedString, Window, div,
+};
 use ij_assets::{IconKey, IconSize, IjIcon};
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_radius};
 
+use crate::menu::{MenuBuilder, menu_popover};
 use crate::style::{ButtonLook, Highlight, apply_look};
 use crate::tooltip::IjTooltip;
 
@@ -44,6 +49,7 @@ pub struct ActionButton {
     disabled: bool,
     highlight: Highlight,
     on_click: Option<ClickHandler>,
+    popup_menu: Option<(Anchor, MenuBuilder)>,
 }
 
 impl ActionButton {
@@ -60,6 +66,7 @@ impl ActionButton {
             disabled: false,
             highlight: Highlight::None,
             on_click: None,
+            popup_menu: None,
         }
     }
 
@@ -116,10 +123,55 @@ impl ActionButton {
         self.on_click = Some(Rc::new(handler));
         self
     }
+
+    /// Opens a popup menu below the button on click, built by `builder`
+    /// each time it opens. The button keeps its pressed look while the menu
+    /// is open (`ActionButton` with a popup group, `isPopupShowing`).
+    pub fn popup_menu(
+        self,
+        builder: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    ) -> Self {
+        self.popup_menu_with_anchor(Anchor::TopLeft, builder)
+    }
+
+    /// [`Self::popup_menu`], with the menu's `anchor` corner placed at the
+    /// matching corner below the button: `Anchor::TopRight` for a button at
+    /// the right edge.
+    pub fn popup_menu_with_anchor(
+        mut self,
+        anchor: Anchor,
+        builder: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    ) -> Self {
+        self.popup_menu = Some((anchor, Rc::new(builder)));
+        self
+    }
+}
+
+impl Selectable for ActionButton {
+    fn selected(self, selected: bool) -> Self {
+        ActionButton::selected(self, selected)
+    }
+
+    fn is_selected(&self) -> bool {
+        self.selected
+    }
 }
 
 impl RenderOnce for ActionButton {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // A disabled button opens nothing.
+        match self.popup_menu.take().filter(|_| !self.disabled) {
+            Some((anchor, builder)) => {
+                let id = self.id.clone();
+                menu_popover(id, anchor, self, builder, window, cx).into_any_element()
+            }
+            None => self.render_button(cx),
+        }
+    }
+}
+
+impl ActionButton {
+    fn render_button(self, cx: &mut App) -> AnyElement {
         let tokens = cx.ij_tokens().action_button();
         let look = ButtonLook {
             hover: tokens.hover_background(),
@@ -182,6 +234,7 @@ impl RenderOnce for ActionButton {
                 .when(disabled, |this| this.opacity(DISABLED_ICON_OPACITY))
                 .child(IjIcon::new(self.icon).size(self.icon_size)),
         )
+        .into_any_element()
     }
 }
 

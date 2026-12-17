@@ -18,7 +18,7 @@ use gpui_kit::{IntoElement, Role, TestSupportExt as _};
 use ij_assets::{IconKey, IjIcon, icons};
 use ij_theme::{ActiveIjTheme as _, ij_px};
 
-use crate::row::TreeRow;
+use crate::row::{RowTextStyle, TreeRow};
 use crate::style::{padding, ui_font_size};
 
 /// The key context of a focused [`LazyTree`].
@@ -47,6 +47,8 @@ pub struct TreeNode {
     label: SharedString,
     icon: Option<IconKey>,
     secondary: Option<SharedString>,
+    bold: bool,
+    style: RowTextStyle,
 }
 
 impl TreeNode {
@@ -56,6 +58,8 @@ impl TreeNode {
             label: label.into(),
             icon: None,
             secondary: None,
+            bold: false,
+            style: RowTextStyle::Normal,
         }
     }
 
@@ -71,9 +75,41 @@ impl TreeNode {
         self
     }
 
+    /// Draws the label bold, as IntelliJ shows a project root.
+    pub fn bold(mut self, bold: bool) -> Self {
+        self.bold = bold;
+        self
+    }
+
+    /// Paints the label in a semantic style, such as a file status.
+    pub fn text_style(mut self, style: RowTextStyle) -> Self {
+        self.style = style;
+        self
+    }
+
     /// The label.
     pub fn label(&self) -> &SharedString {
         &self.label
+    }
+
+    /// The secondary text, if any.
+    pub fn secondary_text(&self) -> Option<&SharedString> {
+        self.secondary.as_ref()
+    }
+
+    /// The icon, if any.
+    pub fn icon_key(&self) -> Option<IconKey> {
+        self.icon
+    }
+
+    /// Whether the label is bold.
+    pub fn is_bold(&self) -> bool {
+        self.bold
+    }
+
+    /// The label's text style.
+    pub fn style(&self) -> RowTextStyle {
+        self.style
     }
 }
 
@@ -307,6 +343,11 @@ impl<D: TreeDelegate> TreeState<D> {
             }
         }
         cx.notify();
+    }
+
+    /// How `node` is shown, if it is visible.
+    pub fn node(&self, node: &D::NodeId) -> Option<&TreeNode> {
+        self.row_index(node).map(|ix| &self.rows[ix].node)
     }
 
     /// The byte ranges of `node`'s label that match the speed search query.
@@ -642,6 +683,8 @@ impl<D: TreeDelegate> RenderOnce for LazyTree<D> {
                         .expanded(expanded)
                         .selected(selected)
                         .focused(focused)
+                        .bold(row.node.bold)
+                        .text_style(row.node.style)
                         .matches(matches)
                         .on_toggle(move |_, _, cx| {
                             toggle_entity.update(cx, |state, cx| state.toggle(&toggle_id, cx));

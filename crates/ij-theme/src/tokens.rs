@@ -1161,6 +1161,27 @@ token_group! {
     }
 }
 
+token_group! {
+    /// VCS file-status colors (`FileStatus`) that trees and lists paint
+    /// file names in. They are editor color scheme keys upstream.
+    FileStatusTokens {
+        /// `FILESTATUS_ADDED`.
+        added: IjColor,
+        /// `FILESTATUS_MODIFIED`.
+        modified: IjColor,
+        /// `FILESTATUS_IDEA_FILESTATUS_IGNORED`: ignored files, and excluded
+        /// folders in the Project view.
+        ignored: IjColor,
+        /// `FILESTATUS_UNKNOWN`: unversioned files.
+        unknown: IjColor,
+        /// The `EFFECT_COLOR` of the `FILESTATUS_ERRORS` attributes: the wavy
+        /// underline of files with problems.
+        errors_effect_color: IjColor,
+        /// The thickness of that wavy underline.
+        wave_thickness: i32,
+    }
+}
+
 /// Every token group of one theme at one density.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IjTokens {
@@ -1189,6 +1210,9 @@ pub struct IjTokens {
     project_color: ProjectColorTokens,
     welcome: WelcomeTokens,
     code_editor: CodeEditorTokens,
+    file_status: FileStatusTokens,
+    search_everywhere: SearchEverywhereTokens,
+    settings: SettingsTokens,
 }
 
 macro_rules! group_readers {
@@ -1246,6 +1270,9 @@ impl IjTokens {
             project_color: source.project_color(),
             welcome: source.welcome(),
             code_editor: source.code_editor(),
+            file_status: source.file_status(),
+            search_everywhere: source.search_everywhere(),
+            settings: source.settings(),
         }
     }
 
@@ -1306,6 +1333,12 @@ impl IjTokens {
         welcome: WelcomeTokens,
         /// The code editor: gutter, inspection widget, editor defaults.
         code_editor: CodeEditorTokens,
+        /// VCS file-status colors of tree and list text.
+        file_status: FileStatusTokens,
+        /// The Search Everywhere popup.
+        search_everywhere: SearchEverywhereTokens,
+        /// The Settings dialog.
+        settings: SettingsTokens,
     }
 }
 
@@ -2038,6 +2071,31 @@ impl Source<'_> {
         }
     }
 
+    /// `FileStatus` colors are editor scheme keys (`FILESTATUS_<id>`,
+    /// `platform/core-api/src/com/intellij/openapi/vcs/FileStatusFactory`);
+    /// the defaults are the Default and Darcula scheme values.
+    fn file_status(&self) -> FileStatusTokens {
+        let scheme = |key: &str, light: u32, dark: u32| {
+            self.scheme
+                .and_then(|scheme| scheme.color(key))
+                .unwrap_or_else(|| self.pick(light, dark))
+        };
+        FileStatusTokens {
+            added: scheme("FILESTATUS_ADDED", 0x0A7700, 0x629755),
+            modified: scheme("FILESTATUS_MODIFIED", 0x0032A0, 0x6897BB),
+            ignored: scheme("FILESTATUS_IDEA_FILESTATUS_IGNORED", 0x727238, 0x848504),
+            unknown: scheme("FILESTATUS_UNKNOWN", 0x993300, 0xD1675A),
+            errors_effect_color: self
+                .scheme
+                .and_then(|scheme| scheme.attributes("FILESTATUS_ERRORS"))
+                .and_then(|attributes| attributes.effect_color())
+                .unwrap_or_else(|| self.pick(0xFF0000, 0xBC3F3C)),
+            // `EffectPainter.WAVE_UNDERSCORE` paints a 1px wave
+            // (`platform/platform-api/src/com/intellij/ui/paint/EffectPainter.java`).
+            wave_thickness: 1,
+        }
+    }
+
     fn project_color(&self) -> ProjectColorTokens {
         // `RecentProjectColorPalette.mainToolbarGradientStartColors` and
         // `ProjectIconPalette.gradients`: (light, dark) defaults.
@@ -2149,6 +2207,236 @@ impl Source<'_> {
             dsl_row_gap: 6,
             dsl_group_gap: 20,
             dsl_label_gap: 6,
+        }
+    }
+}
+
+token_group! {
+    /// The Search Everywhere popup (`BigPopupUI`, `SePopupContentPane`,
+    /// `SENewUIHeaderView`): JBUI `BigPopup`, `ComplexPopup` and the
+    /// `TabbedPane` keys of its tab header.
+    SearchEverywhereTokens {
+        /// The popup's minimum width: the `search.everywhere.new.minimum.width`
+        /// registry default, 700 (`SePopupContentPane.minWidth`).
+        min_width: i32,
+        /// JBUI `BigPopup.maxListHeight()`: 600.
+        max_list_height: i32,
+        /// `ComplexPopup.Header.background`, default the popup background.
+        header_background: IjColor,
+        /// `SearchEverywhere.Header.insets` (JBUI `BigPopup.headerBorder`),
+        /// default the left and right of `ComplexPopup.Header.insets`
+        /// (13,20,11,15).
+        header_insets: IjInsets,
+        /// The line under the header and the search field:
+        /// `CustomFrameDecorations.separatorForeground()`, which is
+        /// `Separator.separatorColor`, default `JBColor(0xCDCDCD, 0x515151)`.
+        separator_color: IjColor,
+        /// `TabbedPane.tabHeight`, default 32 (JBUI `TabbedPane.TAB_HEIGHT`).
+        tab_height: i32,
+        /// `TabbedPane.tabInsets`, default 0,12 (JBUI `BigPopup.tabInsets`).
+        tab_insets: IjInsets,
+        /// `TabbedPane.tabSelectionHeight`, default 3 (JBUI
+        /// `TabbedPane.SELECTION_HEIGHT`): the underline of the selected tab.
+        tab_selection_height: i32,
+        /// `TabbedPane.tabSelectionArc`, default 0 (JBUI
+        /// `TabbedPane.SELECTION_ARC`): the underline's corner arc.
+        tab_selection_arc: i32,
+        /// `TabbedPane.underlineColor`, then `TabbedPane.selectedColor`,
+        /// default 0x4083C9 (JBUI `TabbedPane.ENABLED_SELECTED_COLOR`).
+        tab_underline_color: IjColor,
+        /// `TabbedPane.hoverColor`, default `Gray.xD9`.
+        tab_hover_color: IjColor,
+        /// `TabbedPane.foreground`, default the label foreground.
+        tab_foreground: IjColor,
+        /// `SearchEverywhere.Header.toolbarInsets`, default 2,18,2,9: around
+        /// the header's right-hand toolbar.
+        toolbar_insets: IjInsets,
+        /// `ComplexPopup.TextField.borderInsets`, default 0,12: outside the
+        /// search field's bottom line (`PopupUtil.createComplexPopupTextFieldBorder`).
+        text_field_border_insets: IjInsets,
+        /// `ComplexPopup.TextField.inputInsets`, default 6,2: inside the line.
+        text_field_input_insets: IjInsets,
+        /// `ExtendableSearchTextField.getPreferredSize`: at least 29 high.
+        text_field_min_height: i32,
+        /// `ExtendableTextComponent.Extension.getIconGap`: 5, between the
+        /// magnifier and the text.
+        text_field_icon_gap: i32,
+        /// `SearchEverywhere.SearchField.infoForeground`, default gray: the
+        /// hint at the end of the field.
+        text_field_info_foreground: IjColor,
+        /// `SearchEverywhere.List.separatorColor`, default `Gray.xDC`: the
+        /// line between result groups.
+        list_separator_color: IjColor,
+        /// `SearchEverywhere.List.separatorForeground`, default the disabled
+        /// label foreground (JBUI `BigPopup.listTitleLabelForeground`):
+        /// group titles and the "more" row.
+        list_title_foreground: IjColor,
+        /// `SimpleTextAttributes.STYLE_SMALLER`, `UIUtil.FontSize.SMALL`: two
+        /// points under the label font, for group titles and "more".
+        list_title_font_size_offset: i32,
+        /// The "more" row's `ipad`, `JBInsets.create(1, 7)`
+        /// (`SEResultsListFactory.createMoreRenderer`).
+        more_insets: IjInsets,
+        /// `SearchEverywhereUI.MULTIPLE_CONTRIBUTORS_ELEMENTS_LIMIT`: 15 rows
+        /// per group in a tab that mixes contributors.
+        multiple_contributors_limit: i32,
+        /// `SearchEverywhereUI.SINGLE_CONTRIBUTOR_ELEMENTS_LIMIT`: 30 rows in
+        /// a tab with one contributor.
+        single_contributor_limit: i32,
+    }
+}
+
+token_group! {
+    /// The Settings dialog (`SettingsDialog`, `SettingsEditor`,
+    /// `SettingsTreeView`, `ConfigurableEditor`) in a `DialogWrapper` of
+    /// the `COMPACT` style.
+    SettingsTokens {
+        /// `SettingsDialog`: the root pane's minimum size, 900×700.
+        dialog_size: IjSize,
+        /// The dialog title bar: `CustomHeader` `HEADER_HEIGHT_NORMAL` 40,
+        /// `HEADER_HEIGHT_COMPACT` 32 in compact mode.
+        title_height: i32,
+        /// `CustomHeader.H`: 12, the title bar's horizontal inset.
+        title_inset: i32,
+        /// `SidePanel.background`, default `JBColor(0xE6EBF0, 0x3E434C)`
+        /// (`UIUtil.SIDE_PANEL_BACKGROUND`): behind the search field and the
+        /// tree.
+        side_panel_background: IjColor,
+        /// `SettingsEditor`: `SPLITTER_PROPORTION_DEFAULT_VALUE`, 0.2 of the
+        /// width for the tree.
+        side_panel_proportion: f32,
+        /// The tree's minimum width, which the splitter's
+        /// `HONOR_THE_FIRST_MIN_SIZE` strategy keeps: the widest default
+        /// node ("Build, Execution, Deployment") with its indent and the
+        /// renderer's `empty(2, 10)` border, about 240.
+        side_panel_min_width: i32,
+        /// The search panel's `empty(7, 5, 6, 5)` (`SettingsEditor`).
+        search_insets: IjInsets,
+        /// The tree's `GradientViewport` top inset, 5 (`SettingsTreeView`).
+        tree_top_inset: i32,
+        /// The tree renderer's horizontal border, `empty(2, 10)`
+        /// (`SettingsTreeView.MyRenderer`).
+        tree_renderer_inset: i32,
+        /// The banner's `empty(11, 6, 0, 10)` in the non-centered layout
+        /// (`SettingsEditor.createHeaderPanel`).
+        banner_insets: IjInsets,
+        /// A breadcrumb's own horizontal padding: 10, which lines the first
+        /// crumb up with the page content (`Breadcrumbs` crumb insets).
+        crumb_inset: i32,
+        /// The page content's `empty(11, 16, 16, 16)` (`ConfigurableEditor`).
+        content_insets: IjInsets,
+        /// `DialogWrapper.southPanelDivider`, then `OnePixelDivider.background`,
+        /// default `JBColor.border()`: the line over the buttons.
+        south_divider_color: IjColor,
+        /// The south panel's `empty(8, 12)` in the `COMPACT` style
+        /// (`DialogWrapper.createSouthPanel`).
+        south_insets: IjInsets,
+        /// `DialogWrapper.BASE_BUTTON_GAP`: 12 between button outlines.
+        button_gap: i32,
+        /// Kotlin UI DSL `SpacingConfiguration.verticalComponentGap`: 6.
+        row_gap: i32,
+        /// Kotlin UI DSL `verticalMediumGap`: 20, between groups.
+        group_gap: i32,
+        /// Kotlin UI DSL `horizontalSmallGap`: 6, after a row label.
+        label_gap: i32,
+        /// Kotlin UI DSL `horizontalDefaultGap`: 16, the indent of a group's
+        /// rows under its title.
+        group_indent: i32,
+        /// The width of a combo box with `COLUMNS_SHORT` (18) columns of the
+        /// label font: about 200.
+        combo_width: i32,
+        /// `Table.gridColor`, default `JBColor(0xF0F0F0, 0x2B2B2B)`: the
+        /// keymap and plugins tables' row lines.
+        grid_color: IjColor,
+        /// `TableHeader.bottomSeparatorColor`, default the separator color.
+        header_separator_color: IjColor,
+    }
+}
+
+impl Source<'_> {
+    fn search_everywhere(&self) -> SearchEverywhereTokens {
+        let popup_background = self.color(
+            &["Popup.background"],
+            self.color(&["List.background"], self.pick(0xFFFFFF, 0x3C3F41)),
+        );
+        let complex_header = self.insets("ComplexPopup.Header.insets", IjInsets::new(13, 20, 11, 15));
+        SearchEverywhereTokens {
+            min_width: 700,
+            max_list_height: 600,
+            header_background: self.color(&["ComplexPopup.Header.background"], popup_background),
+            header_insets: self.insets(
+                "SearchEverywhere.Header.insets",
+                IjInsets::new(0, complex_header.left, 0, complex_header.right),
+            ),
+            separator_color: self.separator(),
+            tab_height: self.int("TabbedPane.tabHeight", 32),
+            tab_insets: self.insets("TabbedPane.tabInsets", IjInsets::new(0, 12, 0, 12)),
+            tab_selection_height: self.int("TabbedPane.tabSelectionHeight", 3),
+            tab_selection_arc: self.int("TabbedPane.tabSelectionArc", 0),
+            tab_underline_color: self.color(
+                &["TabbedPane.underlineColor", "TabbedPane.selectedColor"],
+                IjColor::from_rgb_u32(0x4083C9),
+            ),
+            tab_hover_color: self.color(&["TabbedPane.hoverColor"], IjColor::from_rgb_u32(0xD9D9D9)),
+            tab_foreground: self.color(&["TabbedPane.foreground"], self.label_foreground()),
+            toolbar_insets: self.insets(
+                "SearchEverywhere.Header.toolbarInsets",
+                IjInsets::new(2, 18, 2, 9),
+            ),
+            text_field_border_insets: self
+                .insets("ComplexPopup.TextField.borderInsets", IjInsets::new(0, 12, 0, 12)),
+            text_field_input_insets: self
+                .insets("ComplexPopup.TextField.inputInsets", IjInsets::new(6, 2, 6, 2)),
+            text_field_min_height: 29,
+            text_field_icon_gap: 5,
+            text_field_info_foreground: self.color(
+                &["SearchEverywhere.SearchField.infoForeground"],
+                IjColor::from_rgb_u32(0x808080),
+            ),
+            list_separator_color: self.color(
+                &["SearchEverywhere.List.separatorColor"],
+                IjColor::from_rgb_u32(0xDCDCDC),
+            ),
+            list_title_foreground: self.color(
+                &["SearchEverywhere.List.separatorForeground"],
+                self.label_disabled_foreground(),
+            ),
+            list_title_font_size_offset: -2,
+            more_insets: IjInsets::new(1, 7, 1, 7),
+            multiple_contributors_limit: 15,
+            single_contributor_limit: 30,
+        }
+    }
+
+    fn settings(&self) -> SettingsTokens {
+        let separator = self.separator();
+        SettingsTokens {
+            dialog_size: IjSize::new(900, 700),
+            title_height: self.density.pick(40, 32),
+            title_inset: 12,
+            side_panel_background: self
+                .color(&["SidePanel.background"], self.pick(0xE6EBF0, 0x3E434C)),
+            side_panel_proportion: 0.2,
+            side_panel_min_width: 240,
+            search_insets: IjInsets::new(7, 5, 6, 5),
+            tree_top_inset: 5,
+            tree_renderer_inset: 10,
+            banner_insets: IjInsets::new(11, 6, 0, 10),
+            crumb_inset: 10,
+            content_insets: IjInsets::new(11, 16, 16, 16),
+            south_divider_color: self.color(
+                &["DialogWrapper.southPanelDivider", "OnePixelDivider.background"],
+                self.border(),
+            ),
+            south_insets: IjInsets::new(8, 12, 8, 12),
+            button_gap: 12,
+            row_gap: 6,
+            group_gap: 20,
+            label_gap: 6,
+            group_indent: 16,
+            combo_width: 200,
+            grid_color: self.color(&["Table.gridColor"], self.pick(0xF0F0F0, 0x2B2B2B)),
+            header_separator_color: self.color(&["TableHeader.bottomSeparatorColor"], separator),
         }
     }
 }
@@ -2440,5 +2728,17 @@ mod tests {
             editor.empty_text_foreground(),
             dark.text().info_foreground()
         );
+    }
+
+    #[test]
+    fn file_status_colors_come_from_the_scheme() {
+        // The Islands Dark scheme overrides Darcula's file-status colors.
+        let dark = *dark().file_status();
+        assert_eq!(dark.ignored(), hex("#D69A6B"));
+        assert_eq!(dark.modified(), hex("#70AEFF"));
+        assert_eq!(dark.added(), hex("#73BD79"));
+        // The New UI Light scheme overrides Default's ignored color.
+        let light = *tokens("Islands Light", IjDensity::Default).file_status();
+        assert_eq!(light.ignored(), hex("#8C4F00"));
     }
 }

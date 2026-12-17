@@ -12,7 +12,7 @@
 //! | [`ToolWindowHeader`] | The title bar of a tool window. |
 //! | [`EditorTab`], [`EditorTabStrip`] | Editor tabs and their scrolling strip. |
 //! | [`Island`], [`IslandsFrame`] | The rounded areas of the Islands layout. |
-//! | [`ListRow`], [`TreeRow`] | List and tree rows. |
+//! | [`ListRow`], [`TreeRow`], [`RowTextStyle`] | List and tree rows and their text styles. |
 //! | [`LazyTree`], [`TreeState`], [`TreeDelegate`] | A virtualized tree with lazily loaded children. |
 //! | [`JbPopup`], [`PopupList`], [`PopupListRow`] | Popup surfaces and their rows. |
 //! | [`SearchField`] | A search text field around a gpui-kit `Input`. |
@@ -32,6 +32,7 @@
 mod action_button;
 mod editor_tab;
 mod island;
+mod menu;
 mod popup;
 mod row;
 mod search_field;
@@ -48,7 +49,7 @@ pub use action_button::ActionButton;
 pub use editor_tab::{EditorTab, EditorTabStrip};
 pub use island::{Island, IslandKind, IslandsFrame};
 pub use popup::{JbPopup, PopupList, PopupListRow};
-pub use row::{ListRow, TreeRow};
+pub use row::{ListRow, RowTextStyle, TreeRow};
 pub use search_field::SearchField;
 pub use separator::Separator;
 pub use status_bar::StatusBarWidget;
