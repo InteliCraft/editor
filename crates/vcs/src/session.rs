@@ -18,11 +18,12 @@ use ij_assets::icons;
 use workspace::{EditorItem, ToolWindowAnchor, ToolWindowDescriptor, Workspace};
 
 use crate::branch_popup;
+use crate::change_popup::ChangePopup;
 use crate::commit_view::CommitView;
 use crate::diff_view::{DiffRequest, DiffView};
 use crate::git::model::{ChangeKind, CommitId, FileChange};
 use crate::git::read;
-use crate::line_status::LineStatusTracker;
+use crate::line_status::{LineStatusEvent, LineStatusTracker};
 use crate::log_view::LogView;
 use crate::{Repository, RepositoryEvent, YOUR_VERSION};
 
@@ -109,6 +110,7 @@ pub struct VcsSession {
     tracker: Entity<LineStatusTracker>,
     commit: Entity<CommitView>,
     log: Entity<LogView>,
+    change_popup: Option<WeakEntity<ChangePopup>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -139,6 +141,7 @@ impl VcsSession {
             let log = cx.new(|cx| LogView::new(repository.clone(), window, cx));
             let subscriptions = vec![
                 cx.subscribe_in(&repository, window, Self::on_repository_event),
+                cx.subscribe_in(&tracker, window, Self::on_line_status_event),
                 cx.subscribe_in(&commit, window, Self::on_commit_event),
                 cx.subscribe_in(&log, window, Self::on_log_event),
             ];
@@ -148,6 +151,7 @@ impl VcsSession {
                 tracker,
                 commit,
                 log,
+                change_popup: None,
                 _subscriptions: subscriptions,
             }
         });
@@ -270,6 +274,61 @@ impl VcsSession {
                 self.show_change_diff(change, window, cx)
             }
         }
+    }
+
+    fn on_line_status_event(
+        &mut self,
+        _: &Entity<LineStatusTracker>,
+        event: &LineStatusEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let LineStatusEvent::MarkerClicked { range_ix, position } = event;
+        self.open_change_popup(*range_ix, *position, window, cx);
+    }
+
+    /// Opens the change popup of range `range_ix` of the active editor at
+    /// `position` (`LineStatusMarkerPopupPanel`), and returns its content.
+    pub fn open_change_popup(
+        &mut self,
+        range_ix: usize,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ChangePopup> {
+        let session = cx.entity().downgrade();
+        let tracker = self.tracker.clone();
+        let popup = cx.new(|cx| ChangePopup::new(tracker, session, range_ix, cx));
+        let focus = popup.read(cx).focus_handle(cx);
+        crate::overlay::open_anchored(position, popup.clone().into(), focus, window, cx);
+        self.change_popup = Some(popup.downgrade());
+        popup
+    }
+
+    /// The change popup opened last, while it exists.
+    pub fn change_popup(&self) -> Option<Entity<ChangePopup>> {
+        self.change_popup.as_ref()?.upgrade()
+    }
+
+    /// Show Diff from the change popup: the active editor's text against
+    /// `HEAD`, scrolled to change `range_ix`.
+    pub fn show_editor_diff(
+        &mut self,
+        range_ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tracker = self.tracker.read(cx);
+        let (Some(path), Some(current)) = (tracker.tracked_path(), tracker.current_text(cx)) else {
+            return;
+        };
+        let base = tracker.base().unwrap_or_default().to_owned();
+        let Some(relative) = self.repository.read(cx).relative(path) else {
+            return;
+        };
+        let request = DiffRequest::new(relative, "HEAD", YOUR_VERSION, move || Ok((base, current)))
+            .with_change(range_ix);
+        self.open_diff(request, window, cx);
     }
 
     fn on_log_event(
@@ -398,7 +457,11 @@ impl VcsSession {
         cx: &mut Context<Self>,
     ) -> Entity<branch_popup::BranchPopup> {
         let session = cx.entity().downgrade();
-        branch_popup::open(session, self.repository.clone(), window, cx)
+        let anchor = self
+            .workspace
+            .upgrade()
+            .and_then(|workspace| workspace.read(cx).vcs_widget_bounds());
+        branch_popup::open(session, self.repository.clone(), anchor, window, cx)
     }
 
     /// Push (Ctrl+Shift+K): the current branch to its upstream.

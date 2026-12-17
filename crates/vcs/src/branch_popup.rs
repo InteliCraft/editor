@@ -5,7 +5,6 @@
 
 use actions::{ActiveKeymap, display_shortcut};
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -672,42 +671,27 @@ impl Render for BranchPopup {
     }
 }
 
-/// Opens the popup for `repository` over `session`'s window, below the
-/// header, and returns its content.
+/// Opens the popup for `repository` under `anchor`, the header's VCS
+/// widget (`JBPopup.showUnderneathOf`), or under the header's left end
+/// when the widget has not been laid out; returns its content.
 pub fn open(
     session: WeakEntity<VcsSession>,
     repository: Entity<Repository>,
+    anchor: Option<gpui_kit::Bounds<gpui_kit::Pixels>>,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<BranchPopup> {
     let view = cx.new(|cx| BranchPopup::new(session, repository, window, cx));
     let tokens = cx.ij_tokens();
-    let top = ij_px(tokens.main_toolbar().height(), cx);
-    let vcs = *tokens.vcs();
-    let width = ij_px(
-        vcs.branch_popup_width() + vcs.popup_step_gap() + vcs.popup_step_width(),
-        cx,
-    );
-    let content = view.clone();
-    let focus = std::cell::Cell::new(true);
-    window.open_dialog(cx, move |dialog, window, cx| {
-        if focus.replace(false) {
-            let query = content.read(cx).query_input().clone();
-            query.update(cx, |query, cx| query.focus(window, cx));
-        }
-        // No frame of its own: the popup surfaces are drawn by the content,
-        // and the frame stays undimmed as for IntelliJ popups.
-        dialog
-            .w(width)
-            .margin_top(top)
-            .overlay(false)
-            .close_button(false)
-            .entrance(DialogEntrance::None)
-            .p_0()
-            .bg(gpui_kit::transparent_black())
-            .border_0()
-            .shadow_none()
-            .child(content.clone())
-    });
+    let offset = ij_px(tokens.vcs().branch_popup_offset(), cx);
+    let position = match anchor {
+        Some(widget) => gpui_kit::point(widget.left(), widget.bottom() + offset),
+        None => gpui_kit::point(
+            gpui_kit::Pixels::ZERO,
+            ij_px(tokens.main_toolbar().height(), cx) + offset,
+        ),
+    };
+    let focus = view.read(cx).query_input().read(cx).focus_handle(cx);
+    crate::overlay::open_anchored(position, view.clone().into(), focus, window, cx);
     view
 }

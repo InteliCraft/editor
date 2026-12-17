@@ -8,9 +8,14 @@ use std::time::Duration;
 
 use editor::{ChangeKind, ChangeMarker, FileEditor, FileEditorEvent};
 use gpui_kit::base::input::InputEvent;
-use gpui_kit::{AppContext as _, Context, Entity, EntityId, Subscription, Task, WeakEntity};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, EntityId, EventEmitter, Pixels, Point, Subscription,
+    Task, WeakEntity, Window,
+};
 
-use crate::git::line_status::{LineChange, LineRange, byte_range, line_ranges, line_starts};
+use crate::git::line_status::{
+    LineChange, LineRange, byte_range, line_ranges, line_starts, lines_text,
+};
 use crate::git::read;
 use crate::{Repository, RepositoryEvent};
 
@@ -22,6 +27,18 @@ struct Tracked {
     editor: WeakEntity<FileEditor>,
     path: PathBuf,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What the tracker reports to its owner.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LineStatusEvent {
+    /// A change marker was clicked: the index of its range in
+    /// [`LineStatusTracker::ranges`], and the click's window position,
+    /// where IntelliJ opens the change popup.
+    MarkerClicked {
+        range_ix: usize,
+        position: Point<Pixels>,
+    },
 }
 
 /// Follows one editor at a time (the active one) and keeps its change
@@ -36,6 +53,8 @@ pub struct LineStatusTracker {
     compute: Option<Task<()>>,
     _repository: Subscription,
 }
+
+impl EventEmitter<LineStatusEvent> for LineStatusTracker {}
 
 impl LineStatusTracker {
     pub fn new(repository: Entity<Repository>, cx: &mut Context<Self>) -> Self {
@@ -62,6 +81,64 @@ impl LineStatusTracker {
     /// The ranges last computed for the tracked editor.
     pub fn ranges(&self) -> &[LineRange] {
         &self.ranges
+    }
+
+    /// The tracked editor.
+    pub fn editor(&self) -> Option<Entity<FileEditor>> {
+        self.tracked.as_ref()?.editor.upgrade()
+    }
+
+    /// The range whose marker starts at byte `offset` of `text`.
+    fn range_at(&self, text: &str, offset: usize) -> Option<usize> {
+        let starts = line_starts(text);
+        self.ranges
+            .iter()
+            .position(|range| byte_range(&starts, range.current()).start == offset)
+    }
+
+    /// The `HEAD` text of range `ix`: the lines it replaced.
+    pub fn base_text(&self, ix: usize) -> Option<String> {
+        let range = self.ranges.get(ix)?;
+        Some(lines_text(self.base.as_deref()?, range.base()).to_owned())
+    }
+
+    /// The editor's current text.
+    pub fn current_text(&self, cx: &App) -> Option<String> {
+        let editor = self.editor()?;
+        Some(editor.read(cx).editor_state().read(cx).text().to_string())
+    }
+
+    /// Rollback of one change (`RollbackLineStatusAction`): puts the `HEAD`
+    /// lines of range `ix` back into the editor's buffer, as an edit the
+    /// user can undo, then computes the markers again.
+    pub fn rollback(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(editor), Some(range), Some(base_text)) = (
+            self.editor(),
+            self.ranges.get(ix).cloned(),
+            self.base_text(ix),
+        ) else {
+            return;
+        };
+        let text = editor.read(cx).editor_state().read(cx).text().to_string();
+        let starts = line_starts(&text);
+        let mut bytes = byte_range(&starts, range.current());
+        let mut replacement = base_text;
+        // Lines restored after a last line without a newline need one.
+        if bytes.start == text.len() && !text.is_empty() && !text.ends_with('\n') {
+            replacement.insert(0, '\n');
+        }
+        // A replaced last line without a newline keeps that ending.
+        if bytes.end == text.len() && !text.ends_with('\n') && replacement.ends_with('\n') {
+            replacement.pop();
+        }
+        if bytes.is_empty() && replacement.is_empty() {
+            return;
+        }
+        bytes.end = bytes.end.max(bytes.start);
+        editor.update(cx, |editor, cx| editor.select(bytes, cx));
+        let state = editor.read(cx).editor_state().clone();
+        state.update(cx, |state, cx| state.replace(replacement, window, cx));
+        self.schedule(Duration::ZERO, cx);
     }
 
     /// The file of the tracked editor.
@@ -104,11 +181,24 @@ impl LineStatusTracker {
                         this.schedule(LINE_STATUS_DEBOUNCE, cx);
                     }
                 }),
-                cx.subscribe(&editor, |this, _, event: &FileEditorEvent, cx| {
-                    if matches!(event, FileEditorEvent::Loaded) {
-                        this.schedule(Duration::ZERO, cx);
-                    }
-                }),
+                cx.subscribe(
+                    &editor,
+                    |this, editor, event: &FileEditorEvent, cx| match event {
+                        FileEditorEvent::Loaded => this.schedule(Duration::ZERO, cx),
+                        FileEditorEvent::ChangeMarkerClicked {
+                            range, position, ..
+                        } => {
+                            let text = editor.read(cx).editor_state().read(cx).text().to_string();
+                            if let Some(range_ix) = this.range_at(&text, range.start) {
+                                cx.emit(LineStatusEvent::MarkerClicked {
+                                    range_ix,
+                                    position: *position,
+                                });
+                            }
+                        }
+                        _ => {}
+                    },
+                ),
             ];
             Some(Tracked {
                 id: editor.entity_id(),

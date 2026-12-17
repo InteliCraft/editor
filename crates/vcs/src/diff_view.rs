@@ -34,9 +34,16 @@ pub struct DiffRequest {
     left_title: SharedString,
     right_title: SharedString,
     loader: DiffLoader,
+    change: Option<usize>,
 }
 
 impl DiffRequest {
+    /// Scrolls to change `ix` (in order) once the texts are compared.
+    pub fn with_change(mut self, ix: usize) -> Self {
+        self.change = Some(ix);
+        self
+    }
+
     /// `path` (relative, `/`-separated) between the texts `loader` reads,
     /// titled `left_title` and `right_title` (`HEAD`, `Your version`).
     pub fn new(
@@ -50,6 +57,7 @@ impl DiffRequest {
             left_title: left_title.into(),
             right_title: right_title.into(),
             loader: Box::new(loader),
+            change: None,
         }
     }
 }
@@ -71,6 +79,8 @@ pub struct DiffView {
     state: Entity<DiffState>,
     ranges: Vec<LineRange>,
     current_change: Option<usize>,
+    /// The change to show once loaded.
+    pending_change: Option<usize>,
     mode: DiffMode,
     ignore_whitespace: bool,
     focus: FocusHandle,
@@ -102,6 +112,7 @@ impl DiffView {
             state,
             ranges: Vec::new(),
             current_change: None,
+            pending_change: request.change,
             mode: DiffMode::Split,
             ignore_whitespace: false,
             focus: cx.focus_handle(),
@@ -148,6 +159,9 @@ impl DiffView {
         let files = DiffFile::parse(&patch).unwrap_or_default();
         self.ranges = ranges;
         self.current_change = None;
+        if let Some(ix) = self.pending_change.take() {
+            self.show_change(ix, cx);
+        }
         self.state.update(cx, |state, cx| {
             state.set_files(files, cx);
             state.set_context_lines(None, cx);
@@ -155,21 +169,19 @@ impl DiffView {
         cx.notify();
     }
 
-    /// Scrolls to the next (or previous) change, as Next Difference (F7)
-    /// does.
-    pub fn go_to_change(&mut self, forward: bool, cx: &mut Context<Self>) {
+    /// The change scrolled to last, if any.
+    pub fn current_change(&self) -> Option<usize> {
+        self.current_change
+    }
+
+    /// Scrolls to change `ix`.
+    pub fn show_change(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.ranges.is_empty() {
             return;
         }
-        let last = self.ranges.len() - 1;
-        let next = match (self.current_change, forward) {
-            (None, true) => 0,
-            (None, false) => last,
-            (Some(ix), true) => (ix + 1).min(last),
-            (Some(ix), false) => ix.saturating_sub(1),
-        };
-        self.current_change = Some(next);
-        let range = &self.ranges[next];
+        let ix = ix.min(self.ranges.len() - 1);
+        self.current_change = Some(ix);
+        let range = &self.ranges[ix];
         let position = if range.current().is_empty() {
             DiffLinePosition::new(
                 self.path.clone(),
@@ -186,6 +198,22 @@ impl DiffView {
         self.state
             .update(cx, |state, cx| state.scroll_to_line(position, cx));
         cx.notify();
+    }
+
+    /// Scrolls to the next (or previous) change, as Next Difference (F7)
+    /// does.
+    pub fn go_to_change(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.ranges.is_empty() {
+            return;
+        }
+        let last = self.ranges.len() - 1;
+        let next = match (self.current_change, forward) {
+            (None, true) => 0,
+            (None, false) => last,
+            (Some(ix), true) => (ix + 1).min(last),
+            (Some(ix), false) => ix.saturating_sub(1),
+        };
+        self.show_change(next, cx);
     }
 
     fn on_run_action(&mut self, action: &RunAction, _: &mut Window, cx: &mut Context<Self>) {

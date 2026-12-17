@@ -216,6 +216,9 @@ pub struct Workspace {
     active_panel: Option<PanelId>,
     detector: DoubleModifierDetector,
     main_menu: Option<(Entity<PopupMenu>, Subscription)>,
+    /// Where the header's VCS widget was last laid out, for the branch
+    /// popup to open under it.
+    vcs_widget_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     search: Option<Entity<SearchEverywhereStub>>,
     empty_editor: Option<AnyView>,
     store: Option<LayoutStore>,
@@ -310,6 +313,7 @@ impl Workspace {
             active_panel: None,
             detector: DoubleModifierDetector::new(),
             main_menu: None,
+            vcs_widget_bounds: Default::default(),
             search: None,
             empty_editor: None,
             store,
@@ -331,6 +335,12 @@ impl Workspace {
     /// The project.
     pub fn project(&self) -> &ProjectInfo {
         &self.project
+    }
+
+    /// The window bounds of the header's VCS widget, once laid out;
+    /// IntelliJ opens the branch popup under it.
+    pub fn vcs_widget_bounds(&self) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+        self.vcs_widget_bounds.get()
     }
 
     /// Shows `branch` in the header's VCS widget (hidden when `None`).
@@ -839,13 +849,24 @@ impl Workspace {
                         }
                     })
                     .when_some(branch, |this, branch| {
+                        let bounds = self.vcs_widget_bounds.clone();
                         this.child(
-                            slot(cx).child(
-                                ToolbarButton::widget("vcs-widget", branch)
-                                    .leading_icon(icons::toolwindows::VCS, IconSize::Small)
-                                    .tooltip("Git Branch")
-                                    .action("Vcs.Branches"),
-                            ),
+                            slot(cx)
+                                .relative()
+                                .child(
+                                    ToolbarButton::widget("vcs-widget", branch)
+                                        .leading_icon(icons::toolwindows::VCS, IconSize::Small)
+                                        .tooltip("Git Branch")
+                                        .action("Vcs.Branches"),
+                                )
+                                .child(
+                                    gpui_kit::canvas(
+                                        move |widget, _, _| bounds.set(Some(widget)),
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .size_full(),
+                                ),
                         )
                     })
                     .child(div().flex_1())

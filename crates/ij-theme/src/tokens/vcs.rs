@@ -63,6 +63,21 @@ token_group! {
         /// Between a change row's name and its gray location text
         /// (`ChangesBrowserNodeRenderer`'s spacing).
         secondary_text_gap: i32,
+        /// The change popup's toolbar background:
+        /// `VersionControl.MarkerPopup.Toolbar.background`.
+        marker_popup_toolbar_background: IjColor,
+        /// The border width of the change popup (`LineStatusMarkerPopupPanel`'s
+        /// 1px line border).
+        marker_popup_border_width: f32,
+        /// Around the old text in the change popup.
+        marker_popup_text_insets: IjInsets,
+        /// The change popup's widest text before it is cut
+        /// (`LineStatusMarkerPopupPanel.getEditorTextWidth` caps it to the
+        /// editor's visible width; this is a typical cap).
+        marker_popup_max_width: i32,
+        /// Between the branch popup and the VCS widget above it
+        /// (`JBPopup.showUnderneathOf`'s gap).
+        branch_popup_offset: i32,
         /// Around the diff viewer's side titles (`DiffContentTitle`
         /// `Diff.ContentTitle.insets`).
         diff_title_insets: IjInsets,
@@ -247,6 +262,17 @@ impl Source<'_> {
             check_box_border_width: 1.0,
             check_box_dash_thickness: 1.5,
             secondary_text_gap: 8,
+            marker_popup_toolbar_background: self.color(
+                &[
+                    "VersionControl.MarkerPopup.Toolbar.background",
+                    "Editor.background",
+                ],
+                self.pick(0xF7F8FA, 0x2B2D30),
+            ),
+            marker_popup_border_width: 1.0,
+            marker_popup_text_insets: IjInsets::new(4, 8, 4, 8),
+            marker_popup_max_width: 640,
+            branch_popup_offset: 2,
             diff_title_insets: self.insets("Diff.ContentTitle.insets", IjInsets::uniform(6)),
         }
     }

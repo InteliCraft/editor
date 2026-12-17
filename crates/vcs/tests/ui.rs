@@ -370,3 +370,115 @@ async fn the_branch_popup_lists_actions_and_branches(cx: &mut TestAppContext) {
         PopupRow::Branch { name, current: true, .. } if name == "main"
     )));
 }
+
+/// Opens `src/main.rs` in an editor the session tracks, types `hello` over
+/// `hi`, waits for the Modified marker, and clicks it: the editor reports
+/// the click as it does for the gutter's change-marker lane.
+async fn click_modified_marker(
+    cx: &mut TestAppContext,
+    repo: &TestRepo,
+    opened: &Opened,
+) -> Entity<FileEditor> {
+    let path = repo.path("src/main.rs");
+    let editor = win(cx, opened.window, |window, cx| {
+        cx.new(|cx| FileEditor::open(path.clone(), window, cx))
+    });
+    settle(cx, |cx| {
+        matches!(editor.read(cx).load_state(), editor::LoadState::Loaded)
+    })
+    .await;
+    opened.session.update(cx, |session, cx| {
+        session.set_active_editor(Some(editor.clone()), cx)
+    });
+    settle(cx, |_| true).await;
+    let original = "fn main() {\n    println!(\"hi\");\n}\n";
+    let at = original.find("hi").unwrap();
+    editor.update(cx, |editor, cx| editor.select(at..at + 2, cx));
+    win(cx, opened.window, |window, cx| {
+        let state = editor.read(cx).editor_state().clone();
+        state.update(cx, |state, cx| state.replace("hello", window, cx));
+    });
+    assert!(
+        settle(cx, |cx| editor.read(cx).change_markers().len() == 1).await,
+        "no marker"
+    );
+    let marker = cx.read(|cx| editor.read(cx).change_markers()[0].clone());
+    win(cx, opened.window, |_, cx| {
+        editor.update(cx, |_, cx| {
+            cx.emit(editor::FileEditorEvent::ChangeMarkerClicked {
+                range: marker.range.clone(),
+                marker: marker.clone(),
+                position: gpui_kit::point(px(60.), px(120.)),
+            })
+        });
+    });
+    cx.run_until_parked();
+    editor
+}
+
+#[gpui_kit::test]
+async fn rollback_in_the_change_popup_restores_head_lines(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    setup(cx);
+    let repo = repo();
+    let opened = open(cx, &repo).await;
+    let editor = click_modified_marker(cx, &repo, &opened).await;
+    let popup = cx
+        .read(|cx| opened.session.read(cx).change_popup())
+        .expect("the change popup opened");
+    assert!(win(cx, opened.window, |window, cx| window.has_active_dialog(cx)));
+    assert_eq!(
+        cx.read(|cx| popup.read(cx).base_text(cx)),
+        "    println!(\"hi\");\n"
+    );
+    win(cx, opened.window, |window, cx| {
+        popup.update(cx, |popup, cx| popup.rollback(window, cx))
+    });
+    let cleared = settle(cx, |cx| editor.read(cx).change_markers().is_empty()).await;
+    assert!(cleared, "the marker stays after Rollback");
+    let text = cx.read(|cx| editor.read(cx).editor_state().read(cx).text().to_string());
+    assert_eq!(text, "fn main() {\n    println!(\"hi\");\n}\n");
+    assert!(!win(cx, opened.window, |window, cx| window.has_active_dialog(cx)));
+}
+
+#[gpui_kit::test]
+async fn show_diff_in_the_change_popup_opens_the_diff_at_the_change(cx: &mut TestAppContext) {
+    setup(cx);
+    let repo = repo();
+    let opened = open(cx, &repo).await;
+    // The editor's tab owns it in the app; here the test does.
+    let _editor = click_modified_marker(cx, &repo, &opened).await;
+    let popup = cx
+        .read(|cx| opened.session.read(cx).change_popup())
+        .expect("the change popup opened");
+    win(cx, opened.window, |window, cx| {
+        popup.update(cx, |popup, cx| popup.show_diff(window, cx))
+    });
+    let titles = |cx: &App| -> Vec<String> {
+        opened
+            .workspace
+            .read(cx)
+            .items(cx)
+            .iter()
+            .map(|(_, item)| item.tab_title(cx).to_string())
+            .collect()
+    };
+    assert!(
+        settle(cx, |cx| titles(cx)
+            .contains(&"main.rs (HEAD vs local)".to_owned()))
+        .await,
+        "tabs: {:?}",
+        cx.read(titles)
+    );
+    // The diff is scrolled to the clicked change.
+    let diff = cx.read(|cx| {
+        let item = opened
+            .workspace
+            .read(cx)
+            .active_item(cx)
+            .expect("the diff tab");
+        item.view().downcast::<vcs::DiffView>().ok()
+    });
+    let diff = diff.expect("the active tab is the diff");
+    assert!(settle(cx, |cx| diff.read(cx).current_change() == Some(0)).await);
+}
