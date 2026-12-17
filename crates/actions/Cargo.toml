@@ -1,0 +1,19 @@
+[package]
+name = "actions"
+description = "Dynamic action registry, IntelliJ keymaps and shortcut display for Intelicraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+indexmap = "2"
+quick-xml = "0.41"
+schemars = "1"
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
