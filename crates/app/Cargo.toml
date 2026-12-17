@@ -17,3 +17,6 @@ driver = ["gpui-kit/driver"]
 [dependencies]
 gpui-kit.workspace = true
 anyhow.workspace = true
+actions = { path = "../actions" }
+ij-assets = { path = "../ij-assets" }
+ij-theme = { path = "../ij-theme" }

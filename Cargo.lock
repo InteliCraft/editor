@@ -3784,8 +3784,11 @@ dependencies = [
 name = "intelicraft"
 version = "0.1.0"
 dependencies = [
+ "actions",
  "anyhow",
  "gpui-kit",
+ "ij-assets",
+ "ij-theme",
 ]
 
 [[package]]
