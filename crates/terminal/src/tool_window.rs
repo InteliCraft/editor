@@ -5,11 +5,11 @@
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    IntoElement, Render, SharedString, Subscription, TestSupportExt as _, Window, div,
+    IntoElement, Render, SharedString, Subscription, Window, div,
 };
-use ij_assets::{IjIcon, icons};
-use ij_theme::{ActiveIjTheme as _, ij_px, ij_radius};
-use ij_ui::ActionButton;
+use ij_assets::icons;
+use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f, ij_radius};
+use ij_ui::{ActionButton, EditorTab};
 
 use crate::shell::TerminalOptions;
 use crate::view::{TerminalEvent, TerminalHandle, TerminalView};
@@ -243,81 +243,26 @@ impl TerminalToolWindow {
         }
     }
 
+    /// A tab (`ContentTabLabel`): in the Islands themes the rounded shape
+    /// of an editor tab (`IslandsTabPainter`), with its close button.
     fn render_tab(&self, tab: &Tab, active: bool, cx: &mut Context<Self>) -> AnyElement {
-        let tokens = *cx.ij_tokens().tool_window();
-        let terminal = *cx.ij_tokens().terminal();
-        let insets = tokens.header_tab_insets();
-        let selected = Some(tab.id) == self.active;
-        let underline = if active {
-            tokens.header_tab_underline_color()
-        } else {
-            tokens.header_tab_inactive_underline_color()
-        };
-        let hover = tokens.header_tab_hover_background();
         let id = tab.id;
-        let close_group = SharedString::from(format!("terminal-tab-close-{id}"));
-        let close_size = ij_px(terminal.tab_close_size(), cx);
-        div()
-            .id(SharedString::from(format!("terminal-tab-{id}")))
-            .test_support()
-            .relative()
-            .h_full()
-            .flex()
-            .flex_row()
-            .items_center()
-            .flex_none()
-            .gap(ij_px(terminal.tab_close_gap(), cx))
-            .pl(ij_px(insets.left, cx))
-            .pr(ij_px(insets.right, cx))
-            .when(!selected, |this| this.hover(|style| style.bg(hover)))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(index) = this.tabs.iter().position(|tab| tab.id == id) {
-                    this.activate_tab(index, window, cx);
-                }
-            }))
-            .child(Self::title(tab, cx))
-            .child(
-                // `closeSmall`, and `closeSmallHovered` under the pointer.
-                div()
-                    .id(close_group.clone())
-                    .test_support()
-                    .group(close_group.clone())
-                    .relative()
-                    .flex_none()
-                    .size(close_size)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.close_tab_id(id, window, cx);
-                    }))
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .group_hover(close_group.clone(), |style| style.invisible())
-                            .child(IjIcon::new(icons::general::CLOSE_SMALL)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .invisible()
-                            .group_hover(close_group, |style| style.visible())
-                            .child(IjIcon::new(icons::general::CLOSE_SMALL_HOVERED)),
-                    ),
-            )
-            .when(selected, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .h(ij_px(tokens.header_tab_underline_height(), cx))
-                        .rounded_t(ij_radius(tokens.header_tab_underline_arc(), cx))
-                        .bg(underline),
-                )
-            })
-            .into_any_element()
+        EditorTab::new(
+            SharedString::from(format!("terminal-tab-{id}")),
+            Self::title(tab, cx),
+        )
+        .selected(Some(id) == self.active)
+        .active(active)
+        .content_tab(true)
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if let Some(index) = this.tabs.iter().position(|tab| tab.id == id) {
+                this.activate_tab(index, window, cx);
+            }
+        }))
+        .on_close(cx.listener(move |this, _, window, cx| {
+            this.close_tab_id(id, window, cx);
+        }))
+        .into_any_element()
     }
 
     fn render_header(&self, active: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -340,6 +285,7 @@ impl TerminalToolWindow {
             .iter()
             .map(|tab| self.render_tab(tab, active, cx))
             .collect();
+        let button_insets = tokens.toolbar_button_insets();
         let menu_focus = self.focus.clone();
         let options_focus = self.focus.clone();
         let has_tabs = !self.tabs.is_empty();
@@ -353,6 +299,8 @@ impl TerminalToolWindow {
             .h(ij_px(tokens.header_height(), cx))
             .bg(background)
             .when(islands, |this| this.rounded_t(island_radius))
+            .border_b(ij_px_f(1., cx))
+            .border_color(tokens.header_border_color())
             .text_color(cx.ij_tokens().text().foreground())
             .text_size(font_size)
             .whitespace_nowrap()
@@ -360,6 +308,7 @@ impl TerminalToolWindow {
                 div()
                     .flex_none()
                     .pl(ij_px(label.left, cx))
+                    .pr(ij_px(label.right, cx))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Terminal"),
             )
@@ -367,27 +316,44 @@ impl TerminalToolWindow {
                 div()
                     .flex()
                     .flex_row()
+                    .items_center()
                     .h_full()
                     .min_w_0()
                     .overflow_hidden()
                     .children(tabs),
             )
             .child(
-                ActionButton::new("terminal-new-tab", icons::general::ADD)
-                    .tooltip("New Tab")
-                    .shortcut("Ctrl+Shift+T")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.new_tab(window, cx);
-                        this.focus_active(window, cx);
-                    })),
-            )
-            .child(
-                ActionButton::new("terminal-new-tab-menu", icons::general::CHEVRON_DOWN)
-                    .tooltip("New Predefined Session")
-                    .popup_menu(move |menu, _, _| {
-                        menu.action_context(menu_focus.clone())
-                            .menu(DEFAULT_TAB_NAME, Box::new(NewTab))
-                    }),
+                // The header's toolbar keeps `Toolbar.Button.buttonInsets`
+                // around its buttons.
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_none()
+                    .items_center()
+                    .gap(ij_px(button_insets.left + button_insets.right, cx))
+                    .pl(ij_px(button_insets.left, cx))
+                    .pr(ij_px(button_insets.right, cx))
+                    .child(
+                        ActionButton::new("terminal-new-tab", icons::general::ADD)
+                            .tooltip("New Tab")
+                            .shortcut("Ctrl+Shift+T")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.new_tab(window, cx);
+                                this.focus_active(window, cx);
+                            })),
+                    )
+                    .child(
+                        // `AllIcons.Toolbar.Expand`.
+                        ActionButton::new(
+                            "terminal-new-tab-menu",
+                            icons::general::CHEVRON_DOWN_LARGE,
+                        )
+                        .tooltip("New Predefined Session")
+                        .popup_menu(move |menu, _, _| {
+                            menu.action_context(menu_focus.clone())
+                                .menu(DEFAULT_TAB_NAME, Box::new(NewTab))
+                        }),
+                    ),
             )
             .child(div().flex_1().min_w_0())
             .child(
@@ -396,8 +362,10 @@ impl TerminalToolWindow {
                     .flex_row()
                     .items_center()
                     .flex_none()
-                    .pl(ij_px(toolbar.left, cx))
-                    .pr(ij_px(toolbar.right, cx))
+                    // Each button keeps `Toolbar.Button.buttonInsets`.
+                    .gap(ij_px(button_insets.left + button_insets.right, cx))
+                    .pl(ij_px(toolbar.left + button_insets.left, cx))
+                    .pr(ij_px(toolbar.right + button_insets.right, cx))
                     .when(!active, |this| {
                         this.invisible()
                             .group_hover(ij_ui::TOOL_WINDOW_GROUP, |style| style.visible())

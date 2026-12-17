@@ -1,7 +1,9 @@
 //! [`RunController`]: the run feature of one project window.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use editor::{FileEditor, FileEditorEvent};
@@ -12,7 +14,7 @@ use gpui_kit::{
     Point, SharedString, Subscription, Task, WeakEntity, Window,
 };
 use ij_assets::{IconSize, IjIcon, icons};
-use process::{Output, Streaming};
+use process::{Output, Pty, PtyEvent, PtySize, Receiver, Spec, Streaming};
 use workspace::{RunWidgetState, ToolWindowAnchor, ToolWindowDescriptor, Workspace};
 
 use crate::config::{RunConfiguration, RunConfigurations};
@@ -72,14 +74,13 @@ pub(crate) struct RunTab {
     pub(crate) status: RunStatus,
     pub(crate) pinned: bool,
     pub(crate) soft_wrap: bool,
-    pub(crate) scroll_to_end: bool,
     /// Everything the console was given, to show it again after a test
     /// selection showed one test's output.
     transcript: Vec<(ContentType, Vec<u8>)>,
     /// Incomplete lines of stdout and stderr, for the test parser.
     partial: [Vec<u8>; 2],
     stopped: bool,
-    process: Option<Streaming>,
+    process: Option<RunProcess>,
     _io: Option<Task<()>>,
     _pump: Option<Task<()>>,
     _tests: Option<Subscription>,
@@ -97,9 +98,9 @@ impl RunTab {
             icon: self.configuration.icon(),
             name: self.configuration.name.clone().into(),
             running: self.is_running(),
+            terminated: !self.is_running(),
             pinned: self.pinned,
             soft_wrap: self.soft_wrap,
-            scroll_to_end: self.scroll_to_end,
             console: self.console.clone(),
             tests: self.tests.clone(),
         }
@@ -113,9 +114,10 @@ pub(crate) struct TabSnapshot {
     pub(crate) icon: ij_assets::IconKey,
     pub(crate) name: SharedString,
     pub(crate) running: bool,
+    /// The process ended or never started: the icon is drawn transparent.
+    pub(crate) terminated: bool,
     pub(crate) pinned: bool,
     pub(crate) soft_wrap: bool,
-    pub(crate) scroll_to_end: bool,
     pub(crate) console: Entity<ActiveConsole>,
     pub(crate) tests: Option<Entity<TestResultsView>>,
 }
@@ -516,7 +518,6 @@ impl RunController {
                     status: RunStatus::Running,
                     pinned: false,
                     soft_wrap: false,
-                    scroll_to_end: true,
                     transcript: Vec::new(),
                     partial: Default::default(),
                     stopped: false,
@@ -555,18 +556,21 @@ impl RunController {
         tab.transcript
             .push((ContentType::System, header.clone().into_bytes()));
         console.update(cx, |console, cx| console.print_system(&header, cx));
-        match process::stream(&spec) {
-            Ok(mut streaming) => {
-                let io = std::mem::replace(&mut streaming.io, Box::pin(async {}));
-                let output = streaming.output.clone();
-                if let Some(stdin) = streaming.take_stdin() {
-                    let input = stdin_writer(stdin, cx);
-                    console.update(cx, |console, cx| {
-                        Console::set_input_handler(console, input, cx)
+        let pty_size = tab.configuration.runs_on_pty().then(|| {
+            let (cols, rows) = console.read(cx).grid().read(cx).grid_size();
+            PtySize::cells(cols, rows)
+        });
+        match launch(&spec, pty_size, cx) {
+            Ok(launched) => {
+                if let Some(input) = launched.input {
+                    console.update(cx, |console, cx| match pty_size {
+                        Some(_) => Console::set_pty_input_handler(console, input, cx),
+                        None => Console::set_input_handler(console, input, cx),
                     });
                 }
-                tab.process = Some(streaming);
-                tab._io = Some(cx.background_spawn(io));
+                let output = launched.output;
+                tab.process = Some(launched.process);
+                tab._io = Some(cx.background_spawn(launched.io));
                 tab._pump = Some(cx.spawn(async move |this, cx| {
                     while let Ok(first) = output.recv().await {
                         let mut batch = vec![first];
@@ -789,12 +793,12 @@ impl RunController {
         }
     }
 
-    /// Turns a tab's Scroll to End on or off.
-    pub fn toggle_scroll_to_end(&mut self, id: RunId, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tab_mut(id) {
-            tab.scroll_to_end = !tab.scroll_to_end;
-            let (console, on) = (tab.console.clone(), tab.scroll_to_end);
-            console.update(cx, |console, cx| console.set_scroll_to_end(on, cx));
+    /// Shows the end of a tab's console, which then follows the output
+    /// again (Scroll to the End).
+    pub fn scroll_to_end(&mut self, id: RunId, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tab(id) {
+            let console = tab.console.clone();
+            console.update(cx, |console, cx| console.set_scroll_to_end(true, cx));
             cx.notify();
         }
     }
@@ -1064,6 +1068,85 @@ fn collect_lines(partial: &mut Vec<u8>, bytes: &[u8], lines: &mut Vec<String>) {
         let text = String::from_utf8_lossy(&line[..line.len() - 1]);
         lines.push(text.trim_end_matches('\r').to_owned());
     }
+}
+
+/// A run's process.
+enum RunProcess {
+    /// With piped stdio, stderr apart from stdout: Cargo runs.
+    Piped(Streaming),
+    /// On a pty: shell scripts (see [`RunConfiguration::runs_on_pty`]).
+    /// Typed input is written to it from the console.
+    Pty(Rc<RefCell<Pty>>),
+}
+
+impl RunProcess {
+    fn kill(&self) {
+        match self {
+            Self::Piped(streaming) => streaming.kill(),
+            Self::Pty(pty) => pty.borrow().kill(),
+        }
+    }
+}
+
+/// A started process: its output, the future that drives it, and where
+/// typed input goes.
+struct Launched {
+    process: RunProcess,
+    output: Receiver<Output>,
+    io: futures::future::BoxFuture<'static, ()>,
+    input: Option<crate::console::InputHandler>,
+}
+
+/// Starts `spec` with piped stdio, or on a pty of `pty_size`.
+fn launch(
+    spec: &Spec,
+    pty_size: Option<PtySize>,
+    cx: &mut Context<RunController>,
+) -> anyhow::Result<Launched> {
+    let Some(size) = pty_size else {
+        let mut streaming = process::stream(spec)?;
+        let io = std::mem::replace(&mut streaming.io, Box::pin(async {}));
+        let output = streaming.output.clone();
+        let input = streaming.take_stdin().map(|stdin| stdin_writer(stdin, cx));
+        return Ok(Launched {
+            process: RunProcess::Piped(streaming),
+            output,
+            io,
+            input,
+        });
+    };
+    // `PtyCommandLine` sets the terminal type the console understands.
+    let spec = spec.clone().env("TERM", "xterm-256color");
+    let pty = Rc::new(RefCell::new(Pty::spawn(&spec, size)?));
+    let events = pty.borrow().events().clone();
+    let (tx, output) = smol::channel::unbounded();
+    let io = Box::pin(async move {
+        while let Ok(event) = events.recv().await {
+            let output = match event {
+                PtyEvent::Output(bytes) => Output::Stdout(bytes),
+                PtyEvent::Exited(code) => {
+                    Output::Exited(code.map(|code| i32::try_from(code).unwrap_or(i32::MAX)))
+                }
+            };
+            if tx.send(output).await.is_err() {
+                break;
+            }
+        }
+    });
+    let writer = Rc::downgrade(&pty);
+    let input: crate::console::InputHandler = Rc::new(move |bytes: &[u8], _: &mut App| {
+        if let Some(pty) = writer.upgrade()
+            && let Err(error) = pty.borrow_mut().write(bytes)
+        {
+            log::debug!("cannot write to the run's pty: {error:#}");
+        }
+    });
+    Ok(Launched {
+        process: RunProcess::Pty(pty),
+        output,
+        io,
+        input: Some(input),
+    })
 }
 
 /// Writes typed input to the process in the background.

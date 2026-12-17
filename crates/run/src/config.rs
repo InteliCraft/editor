@@ -322,6 +322,14 @@ impl RunConfiguration {
         }
     }
 
+    /// Whether the process runs on a pty, its stdout and stderr one
+    /// stream: shell scripts, as IntelliJ runs them
+    /// (`ShRunConfigurationProfileState` with a `PtyCommandLine` and a
+    /// `TerminalExecutionConsole`). Cargo runs keep stderr apart.
+    pub fn runs_on_pty(&self) -> bool {
+        matches!(self.kind, ConfigurationKind::ShellScript(_))
+    }
+
     /// Whether this is a Cargo test configuration, whose output feeds the
     /// test tree.
     pub fn is_cargo_test(&self) -> bool {

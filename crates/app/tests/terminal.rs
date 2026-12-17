@@ -199,7 +199,7 @@ async fn tabs_open_and_close(cx: &mut TestAppContext) {
     assert_eq!(titles(cx, window), ["Local", "Local (2)", "Local (3)"]);
     win(cx, window, |window, cx| {
         window.render_frame(cx);
-        window.click("terminal-tab-close-0", cx);
+        window.within("terminal-tab-0").click("close", cx);
     });
     cx.run_until_parked();
     assert_eq!(titles(cx, window), ["Local (2)", "Local (3)"]);

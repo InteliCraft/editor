@@ -679,9 +679,9 @@ fn terminal_tool_window(
     ToolWindowDescriptor::new(
         TERMINAL_TOOL_WINDOW,
         "Terminal",
-        // The terminal plugin's own icon is not in the platform set; the
-        // shell file type draws the same prompt in a frame.
-        icons::file_types::SHELL,
+        // The terminal plugin's own icon (`TerminalIcons.OpenTerminal_13x13`
+        // in the New UI: `expui/toolwindow/terminal`).
+        icons::terminal::TERMINAL,
         ToolWindowAnchor::Bottom,
         move |_, _| content.clone().into(),
     )

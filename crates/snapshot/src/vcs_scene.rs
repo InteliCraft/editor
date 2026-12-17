@@ -2,13 +2,14 @@
 //! fixed authors and dates, so commit ids and dates are the same each run:
 //!
 //! - `commit`: the frame with the Commit tool window open on two modified
-//!   files and an unversioned one;
-//! - `git-log`: the frame with the Git tool window's log of twelve commits,
-//!   a merge among them, branches, a tag and a remote branch.
+//!   files and an unversioned one, README.md in the editor;
+//! - `git-log`: the same, with the Git tool window's log of twelve commits
+//!   below: a merge among them, branches, a tag and a remote branch.
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::{AnyView, App, Window, WindowButton};
+use gpui_kit::{AnyView, App, Focusable as _, Window, WindowButton};
+use ij_theme::ActiveIjTheme as _;
 use intelicraft::AppOptions;
 use vcs::testing::TestRepo;
 use workspace::{FrameButtons, ToolWindowAnchor};
@@ -124,10 +125,9 @@ fn frame(root: &Path, window: &mut Window, cx: &mut App) -> gpui_kit::Entity<wor
     workspace
 }
 
-pub fn build_commit(window: &mut Window, cx: &mut App) -> AnyView {
-    let root = fixture_root("commit");
-    let repo = write_history(&root);
-    // Two changes and a new file.
+/// The working tree changes of both references: two modified files and a
+/// new one (IntelliJ also showed its own untracked `.idea` folder).
+fn write_changes(repo: &TestRepo) {
     repo.write(
         "src/main.rs",
         &MAIN_RS.replace(
@@ -140,28 +140,73 @@ pub fn build_commit(window: &mut Window, cx: &mut App) -> AnyView {
         "# inventory\n\nA tiny key-value store with tests.\n",
     );
     repo.write("notes.md", "# Notes\n");
+}
+
+/// The fixture with its changes, README.md open beside the Commit tool
+/// window, as the references show it. Returns the frame and README.md's
+/// editor.
+fn commit_frame(
+    scene: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> (
+    gpui_kit::Entity<workspace::Workspace>,
+    gpui_kit::Entity<editor::FileEditor>,
+) {
+    let repo = write_history(&fixture_root(scene));
+    write_changes(&repo);
     let root = repo.root().to_path_buf();
     let workspace = frame(&root, window, cx);
-    intelicraft::open_file(&workspace, &root.join("src/main.rs"), window, cx);
+    let tab = intelicraft::open_file(&workspace, &root.join("README.md"), window, cx);
+    let readme = tab.read(cx).editor().clone();
     let tool_windows = workspace.read(cx).tool_windows().clone();
     tool_windows.update(cx, |manager, cx| {
-        manager.set_weight(ToolWindowAnchor::Left, 0.3, cx);
+        manager.set_weight(ToolWindowAnchor::Left, COMMIT_WEIGHT, cx);
         manager.show(vcs::COMMIT_TOOL_WINDOW, window, cx);
     });
+    (workspace, readme)
+}
+
+/// The Commit tool window's share of the width in the references (its
+/// island spans x 42 to 498 of 1280).
+const COMMIT_WEIGHT: f32 = 0.384;
+/// The Git tool window's share of the height in the git-log reference (its
+/// island spans y 508 to 766 of 800).
+const GIT_WEIGHT: f32 = 0.363;
+
+pub fn build_commit(window: &mut Window, cx: &mut App) -> AnyView {
+    let (workspace, readme) = commit_frame("commit", window, cx);
+    // The dark reference was captured with the Commit tool window in use
+    // (its stripe button, selection and default button are active); the
+    // light one with the editor focused.
+    if cx.ij_tokens().is_dark() {
+        let tool_windows = workspace.read(cx).tool_windows().clone();
+        tool_windows.update(cx, |manager, cx| {
+            manager.activate(vcs::COMMIT_TOOL_WINDOW, window, cx)
+        });
+    } else {
+        let focus = readme.read(cx).focus_handle(cx);
+        window.defer(cx, move |window, cx| window.focus(&focus, cx));
+    }
     workspace.into()
 }
 
 pub fn build_log(window: &mut Window, cx: &mut App) -> AnyView {
-    let root = fixture_root("git-log");
-    let repo = write_history(&root);
-    let root = repo.root().to_path_buf();
-    let workspace = frame(&root, window, cx);
-    intelicraft::open_file(&workspace, &root.join("src/main.rs"), window, cx);
+    let (workspace, _) = commit_frame("git-log", window, cx);
     let tool_windows = workspace.read(cx).tool_windows().clone();
     tool_windows.update(cx, |manager, cx| {
-        manager.hide(intelicraft::PROJECT_TOOL_WINDOW, window, cx);
-        manager.set_weight(ToolWindowAnchor::Bottom, 0.55, cx);
-        manager.show(vcs::VCS_TOOL_WINDOW, window, cx);
+        manager.set_weight(ToolWindowAnchor::Bottom, GIT_WEIGHT, cx);
+        // The reference has the Git tool window in use.
+        manager.activate(vcs::VCS_TOOL_WINDOW, window, cx);
     });
     workspace.into()
+}
+
+/// The commit references' repository under `scene`'s fixture folder: the
+/// history and the working tree changes. The terminal and run-console
+/// references were captured on it too.
+pub(crate) fn commit_fixture(scene: &str) -> PathBuf {
+    let repo = write_history(&fixture_root(scene));
+    write_changes(&repo);
+    repo.root().to_path_buf()
 }

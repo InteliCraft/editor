@@ -69,6 +69,12 @@ const IMPORTS: &[(&str, &str)] = &[
         "platform/icons/src/PlatformIconMappings.json",
         "ij/icons/PlatformIconMappings.json",
     ),
+    // The Terminal tool window's icon is the terminal plugin's own. After
+    // the expui import, which replaces the folder.
+    (
+        "plugins/terminal/resources/icons/expui/toolwindow",
+        "ij/icons/expui/terminal",
+    ),
     (
         "platform/jewel/int-ui/int-ui-standalone/src/main/resources/fonts",
         "fonts",

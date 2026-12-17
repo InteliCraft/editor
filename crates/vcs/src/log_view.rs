@@ -1,30 +1,34 @@
-//! [`LogView`]: the Git tool window's Log tab (`VcsLogPanel` / `MainFrame`):
-//! the branches panel on the left, the filter bar over the commit table
-//! with its graph (`VcsLogGraphTable`), and the details of the selected
-//! commit on the right.
+//! [`LogView`]: the Git tool window (`VcsLogContentProvider`). Its Log tab
+//! (`VcsLogPanel` / `MainFrame`) holds the branches panel on the left
+//! (`BranchesDashboardTreeComponent` with its tool strip), the filter bar
+//! over the commit table with its graph (`VcsLogGraphTable`), and the
+//! changes and details of the selected commit on the right. The Console
+//! tab lists the git commands run (`GitVcsConsoleWriter`).
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, App, Bounds, ClickEvent, Context, DismissEvent, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, Hsla, IntoElement, KeyBinding, PathBuilder, Pixels,
-    Render, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, Window,
-    canvas, div, fill, point, uniform_list,
+    EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, IntoElement, KeyBinding, PathBuilder,
+    Pixels, Render, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle,
+    Window, canvas, div, fill, point, relative, uniform_list,
 };
-use ij_assets::{IconKey, IconSize, IjIcon, icons};
-use ij_theme::tokens::VcsLogTokens;
-use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f, ij_radius};
-use ij_ui::{HeaderTab, RowTextStyle, SearchField, Separator, ToolWindowHeader};
+use ij_assets::{EDITOR_FONT_FAMILY, IconKey, IconSize, IjIcon, icons};
+use ij_theme::tokens::{UI_FONT_SIZE, VcsLogTokens};
+use ij_theme::{ActiveIjTheme as _, IjColor, ij_px, ij_px_f, ij_radius};
+use ij_ui::{ActionButton, RowTextStyle, Separator};
 
 use crate::git::graph::{GraphBuilder, GraphRow, RowPoint};
 use crate::git::model::{BranchKind, ChangeKind, Commit, CommitId, FileChange, RefLabel};
 use crate::git::read;
+use crate::toolbar;
 use crate::{Repository, RepositoryEvent};
 
 /// The key context of the commit table.
@@ -94,9 +98,44 @@ impl DateFilter {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LogFilters {
     text: String,
+    /// The text is a regular expression (`.*`).
+    regex: bool,
+    /// The text matches case (`Cc`).
+    match_case: bool,
     branch: Option<String>,
     user: Option<String>,
     date: Option<DateFilter>,
+}
+
+/// What the first page of the log reads besides commits: the ref labels
+/// and `user.name`.
+type FirstPage = (HashMap<CommitId, Vec<RefLabel>>, Option<String>);
+
+/// The tool window's content tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitTab {
+    Log,
+    Console,
+}
+
+/// A row of the branches tree.
+struct BranchRow {
+    key: String,
+    depth: i32,
+    label: SharedString,
+    kind: BranchRowKind,
+    /// The branch the row filters the log to.
+    branch: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BranchRowKind {
+    /// HEAD, Local, Remote: no icon.
+    Group { expandable: bool },
+    /// A folder of branches (`feature/`).
+    Folder,
+    /// A branch; the current one shows the current-branch tag.
+    Branch { current: bool },
 }
 
 impl LogFilters {
@@ -115,6 +154,8 @@ pub struct LogView {
     labels: HashMap<CommitId, Vec<RefLabel>>,
     /// Commits on the current branch, among those loaded.
     head_commits: HashSet<CommitId>,
+    /// The commit `HEAD` points at.
+    head_commit: Option<CommitId>,
     /// The commits shown: indexes into `commits`.
     visible: Vec<usize>,
     filters: LogFilters,
@@ -123,7 +164,15 @@ pub struct LogView {
     loading: bool,
     exhausted: bool,
     generation: u64,
-    branches_open: HashSet<&'static str>,
+    /// Branch tree nodes the user collapsed, by key.
+    collapsed_branches: HashSet<String>,
+    branch_input: Entity<InputState>,
+    branches_visible: bool,
+    details_visible: bool,
+    tab: GitTab,
+    console_open: bool,
+    /// `user.name`: that author's commits are bold (`MyCommitsHighlighter`).
+    user_name: Option<String>,
     scroll: UniformListScrollHandle,
     _load: Task<()>,
     _details_load: Task<()>,
@@ -139,6 +188,7 @@ impl LogView {
         cx: &mut Context<Self>,
     ) -> Self {
         let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("Text or hash"));
+        let branch_input = cx.new(|cx| InputState::new(window, cx).placeholder("Branch or tag"));
         let subscriptions = vec![
             cx.subscribe(&repository, |this, _, event, cx| {
                 if matches!(
@@ -154,6 +204,19 @@ impl LogView {
                     this.apply_filters(cx);
                 }
             }),
+            cx.subscribe(&branch_input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+            // The Console shows the commands as they finish.
+            cx.subscribe(&repository, |this, _, event, cx| {
+                if this.tab == GitTab::Console
+                    && matches!(event, RepositoryEvent::OperationFinished { .. })
+                {
+                    cx.notify();
+                }
+            }),
         ];
         let mut this = Self {
             repository,
@@ -163,6 +226,7 @@ impl LogView {
             graph: GraphBuilder::new(),
             labels: HashMap::new(),
             head_commits: HashSet::new(),
+            head_commit: None,
             visible: Vec::new(),
             filters: LogFilters::default(),
             selected: None,
@@ -170,7 +234,13 @@ impl LogView {
             loading: false,
             exhausted: false,
             generation: 0,
-            branches_open: ["HEAD", "Local", "Remote"].into_iter().collect(),
+            collapsed_branches: HashSet::new(),
+            branch_input,
+            branches_visible: true,
+            details_visible: true,
+            tab: GitTab::Log,
+            console_open: true,
+            user_name: None,
             scroll: UniformListScrollHandle::new(),
             _load: Task::ready(()),
             _details_load: Task::ready(()),
@@ -228,7 +298,7 @@ impl LogView {
                 .background_spawn(async move {
                     let commits = read::log(&root, skip, LOG_PAGE_SIZE)?;
                     let labels = if need_labels {
-                        Some(read::ref_labels(&root)?)
+                        Some((read::ref_labels(&root)?, read::user_name(&root)))
                     } else {
                         None
                     };
@@ -258,14 +328,16 @@ impl LogView {
     fn append(
         &mut self,
         commits: Vec<Commit>,
-        labels: Option<HashMap<CommitId, Vec<RefLabel>>>,
+        labels: Option<FirstPage>,
         head: Option<CommitId>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(labels) = labels {
+        if let Some((labels, user_name)) = labels {
             self.labels = labels;
+            self.user_name = user_name;
             self.head_commits.clear();
-            self.head_commits.extend(head);
+            self.head_commits.extend(head.clone());
+            self.head_commit = head;
         }
         if commits.len() < LOG_PAGE_SIZE {
             self.exhausted = true;
@@ -279,18 +351,24 @@ impl LogView {
             }
             self.commits.push(commit);
         }
-        if self.selected.is_none()
-            && let Some(first) = self.commits.first()
-        {
-            let id = first.id().clone();
-            self.select(id, cx);
-        }
+        // Nothing is selected until the user picks a commit.
         self.apply_filters(cx);
     }
 
     fn apply_filters(&mut self, cx: &mut Context<Self>) {
         let filters = &self.filters;
-        let text = filters.text.to_lowercase();
+        let pattern = if filters.regex {
+            regex::Regex::new(&filters.text).ok()
+        } else {
+            regex::Regex::new(&regex::escape(&filters.text)).ok()
+        };
+        let pattern = pattern.and_then(|pattern| {
+            regex::RegexBuilder::new(pattern.as_str())
+                .case_insensitive(!filters.match_case)
+                .build()
+                .ok()
+        });
+        let text_matches = |text: &str| pattern.as_ref().is_none_or(|re| re.is_match(text));
         let reachable: Option<HashSet<&CommitId>> = filters.branch.as_ref().map(|branch| {
             let tip = self
                 .labels
@@ -317,10 +395,13 @@ impl LogView {
             .iter()
             .enumerate()
             .filter(|(_, commit)| {
-                (text.is_empty()
-                    || commit.message().to_lowercase().contains(&text)
-                    || commit.id().as_str().starts_with(&text)
-                    || commit.author().name().to_lowercase().contains(&text))
+                (filters.text.is_empty()
+                    || text_matches(commit.message())
+                    || commit
+                        .id()
+                        .as_str()
+                        .starts_with(&filters.text.to_lowercase())
+                    || text_matches(commit.author().name()))
                     && reachable
                         .as_ref()
                         .is_none_or(|set| set.contains(commit.id()))
@@ -351,6 +432,31 @@ impl LogView {
     pub fn set_date_filter(&mut self, date: Option<DateFilter>, cx: &mut Context<Self>) {
         self.filters.date = date;
         self.apply_filters(cx);
+    }
+
+    /// Reads the text filter as a regular expression (`.*`).
+    pub fn set_regex(&mut self, regex: bool, cx: &mut Context<Self>) {
+        self.filters.regex = regex;
+        self.apply_filters(cx);
+    }
+
+    /// Matches the text filter's case (`Cc`).
+    pub fn set_match_case(&mut self, match_case: bool, cx: &mut Context<Self>) {
+        self.filters.match_case = match_case;
+        self.apply_filters(cx);
+    }
+
+    /// The content tab shown.
+    pub fn tab(&self) -> GitTab {
+        self.tab
+    }
+
+    pub fn set_tab(&mut self, tab: GitTab, cx: &mut Context<Self>) {
+        self.tab = tab;
+        if tab == GitTab::Console {
+            self.console_open = true;
+        }
+        cx.notify();
     }
 
     /// Selects `commit` and reads the files it changed.
@@ -401,130 +507,392 @@ impl LogView {
         }
     }
 
-    fn render_header(&self, active: bool) -> ToolWindowHeader {
-        ToolWindowHeader::new("git-header", "Git")
-            .active(active)
-            .tab(HeaderTab::new("git-tab-log", "Log").selected(true))
-    }
-
-    fn render_branches(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The header (`ToolWindowHeader` with `ContentTabLabel`s): the title,
+    /// the Log and Console tabs as pills, New Tab and its menu, then
+    /// Options and Hide.
+    fn render_header(&self, active: bool, cx: &mut Context<Self>) -> AnyElement {
+        let tokens = *cx.ij_tokens().tool_window();
         let log = *cx.ij_tokens().vcs_log();
-        let tree = *cx.ij_tokens().tree();
-        let repository = self.repository.read(cx);
-        let current = repository
-            .head()
-            .and_then(|head| head.branch())
-            .map(str::to_owned);
-        let head_text = repository.head().map(|head| head.display_text());
-        let mut groups: Vec<(&'static str, Vec<(String, BranchKind)>)> = vec![(
-            "HEAD",
-            head_text
-                .map(|text| vec![(text, BranchKind::Local)])
-                .unwrap_or_default(),
-        )];
-        for (title, kind) in [("Local", BranchKind::Local), ("Remote", BranchKind::Remote)] {
-            let names: Vec<(String, BranchKind)> = repository
-                .branches()
-                .iter()
-                .filter(|branch| branch.kind() == kind)
-                .map(|branch| (branch.name().to_owned(), kind))
-                .collect();
-            if !names.is_empty() {
-                groups.push((title, names));
-            }
+        let label = tokens.header_label_insets();
+        let toolbar = tokens.header_toolbar_insets();
+        let background = if active {
+            tokens.header_background()
+        } else {
+            tokens.header_inactive_background()
+        };
+        let islands = cx.ij_tokens().island().enabled();
+        let island_radius = ij_radius(cx.ij_tokens().island().arc(), cx);
+        let tab = self.tab;
+        let mut tabs =
+            vec![self.render_tab(GitTab::Log, "Log", tab == GitTab::Log, false, active, cx)];
+        if self.console_open {
+            tabs.push(self.render_tab(
+                GitTab::Console,
+                "Console",
+                tab == GitTab::Console,
+                true,
+                active,
+                cx,
+            ));
         }
-        let filter = self.filters.branch.clone();
-        let mut rows: Vec<AnyElement> = Vec::new();
-        for (title, names) in groups {
-            let open = self.branches_open.contains(title);
-            let is_head = title == "HEAD";
-            rows.push(
-                self.branch_row(
-                    SharedString::from(format!("git-branches-group-{title}")),
-                    0,
-                    Some(open),
-                    None,
-                    title.into(),
-                    false,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if !this.branches_open.remove(title) {
-                        this.branches_open.insert(title);
-                    }
-                    cx.notify();
+        let hide_focus = self.focus.clone();
+        let this = cx.entity().downgrade();
+        let new_tab_menu = {
+            let this = this.clone();
+            move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+                let this = this.clone();
+                menu.item(PopupMenuItem::new("Console").on_click(move |_, _, cx| {
+                    let _ = this.update(cx, |this, cx| this.set_tab(GitTab::Console, cx));
                 }))
-                .into_any_element(),
-            );
-            if !open {
-                continue;
             }
-            for (name, kind) in names {
-                let selected = filter.as_deref() == Some(name.as_str()) && !is_head;
-                let icon = if is_head || current.as_deref() == Some(name.as_str()) {
-                    Some(icons::nodes::STAR)
-                } else {
-                    None
-                };
-                let filter_name = (!is_head).then(|| name.clone());
-                let _ = kind;
-                rows.push(
-                    self.branch_row(
-                        SharedString::from(format!("git-branches-{title}-{name}")),
-                        1,
-                        None,
-                        Some(icon),
-                        name.into(),
-                        selected,
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        let next = if this.filters.branch == filter_name {
-                            None
-                        } else {
-                            filter_name.clone()
-                        };
-                        this.set_branch_filter(next, cx);
-                    }))
-                    .into_any_element(),
-                );
-            }
-        }
+        };
         div()
-            .id("git-branches-panel")
+            .relative()
             .flex_none()
-            .w(ij_px(log.branches_panel_width(), cx))
-            .h_full()
-            .overflow_y_scroll()
-            .py(ij_px(tree.content_insets().top, cx))
-            .children(rows)
+            .child(
+                div()
+                    .id("git-header")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .w_full()
+                    .h(ij_px(tokens.header_height(), cx))
+                    .bg(background)
+                    .when(islands, |this| this.rounded_t(island_radius))
+                    .text_color(cx.ij_tokens().text().foreground())
+                    .whitespace_nowrap()
+                    .child(
+                        div()
+                            .flex_none()
+                            .pl(ij_px(label.left, cx))
+                            .pr(ij_px(label.right, cx))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Git"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .ml(ij_px(log.header_tabs_start(), cx))
+                            .gap(ij_px(log.header_tab_gap(), cx))
+                            .children(tabs),
+                    )
+                    .child(
+                        ActionButton::new("git-new-tab", icons::general::ADD)
+                            .tooltip("New Tab")
+                            .popup_menu(new_tab_menu.clone()),
+                    )
+                    .child(
+                        ActionButton::new("git-new-tab-menu", icons::general::CHEVRON_DOWN)
+                            .tooltip("More Tabs")
+                            .popup_menu(new_tab_menu),
+                    )
+                    .child(div().flex_1().min_w_0())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .flex_none()
+                            .pl(ij_px(toolbar.left, cx))
+                            .pr(ij_px(toolbar.right, cx))
+                            .child(toolbar::button(
+                                ActionButton::new("git-options", icons::general::MORE_VERTICAL)
+                                    .tooltip("Options")
+                                    .popup_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                        presentation_menu(menu, this.clone())
+                                    }),
+                                cx,
+                            ))
+                            .child(toolbar::button(
+                                ActionButton::new("git-hide", icons::general::HIDE)
+                                    .tooltip("Hide")
+                                    .on_click(move |_, window, cx| window.focus(&hide_focus, cx))
+                                    .action("HideActiveWindow"),
+                                cx,
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .child(Separator::horizontal().color(tokens.header_border_color())),
+            )
             .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn branch_row(
+    /// A content tab: a pill when selected (`ContentTabLabel` in the New
+    /// UI), with a close button when `closable`.
+    fn render_tab(
         &self,
-        id: SharedString,
-        depth: i32,
-        expanded: Option<bool>,
-        icon: Option<Option<IconKey>>,
-        label: SharedString,
+        tab: GitTab,
+        label: &'static str,
         selected: bool,
+        closable: bool,
+        active: bool,
         cx: &mut Context<Self>,
-    ) -> gpui_kit::Stateful<gpui_kit::Div> {
-        let tree = *cx.ij_tokens().tree();
-        let level = tree.left_child_indent() + tree.right_child_indent();
-        let icon_size = ij_px(IconSize::Small.base_size() as i32, cx);
+    ) -> AnyElement {
+        let tabs = *cx.ij_tokens().editor_tabs();
+        let tool_window = *cx.ij_tokens().tool_window();
+        let log = *cx.ij_tokens().vcs_log();
+        let background = if active {
+            tabs.selected_background()
+        } else {
+            tabs.selected_inactive_background()
+        };
+        let border = if active {
+            tabs.selected_border_color()
+        } else {
+            tabs.selected_inactive_background()
+        };
+        let id = SharedString::from(format!("git-tab-{label}"));
+        let close_group = SharedString::from(format!("git-tab-close-{label}"));
         div()
             .id(id)
             .flex()
             .flex_row()
             .items_center()
+            .flex_none()
+            .h(ij_px(tabs.shape_height(), cx))
+            .px(ij_px(log.header_tab_padding(), cx))
+            .border_1()
+            .border_color(gpui_kit::transparent_black())
+            .rounded(ij_radius(tabs.shape_arc(), cx))
+            .when(selected, |this| this.bg(background).border_color(border))
+            .when(!selected, |this| {
+                this.hover(move |style| style.bg(tool_window.header_tab_hover_background()))
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_tab(tab, cx)))
+            .child(label)
+            .when(closable, |this| {
+                this.child(
+                    div()
+                        .id(close_group.clone())
+                        .group(close_group.clone())
+                        .relative()
+                        .flex_none()
+                        .ml(ij_px(log.header_tab_close_gap(), cx))
+                        .size(ij_px(IconSize::Small.base_size() as i32, cx))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.console_open = false;
+                            this.tab = GitTab::Log;
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .group_hover(close_group.clone(), |style| style.invisible())
+                                .child(IjIcon::new(icons::general::CLOSE_SMALL)),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .invisible()
+                                .group_hover(close_group, |style| style.visible())
+                                .child(IjIcon::new(icons::general::CLOSE_SMALL_HOVERED)),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The branches panel's tool strip (`BranchesDashboardTreeComponent`'s
+    /// vertical toolbar): hide the panel, New Branch…, Fetch.
+    fn render_branch_strip(&self, cx: &mut Context<Self>) -> AnyElement {
+        let focus = self.focus.clone();
+        let fetch_focus = self.focus.clone();
+        let visible = self.branches_visible;
+        let vertical = |button: ActionButton, cx: &App| {
+            let insets = cx.ij_tokens().vcs().toolbar_button_insets();
+            // A vertical toolbar turns the button insets around.
+            div()
+                .flex_none()
+                .pt(ij_px(insets.left, cx))
+                .pb(ij_px(insets.right, cx))
+                .pl(ij_px(insets.top, cx))
+                .pr(ij_px(insets.bottom, cx))
+                .child(button)
+        };
+        toolbar::column(cx)
+            .h_full()
+            .child(vertical(
+                ActionButton::new(
+                    "git-branches-toggle",
+                    if visible {
+                        icons::general::CHEVRON_LEFT
+                    } else {
+                        icons::general::CHEVRON_RIGHT
+                    },
+                )
+                .tooltip(if visible {
+                    "Hide Branches"
+                } else {
+                    "Show Branches"
+                })
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.branches_visible = !this.branches_visible;
+                    cx.notify();
+                })),
+                cx,
+            ))
+            .child(toolbar::separator_horizontal(cx))
+            .child(vertical(
+                ActionButton::new("git-branches-new", icons::general::ADD)
+                    .tooltip("New Branch…")
+                    .on_click(move |_, window, cx| window.focus(&focus, cx))
+                    .action("Git.Branch"),
+                cx,
+            ))
+            .child(vertical(
+                ActionButton::new("git-branches-fetch", icons::vcs::FETCH)
+                    .tooltip("Fetch")
+                    .on_click(move |_, window, cx| window.focus(&fetch_focus, cx))
+                    .action("Git.Fetch"),
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    /// The branches tree's rows: HEAD, then Local and Remote with branch
+    /// names split into folders at `/`, filtered by the search field.
+    fn branch_rows(&self, cx: &App) -> Vec<BranchRow> {
+        let repository = self.repository.read(cx);
+        let current = repository
+            .head()
+            .and_then(|head| head.branch())
+            .map(str::to_owned);
+        let query = self.branch_input.read(cx).value().trim().to_lowercase();
+        let mut rows = vec![BranchRow {
+            key: "HEAD".into(),
+            depth: 0,
+            label: "HEAD (Current Branch)".into(),
+            kind: BranchRowKind::Group { expandable: false },
+            branch: current.clone(),
+        }];
+        for (title, kind) in [("Local", BranchKind::Local), ("Remote", BranchKind::Remote)] {
+            let mut names: Vec<&str> = repository
+                .branches()
+                .iter()
+                .filter(|branch| branch.kind() == kind)
+                .map(|branch| branch.name())
+                .filter(|name| query.is_empty() || name.to_lowercase().contains(&query))
+                .collect();
+            if names.is_empty() {
+                continue;
+            }
+            // The current branch first, then by name (folders among them).
+            names.sort_by_key(|name| (Some(*name) != current.as_deref(), name.to_owned()));
+            rows.push(BranchRow {
+                key: title.into(),
+                depth: 0,
+                label: title.into(),
+                kind: BranchRowKind::Group { expandable: true },
+                branch: None,
+            });
+            if self.collapsed_branches.contains(title) {
+                continue;
+            }
+            let mut shown_folders: HashSet<String> = HashSet::new();
+            for name in names {
+                let parts: Vec<&str> = name.split('/').collect();
+                let mut hidden = false;
+                for depth in 0..parts.len() - 1 {
+                    let key = format!("{title}/{}", parts[..=depth].join("/"));
+                    if !hidden && shown_folders.insert(key.clone()) {
+                        rows.push(BranchRow {
+                            key: key.clone(),
+                            depth: depth as i32 + 1,
+                            label: parts[depth].to_owned().into(),
+                            kind: BranchRowKind::Folder,
+                            branch: None,
+                        });
+                    }
+                    hidden |= self.collapsed_branches.contains(&key);
+                }
+                if hidden {
+                    continue;
+                }
+                rows.push(BranchRow {
+                    key: format!("{title}/{name}"),
+                    depth: parts.len() as i32,
+                    label: parts[parts.len() - 1].to_owned().into(),
+                    kind: BranchRowKind::Branch {
+                        current: kind == BranchKind::Local && Some(name) == current.as_deref(),
+                    },
+                    branch: Some(name.to_owned()),
+                });
+            }
+        }
+        rows
+    }
+
+    fn render_branches(&self, cx: &mut Context<Self>) -> AnyElement {
+        let log = *cx.ij_tokens().vcs_log();
+        let margin = ij_px(log.search_field_margin(), cx);
+        let rows: Vec<AnyElement> = self
+            .branch_rows(cx)
+            .into_iter()
+            .map(|row| self.render_branch_row(row, cx))
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(ij_px(log.branches_panel_width(), cx))
+            .h_full()
+            .child(div().flex_none().p(margin).child(search_input(
+                &self.branch_input,
+                IjIcon::new(icons::general::SEARCH).into_any_element(),
+                None,
+                cx,
+            )))
+            .child(
+                div()
+                    .id("git-branches-tree")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .pt(ij_px(log.branch_tree_top(), cx) - margin)
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
+    fn render_branch_row(&self, row: BranchRow, cx: &mut Context<Self>) -> AnyElement {
+        let log = *cx.ij_tokens().vcs_log();
+        let tree = *cx.ij_tokens().tree();
+        let icon_size = IconSize::Small.base_size() as i32;
+        let selected = row.branch.is_some()
+            && matches!(row.kind, BranchRowKind::Branch { .. })
+            && self.filters.branch == row.branch;
+        let expandable = matches!(
+            row.kind,
+            BranchRowKind::Folder | BranchRowKind::Group { expandable: true }
+        );
+        let expanded = !self.collapsed_branches.contains(&row.key);
+        let key = row.key.clone();
+        let branch = row.branch.clone();
+        let kind = row.kind;
+        let current_color = log.current_branch_icon_color();
+        let background = cx.ij_tokens().tool_window().background();
+        div()
+            .id(SharedString::from(format!("git-branches-{}", row.key)))
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_none()
             .h(ij_px(tree.row_height(), cx))
-            .mx(ij_px(tree.content_insets().left, cx))
-            .pl(ij_px(depth * level, cx))
-            .gap(ij_px(tree.icon_text_gap(), cx))
-            .rounded(ij_radius(tree.selection_arc(), cx))
+            .pl(ij_px(
+                log.branch_tree_left() + row.depth * log.branch_tree_indent(),
+                cx,
+            ))
             .whitespace_nowrap()
             .overflow_hidden()
             .text_color(if selected {
@@ -536,28 +904,68 @@ impl LogView {
             .when(!selected, |this| {
                 this.hover(|this| this.bg(tree.hover_background()))
             })
-            .when_some(expanded, |this, open| {
-                this.child(IjIcon::new(if open {
-                    icons::general::CHEVRON_DOWN
-                } else {
-                    icons::general::CHEVRON_RIGHT
-                }))
-            })
-            .when_some(icon, |this, icon| {
-                this.child(
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match kind {
+                BranchRowKind::Branch { .. } => {
+                    let next = if this.filters.branch == branch {
+                        None
+                    } else {
+                        branch.clone()
+                    };
+                    this.set_branch_filter(next, cx);
+                }
+                _ if expandable => {
+                    if !this.collapsed_branches.remove(&key) {
+                        this.collapsed_branches.insert(key.clone());
+                    }
+                    cx.notify();
+                }
+                _ => {}
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .w(ij_px(icon_size, cx))
+                    .when(expandable, |this| {
+                        this.child(IjIcon::new(if expanded {
+                            icons::general::CHEVRON_DOWN
+                        } else {
+                            icons::general::CHEVRON_RIGHT
+                        }))
+                    }),
+            )
+            .map(|this| match kind {
+                BranchRowKind::Group { .. } => this.child(
                     div()
-                        .flex_none()
-                        .size(icon_size)
-                        .when_some(icon, |this, icon| this.child(IjIcon::new(icon))),
-                )
+                        .ml(ij_px(log.branch_group_text_gap(), cx))
+                        .child(row.label.clone()),
+                ),
+                _ => this
+                    .child(
+                        div()
+                            .flex_none()
+                            .ml(ij_px(log.branch_icon_gap(), cx))
+                            .mr(ij_px(log.branch_text_gap(), cx))
+                            .size(ij_px(icon_size, cx))
+                            .map(|this| match kind {
+                                BranchRowKind::Folder => {
+                                    this.child(IjIcon::new(icons::nodes::FOLDER))
+                                }
+                                BranchRowKind::Branch { current: true } => this.child(tag_icon(
+                                    vec![current_color.into()],
+                                    true,
+                                    background,
+                                    cx,
+                                )),
+                                _ => this.child(IjIcon::new(icons::toolwindows::VCS)),
+                            }),
+                    )
+                    .child(row.label.clone()),
             })
-            .child(label)
+            .into_any_element()
     }
 
     fn render_filter_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let log = *cx.ij_tokens().vcs_log();
-        let tool_window = *cx.ij_tokens().tool_window();
-        let insets = tool_window.header_toolbar_insets();
         let repository = self.repository.read(cx);
         let branches: Vec<String> = repository
             .branches()
@@ -588,15 +996,13 @@ impl LogView {
                     {
                         let this = this.clone();
                         let checked = current == value;
-                        menu = menu.item(
-                            gpui_kit::component::menu::PopupMenuItem::new(label)
-                                .checked(checked)
-                                .on_click(move |_, _, cx| {
-                                    let value = value.clone();
-                                    let _ = this
-                                        .update(cx, |this, cx| this.set_branch_filter(value, cx));
-                                }),
-                        );
+                        menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
+                            move |_, _, cx| {
+                                let value = value.clone();
+                                let _ =
+                                    this.update(cx, |this, cx| this.set_branch_filter(value, cx));
+                            },
+                        ));
                     }
                     menu
                 },
@@ -617,15 +1023,12 @@ impl LogView {
                     {
                         let this = this.clone();
                         let checked = current == value;
-                        menu = menu.item(
-                            gpui_kit::component::menu::PopupMenuItem::new(label)
-                                .checked(checked)
-                                .on_click(move |_, _, cx| {
-                                    let value = value.clone();
-                                    let _ =
-                                        this.update(cx, |this, cx| this.set_user_filter(value, cx));
-                                }),
-                        );
+                        menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
+                            move |_, _, cx| {
+                                let value = value.clone();
+                                let _ = this.update(cx, |this, cx| this.set_user_filter(value, cx));
+                            },
+                        ));
                     }
                     menu
                 },
@@ -652,7 +1055,7 @@ impl LogView {
                     ] {
                         let this = this.clone();
                         menu = menu.item(
-                            gpui_kit::component::menu::PopupMenuItem::new(label)
+                            PopupMenuItem::new(label)
                                 .checked(current == value)
                                 .on_click(move |_, _, cx| {
                                     let _ =
@@ -665,38 +1068,100 @@ impl LogView {
                 cx,
             )
         };
-        let paths_menu = filter_menu(
-            "git-filter-paths",
-            "Paths",
-            None,
-            |menu, _, _| {
-                menu.item(gpui_kit::component::menu::PopupMenuItem::new("All").checked(true))
-                    .item(
-                        gpui_kit::component::menu::PopupMenuItem::new("Select Folders…")
-                            .disabled(true),
-                    )
-            },
-            cx,
-        );
+        let filter_focus = self.filter_input.clone();
+        let margin = ij_px(log.search_field_margin(), cx);
         div()
             .flex()
             .flex_row()
             .flex_none()
             .items_center()
-            .h(ij_px(tool_window.header_height(), cx))
-            .pl(ij_px(insets.left, cx))
-            .pr(ij_px(insets.right, cx))
-            .gap(ij_px(cx.ij_tokens().vcs().toolbar_gap(), cx))
+            .h(ij_px(log.filter_bar_height(), cx))
             .child(
                 div()
+                    .flex_none()
                     .w(ij_px(log.filter_field_width(), cx))
-                    .child(SearchField::new(&self.filter_input)),
+                    .m(margin)
+                    .child(self.render_text_filter(cx)),
             )
+            .child(div().w(ij_px(log.filter_bar_gap(), cx) - margin))
             .child(branch_menu)
             .child(user_menu)
             .child(date_menu)
-            .child(paths_menu)
+            .child(div().flex_1().min_w_0())
+            // The filters that do not fit: Paths.
+            .child(
+                ActionButton::new("git-filter-more", icons::general::CHEVRON_RIGHT)
+                    .tooltip("More Filters")
+                    .popup_menu(|menu, _, _| {
+                        menu.item(PopupMenuItem::new("Paths: All").checked(true))
+                    }),
+            )
+            .child(div().w(ij_px(log.filter_overflow_gap(), cx)))
+            .child(
+                toolbar::row(cx)
+                    .p_0()
+                    .pr(ij_px(cx.ij_tokens().vcs().toolbar_insets().right, cx))
+                    .child(toolbar::button(
+                        ActionButton::new("git-log-refresh", icons::general::REFRESH)
+                            .tooltip("Refresh")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.reload(cx))),
+                        cx,
+                    ))
+                    .child(toolbar::button(
+                        ActionButton::new("git-log-presentation", icons::general::SHOW)
+                            .tooltip("View Options")
+                            .popup_menu(move |menu, _, _| presentation_menu(menu, this.clone())),
+                        cx,
+                    ))
+                    .child(toolbar::button(
+                        ActionButton::new("git-log-go-to", icons::general::SEARCH)
+                            .tooltip("Go to Hash/Branch/Tag")
+                            .on_click(move |_, window, cx| {
+                                filter_focus.update(cx, |input, cx| input.focus(window, cx))
+                            }),
+                        cx,
+                    )),
+            )
             .into_any_element()
+    }
+
+    /// The text filter (`VcsLogTextFilterField`): a history-search field
+    /// with the regex and match-case toggles inside.
+    fn render_text_filter(&self, cx: &mut Context<Self>) -> AnyElement {
+        let regex = self.filters.regex;
+        let match_case = self.filters.match_case;
+        let toggle = |id: &'static str, icon: IconKey, tooltip: &'static str, on: bool| {
+            ActionButton::new(id, icon).tooltip(tooltip).selected(on)
+        };
+        let toggles = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .child(toolbar::button(
+                toggle("git-filter-regex", icons::inline::REGEX, "Regex", regex).on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.set_regex(!regex, cx)),
+                ),
+                cx,
+            ))
+            .child(toolbar::button(
+                toggle(
+                    "git-filter-case",
+                    icons::inline::MATCH_CASE,
+                    "Match Case",
+                    match_case,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_match_case(!match_case, cx)
+                })),
+                cx,
+            ))
+            .into_any_element();
+        search_input(
+            &self.filter_input,
+            IjIcon::new(icons::inline::SEARCH_HISTORY).into_any_element(),
+            Some(toggles),
+            cx,
+        )
     }
 
     fn render_table(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -745,6 +1210,51 @@ impl LogView {
             .into_any_element()
     }
 
+    /// The ref labels of `commit`, as `GitRefManager.groupForTable` groups
+    /// them: `HEAD` joins the current branch's label, in front.
+    fn label_groups(&self, commit: &CommitId, cx: &App) -> Vec<(String, Vec<Hsla>)> {
+        let log = *cx.ij_tokens().vcs_log();
+        let labels = self.labels.get(commit).map_or(&[][..], Vec::as_slice);
+        let color = |label: &RefLabel| -> Hsla {
+            match label {
+                RefLabel::Head => log.head_color(),
+                RefLabel::LocalBranch(_) => log.local_branch_color(),
+                RefLabel::RemoteBranch(_) => log.remote_branch_color(),
+                RefLabel::Tag(_) => log.tag_color(),
+            }
+            .into()
+        };
+        let has_head =
+            labels.contains(&RefLabel::Head) || self.head_commit.as_ref() == Some(commit);
+        let current = self
+            .repository
+            .read(cx)
+            .head()
+            .and_then(|head| head.branch())
+            .map(str::to_owned);
+        let mut groups: Vec<(String, Vec<Hsla>)> = Vec::new();
+        let mut head_used = false;
+        for label in labels {
+            match label {
+                RefLabel::Head => {}
+                RefLabel::LocalBranch(name)
+                    if has_head && !head_used && current.as_deref() == Some(name) =>
+                {
+                    head_used = true;
+                    groups.insert(
+                        0,
+                        (name.clone(), vec![color(&RefLabel::Head), color(label)]),
+                    );
+                }
+                other => groups.push((other.text().to_owned(), vec![color(other)])),
+            }
+        }
+        if has_head && !head_used {
+            groups.insert(0, ("HEAD".to_owned(), vec![color(&RefLabel::Head)]));
+        }
+        groups
+    }
+
     fn render_commit_row(
         &self,
         visible_ix: usize,
@@ -772,18 +1282,33 @@ impl LogView {
             (false, _) if on_head => (Some(log.current_branch_background()), tree.foreground()),
             _ => (None, tree.foreground()),
         };
-        let secondary = if selected && focused {
-            foreground
-        } else {
+        // Merge commits are grayed (`MergeCommitsHighlighter`).
+        let foreground = if commit.is_merge() && !(selected && focused) {
             text.info_foreground()
+        } else {
+            foreground
         };
+        let row_background = background.unwrap_or(cx.ij_tokens().tool_window().background());
         let graph = (lanes > 0)
             .then(|| self.graph.rows().get(ix).cloned())
             .flatten();
+        let is_head_commit = self.head_commit.as_ref() == Some(commit.id());
         let lane_width = graph_lane_width(&log, cx);
-        let labels = self.labels.get(commit.id()).cloned().unwrap_or_default();
+        let labels = self.label_groups(commit.id(), cx);
         let id = commit.id().clone();
         let padding = ij_px(log.cell_padding(), cx);
+        let author = commit.author();
+        let mine = self.user_name.as_deref() == Some(author.name());
+        // The author is starred when someone else committed
+        // (`VcsUserUtil.isSamePerson` fails).
+        let author_text = if author.name() == commit.committer().name()
+            && author.email() == commit.committer().email()
+        {
+            author.name().to_owned()
+        } else {
+            format!("{}*", author.name())
+        };
+        let label_size = ij_px(UI_FONT_SIZE - log.label_font_size_decrease(), cx);
         div()
             .id(ElementId::from(SharedString::from(format!(
                 "git-commit-{}",
@@ -811,35 +1336,57 @@ impl LogView {
                     .w(lane_width * lanes as f32)
                     .ml(padding)
                     .when_some(graph, |this, graph| {
-                        this.child(graph_cell(graph, log, lane_width, cx))
+                        this.child(graph_cell(
+                            graph,
+                            log,
+                            lane_width,
+                            is_head_commit,
+                            row_background,
+                            cx,
+                        ))
                     }),
             )
             .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .ml(ij_px(log.graph_text_gap(), cx))
-                    .gap(ij_px(log.label_gap(), cx))
-                    .children(labels.iter().map(|label| ref_chip(label, &log, cx)))
-                    .child(
-                        div()
-                            .ml(ij_px(log.label_gap(), cx))
-                            .overflow_hidden()
-                            .child(commit.subject().to_owned()),
-                    ),
+                    .ml(ij_px_f(
+                        log.graph_text_gap() as f32 * log.row_height() as f32
+                            / log.graph_base_row_height() as f32,
+                        cx,
+                    ))
+                    .child(commit.subject().to_owned()),
             )
+            .when(!labels.is_empty(), |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_none()
+                        .items_center()
+                        .gap(ij_px(log.label_gap(), cx))
+                        .text_size(label_size)
+                        .text_color(log.reference_foreground())
+                        .children(labels.into_iter().map(|(name, colors)| {
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(ij_px(log.label_icon_text_gap(), cx))
+                                .child(tag_icon(colors, false, row_background, cx))
+                                .child(name)
+                        })),
+                )
+            })
             .child(
                 div()
                     .flex_none()
                     .w(ij_px(log.author_column_width(), cx))
                     .px(padding)
                     .overflow_hidden()
-                    .text_color(secondary)
-                    .child(commit.author().name().to_owned()),
+                    .when(mine, |this| this.font_weight(FontWeight::SEMIBOLD))
+                    .child(author_text),
             )
             .child(
                 div()
@@ -847,15 +1394,13 @@ impl LogView {
                     .w(ij_px(log.date_column_width(), cx))
                     .px(padding)
                     .overflow_hidden()
-                    .text_color(secondary)
-                    .child(format_date(
-                        commit.author().time(),
-                        commit.author().offset(),
-                    )),
+                    .child(format_date(author.time(), local_offset(author.time()))),
             )
             .into_any_element()
     }
 
+    /// The changes and details of the selected commit, or their empty
+    /// texts.
     fn render_details(&self, cx: &mut Context<Self>) -> AnyElement {
         let log = *cx.ij_tokens().vcs_log();
         let tree = *cx.ij_tokens().tree();
@@ -872,7 +1417,7 @@ impl LogView {
             .unwrap_or_default();
         let commit_id = commit.map(|commit| commit.id().clone());
         let file_rows: Vec<AnyElement> = changes
-            .into_iter()
+            .iter()
             .map(|change| {
                 let style = match change.kind() {
                     ChangeKind::Added => RowTextStyle::Added,
@@ -920,7 +1465,7 @@ impl LogView {
             .collect();
         let message: Option<AnyElement> = commit.map(|commit| {
             let author = commit.author();
-            let date = format_date(author.time(), author.offset());
+            let date = format_date(author.time(), local_offset(author.time()));
             let body = commit.message().trim_end();
             let body = body
                 .split_once('\n')
@@ -950,6 +1495,44 @@ impl LogView {
                 .child(div().text_color(text.info_foreground()).child(date))
                 .into_any_element()
         });
+        let empty_text = |label: &'static str, top: i32, cx: &App| {
+            div()
+                .flex()
+                .justify_center()
+                .pt(ij_px(top, cx))
+                .text_color(text.info_foreground())
+                .child(label)
+                .into_any_element()
+        };
+        let has_selection = commit.is_some();
+        let toolbar = toolbar::row(cx)
+            .child(toolbar::button(
+                ActionButton::new("git-details-diff", icons::vcs::DIFF)
+                    .tooltip("Show Diff")
+                    .disabled(changes.is_empty())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        let Some((commit, changes)) = this.details.clone() else {
+                            return;
+                        };
+                        if let Some(change) = changes.into_iter().next() {
+                            cx.emit(LogViewEvent::ShowCommitDiff { commit, change });
+                        }
+                    })),
+                cx,
+            ))
+            .child(div().flex_1())
+            .child(toolbar::button(
+                ActionButton::new("git-details-expand", icons::general::EXPAND_ALL)
+                    .tooltip("Expand All")
+                    .disabled(true),
+                cx,
+            ))
+            .child(toolbar::button(
+                ActionButton::new("git-details-collapse", icons::general::COLLAPSE_ALL)
+                    .tooltip("Collapse All")
+                    .disabled(true),
+                cx,
+            ));
         div()
             .id("git-details")
             .flex()
@@ -959,12 +1542,26 @@ impl LogView {
             .h_full()
             .child(
                 div()
-                    .id("git-details-files")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .py(ij_px(tree.content_insets().top, cx))
-                    .children(file_rows),
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .h(relative(log.details_proportion()))
+                    .child(toolbar)
+                    .child(
+                        div()
+                            .id("git-details-files")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .when(has_selection, |this| this.children(file_rows))
+                            .when(!has_selection, |this| {
+                                this.child(empty_text(
+                                    "Select commit to view changes",
+                                    log.empty_text_top(),
+                                    cx,
+                                ))
+                            }),
+                    ),
             )
             .child(Separator::horizontal())
             .child(
@@ -973,10 +1570,101 @@ impl LogView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .children(message),
+                    .when_some(message, |this, message| this.child(message))
+                    .when(!has_selection, |this| {
+                        this.child(empty_text(
+                            "Commit details",
+                            log.details_empty_text_top(),
+                            cx,
+                        ))
+                    }),
             )
             .into_any_element()
     }
+
+    /// The Console tab: the git commands run in this window and what they
+    /// printed.
+    fn render_console(&self, cx: &mut Context<Self>) -> AnyElement {
+        let editor = *cx.ij_tokens().code_editor();
+        let text = *cx.ij_tokens().text();
+        let lines = self.repository.read(cx).git().console_lines();
+        let padding = ij_px(cx.ij_tokens().vcs_log().cell_padding(), cx);
+        div()
+            .id("git-console")
+            .size_full()
+            .overflow_y_scroll()
+            .p(padding)
+            .font_family(EDITOR_FONT_FAMILY)
+            .text_size(ij_px(editor.font_size(), cx))
+            .whitespace_nowrap()
+            .when(lines.is_empty(), |this| {
+                this.text_color(text.info_foreground())
+                    .child("No git commands run yet")
+            })
+            .children(lines.into_iter().map(|line| {
+                let command = line.starts_with('[');
+                div()
+                    .when(!command, |this| this.text_color(text.info_foreground()))
+                    .child(line)
+            }))
+            .into_any_element()
+    }
+}
+
+/// The view options (`Vcs.Log.PresentationSettings`): the branches panel
+/// and the details pane.
+fn presentation_menu(menu: PopupMenu, this: gpui_kit::WeakEntity<LogView>) -> PopupMenu {
+    let Some(view) = this.upgrade() else {
+        return menu;
+    };
+    let (branches, details) = (view.downgrade(), view.downgrade());
+    menu.item(
+        PopupMenuItem::new("Show Branches").on_click(move |_, _, cx| {
+            let _ = branches.update(cx, |view, cx| {
+                view.branches_visible = !view.branches_visible;
+                cx.notify();
+            });
+        }),
+    )
+    .item(
+        PopupMenuItem::new("Show Details").on_click(move |_, _, cx| {
+            let _ = details.update(cx, |view, cx| {
+                view.details_visible = !view.details_visible;
+                cx.notify();
+            });
+        }),
+    )
+}
+
+/// A search field of the log (`SearchTextField`): `icon` before the text,
+/// `suffix` (toggles) inside the right end.
+fn search_input(
+    state: &Entity<InputState>,
+    icon: AnyElement,
+    suffix: Option<AnyElement>,
+    cx: &App,
+) -> AnyElement {
+    let component = *cx.ij_tokens().component();
+    let log = *cx.ij_tokens().vcs_log();
+    let margin = component.text_field_margin();
+    // Toggles at the end reach the border; text alone keeps the margin.
+    let right = if suffix.is_some() { 0 } else { margin.right };
+    // Extra small: the frame keeps the least end padding after the
+    // toggles.
+    let input = Input::new(state)
+        .xsmall()
+        .prefix(icon)
+        .when_some(suffix, |input, suffix| input.suffix(suffix));
+    // `Input::h` only sizes multi-line inputs: set the style's height.
+    Styled::h(input, ij_px(log.search_field_height(), cx))
+        .text_size(ij_px(UI_FONT_SIZE, cx))
+        .pl(ij_px(margin.right, cx))
+        .pr(ij_px(right, cx))
+        .gap(ij_px(log.search_field_icon_gap(), cx))
+        .bg(component.text_field_background())
+        .border_color(component.border_color())
+        .rounded(ij_radius(component.arc(), cx))
+        .into_any_element()
 }
 
 /// The width of one lane at the table's row height
@@ -988,13 +1676,38 @@ fn graph_lane_width(log: &VcsLogTokens, cx: &App) -> Pixels {
     )
 }
 
+/// Rounds a diameter down to an odd number of pixels
+/// (`PaintUtil.alignToInt(.., FLOOR, ODD)`), as the graph's circles are.
+fn odd_floor(diameter: f32) -> f32 {
+    let floor = diameter.floor();
+    if floor as i32 % 2 == 0 {
+        floor - 1.
+    } else {
+        floor
+    }
+}
+
 /// One row's graph: the edges and the commit's circle
-/// (`SimpleGraphCellPainter`).
-fn graph_cell(graph: GraphRow, log: VcsLogTokens, lane_width: Pixels, cx: &App) -> AnyElement {
+/// (`SimpleGraphCellPainter`); the current commit is a ring with a dot
+/// (`HeadNodePainter`).
+fn graph_cell(
+    graph: GraphRow,
+    log: VcsLogTokens,
+    lane_width: Pixels,
+    head: bool,
+    background: IjColor,
+    cx: &App,
+) -> AnyElement {
     let scale = log.row_height() as f32 / log.graph_base_row_height() as f32;
     let thickness = ij_px_f(log.line_thickness() * scale, cx);
-    let radius = ij_px_f(log.circle_radius() as f32 * scale, cx);
+    let radius = ij_px_f(odd_floor(2. * log.circle_radius() as f32 * scale) / 2., cx);
+    let outer_radius = ij_px_f(
+        odd_floor(2. * (log.circle_radius() + log.head_node_radius_delta()) as f32 * scale) / 2.,
+        cx,
+    );
+    let delta = ij_px_f((log.head_node_radius_delta() as f32 * scale).floor(), cx);
     let color = move |id: i32| -> Hsla { log.graph_color(id).into() };
+    let background: Hsla = background.into();
     canvas(
         |_, _, _| {},
         move |bounds: Bounds<Pixels>, _, window, _| {
@@ -1013,42 +1726,148 @@ fn graph_cell(graph: GraphRow, log: VcsLogTokens, lane_width: Pixels, cx: &App) 
                 }
             }
             let center = point(x(graph.node_lane()), bounds.center().y);
-            let circle = Bounds::new(
-                point(center.x - radius, center.y - radius),
-                gpui_kit::size(radius * 2., radius * 2.),
-            );
-            window.paint_quad(fill(circle, color(graph.node_color())).corner_radii(radius));
+            let mut circle = |radius: Pixels, fill_color: Hsla| {
+                let bounds = Bounds::new(
+                    point(center.x - radius, center.y - radius),
+                    gpui_kit::size(radius * 2., radius * 2.),
+                );
+                window.paint_quad(fill(bounds, fill_color).corner_radii(radius));
+            };
+            let node = color(graph.node_color());
+            if head {
+                circle(outer_radius, node);
+                circle(outer_radius - delta, background);
+                circle(outer_radius - delta * 2., node);
+            } else {
+                circle(radius, node);
+            }
         },
     )
     .size_full()
     .into_any_element()
 }
 
-/// A ref label: the ref's color as a tinted chip with its name.
-fn ref_chip(label: &RefLabel, log: &VcsLogTokens, cx: &App) -> AnyElement {
-    let color: Hsla = match label {
-        RefLabel::Head => log.head_color(),
-        RefLabel::LocalBranch(_) => log.local_branch_color(),
-        RefLabel::RemoteBranch(_) => log.remote_branch_color(),
-        RefLabel::Tag(_) => log.tag_color(),
-    }
-    .into();
-    div()
-        .flex_none()
-        .px(ij_px(log.label_padding(), cx))
-        .rounded(ij_radius(log.label_arc(), cx))
-        .bg(color.opacity(0.2))
-        .border_1()
-        .border_color(color.opacity(0.6))
-        .text_color(log.reference_foreground())
-        .child(label.text().to_owned())
-        .into_any_element()
+/// A tag icon on `TagPainter`'s 16px grid: one outlined tag per color,
+/// each 2/6.25 of the size right of the one behind it, the front one
+/// dotted (`LabelIcon.paintTagsForNewUi`); `filled` paints the current
+/// branch's solid tag (`currentBranch.svg`).
+fn tag_icon(colors: Vec<Hsla>, filled: bool, background: IjColor, cx: &App) -> AnyElement {
+    let log = *cx.ij_tokens().vcs_log();
+    let size = log.label_icon_size() as f32;
+    let step = size / 6.25 * 2.;
+    let count = colors.len().max(1);
+    let width = (size + step * (count - 1) as f32).round();
+    let background: Hsla = background.into();
+    let stroke = ij_px_f(size / 16., cx);
+    let unit = ij_px_f(size / 16., cx);
+    canvas(
+        |_, _, _| {},
+        move |bounds: Bounds<Pixels>, _, window, _| {
+            let at = |offset: f32, x: f32, y: f32| {
+                point(
+                    bounds.left() + unit * (x + offset / (size / 16.)),
+                    bounds.top() + unit * y,
+                )
+            };
+            let outline = |offset: f32, mut path: PathBuilder| {
+                path.move_to(at(offset, 13.4495, 7.5001));
+                path.line_to(at(offset, 7.01028, 13.9394));
+                path.cubic_bezier_to(
+                    at(offset, 6.30317, 13.9394),
+                    at(offset, 6.81502, 14.1347),
+                    at(offset, 6.49843, 14.1347),
+                );
+                path.line_to(at(offset, 2.06053, 9.69679));
+                path.cubic_bezier_to(
+                    at(offset, 2.06053, 8.98968),
+                    at(offset, 1.86527, 9.50152),
+                    at(offset, 1.86527, 9.18494),
+                );
+                path.line_to(at(offset, 8.49978, 2.55035));
+                path.cubic_bezier_to(
+                    at(offset, 8.92404, 2.40893),
+                    at(offset, 8.61106, 2.43907),
+                    at(offset, 8.76824, 2.38667),
+                );
+                path.line_to(at(offset, 12.6363, 2.93926));
+                path.cubic_bezier_to(
+                    at(offset, 13.0606, 3.36352),
+                    at(offset, 12.8563, 2.97069),
+                    at(offset, 13.0292, 3.14354),
+                );
+                path.line_to(at(offset, 13.5909, 7.07584));
+                path.cubic_bezier_to(
+                    at(offset, 13.4495, 7.5001),
+                    at(offset, 13.6132, 7.23163),
+                    at(offset, 13.5608, 7.38882),
+                );
+                path.close();
+                path.build().ok()
+            };
+            let dot = |offset: f32, color: Hsla, window: &mut Window| {
+                let center = at(offset, 10.5, 5.5);
+                let bounds = Bounds::new(
+                    point(center.x - unit, center.y - unit),
+                    gpui_kit::size(unit * 2., unit * 2.),
+                );
+                window.paint_quad(fill(bounds, color).corner_radii(unit));
+            };
+            for (ix, color) in colors.iter().rev().enumerate() {
+                let offset = step * ix as f32;
+                let front = ix == count - 1;
+                if filled {
+                    if let Some(path) = outline(offset, PathBuilder::fill()) {
+                        window.paint_path(path, *color);
+                    }
+                    if let Some(path) = outline(offset, PathBuilder::stroke(stroke)) {
+                        window.paint_path(path, *color);
+                    }
+                    dot(offset, background, window);
+                    continue;
+                }
+                if let Some(path) = outline(offset, PathBuilder::fill()) {
+                    window.paint_path(path, background);
+                }
+                if let Some(path) = outline(offset, PathBuilder::stroke(stroke)) {
+                    window.paint_path(path, *color);
+                }
+                if front {
+                    dot(offset, *color, window);
+                }
+            }
+        },
+    )
+    .flex_none()
+    .w(ij_px_f(width, cx))
+    .h(ij_px_f(size, cx))
+    .into_any_element()
 }
 
-/// Formats a commit time as IntelliJ's log does for the `en_US` locale
-/// (`DateFormatUtil.formatDateTime`): `3/2/26, 10:00 AM`, in the commit's
-/// own time zone.
+/// The local time zone's offset at `seconds`, in seconds east of UTC: the
+/// log shows times in the system zone, as `DateFormatUtil` does.
+pub fn local_offset(seconds: i64) -> i32 {
+    jiff::Timestamp::from_second(seconds)
+        .map(|time| jiff::tz::TimeZone::system().to_offset(time).seconds())
+        .unwrap_or(0)
+}
+
+/// Whether the system formats dates the US way (`LC_TIME`, then `LC_ALL`,
+/// then `LANG`, as IntelliJ's system date format follows).
+fn us_dates() -> bool {
+    ["LC_ALL", "LC_TIME", "LANG"]
+        .iter()
+        .find_map(|key| std::env::var(key).ok().filter(|value| !value.is_empty()))
+        .is_some_and(|locale| locale.starts_with("en_US") || locale == "C" || locale == "POSIX")
+}
+
+/// Formats a commit time as IntelliJ's log does with the system's date
+/// format (`DateFormatUtil.formatDateTime`), at `offset` seconds east of
+/// UTC: `03/03/2026, 20:00` in most locales, `3/3/26, 8:00 PM` in the US.
 pub fn format_date(seconds: i64, offset: i32) -> String {
+    format_date_as(seconds, offset, us_dates())
+}
+
+fn format_date_as(seconds: i64, offset: i32, us: bool) -> String {
     let local = seconds + offset as i64;
     let days = local.div_euclid(86_400);
     let secs = local.rem_euclid(86_400);
@@ -1064,6 +1883,9 @@ pub fn format_date(seconds: i64, offset: i32) -> String {
     let year = yoe + era * 400 + i64::from(month <= 2);
     let hour = secs / 3600;
     let minute = (secs % 3600) / 60;
+    if !us {
+        return format!("{day:02}/{month:02}/{year}, {hour:02}:{minute:02}");
+    }
     let (hour12, meridiem) = match hour {
         0 => (12, "AM"),
         1..=11 => (hour, "AM"),
@@ -1156,11 +1978,40 @@ impl Focusable for LogView {
 impl Render for LogView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.focus.contains_focused(window, cx);
-        let header = self.render_header(active);
-        let branches = self.render_branches(cx);
-        let filters = self.render_filter_bar(cx);
-        let table = self.render_table(cx);
-        let details = self.render_details(cx);
+        let header = self.render_header(active, cx);
+        let body = match self.tab {
+            GitTab::Console => self.render_console(cx),
+            GitTab::Log => {
+                let strip = self.render_branch_strip(cx);
+                let branches = self.branches_visible.then(|| self.render_branches(cx));
+                let filters = self.render_filter_bar(cx);
+                let table = self.render_table(cx);
+                let details = self.details_visible.then(|| self.render_details(cx));
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
+                    .size_full()
+                    .child(strip)
+                    .child(Separator::vertical())
+                    .when_some(branches, |this, branches| {
+                        this.child(branches).child(Separator::vertical())
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(filters)
+                            .child(table),
+                    )
+                    .when_some(details, |this, details| {
+                        this.child(Separator::vertical()).child(details)
+                    })
+                    .into_any_element()
+            }
+        };
         let tokens = cx.ij_tokens();
         div()
             .id("git-log-view")
@@ -1170,28 +2021,7 @@ impl Render for LogView {
             .bg(tokens.tool_window().background())
             .text_color(tokens.tree().foreground())
             .child(header)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_stretch()
-                    .flex_1()
-                    .min_h_0()
-                    .child(branches)
-                    .child(Separator::vertical())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(filters)
-                            .child(Separator::horizontal())
-                            .child(table),
-                    )
-                    .child(Separator::vertical())
-                    .child(details),
-            )
+            .child(div().flex_1().min_h_0().child(body))
     }
 }
 
@@ -1202,11 +2032,18 @@ mod tests {
     #[test]
     fn dates_read_like_intellij() {
         // 2026-03-02 10:00 UTC.
-        assert_eq!(format_date(1_772_445_600, 0), "3/2/26, 10:00\u{202F}AM");
         assert_eq!(
-            format_date(1_772_445_600 + 5 * 3600, 0),
+            format_date_as(1_772_445_600, 0, true),
+            "3/2/26, 10:00\u{202F}AM"
+        );
+        assert_eq!(
+            format_date_as(1_772_445_600 + 5 * 3600, 0, true),
             "3/2/26, 3:00\u{202F}PM"
         );
-        assert_eq!(format_date(0, 3600), "1/1/70, 1:00\u{202F}AM");
+        assert_eq!(format_date_as(0, 3600, true), "1/1/70, 1:00\u{202F}AM");
+        assert_eq!(
+            format_date_as(1_772_445_600, 2 * 3600, false),
+            "02/03/2026, 12:00"
+        );
     }
 }

@@ -198,7 +198,7 @@ async fn the_commit_window_lists_changes_and_commits_the_checked_file(cx: &mut T
     let opened = open(cx, &repo).await;
     let commit = cx.read(|cx| opened.session.read(cx).commit_view().clone());
     assert!(
-        settle(cx, |cx| commit.read(cx).rows().len() == 5).await,
+        settle(cx, |cx| commit.read(cx).rows().len() == 3).await,
         "rows: {:?}",
         cx.read(|cx| commit
             .read(cx)
@@ -215,17 +215,17 @@ async fn the_commit_window_lists_changes_and_commits_the_checked_file(cx: &mut T
             .map(|row| row.label().to_string())
             .collect()
     });
+    // Files flat under their changelist; unversioned files collapsed.
+    assert_eq!(labels, ["Changes", "main.rs", "Unversioned Files"]);
+    // Nothing starts checked; the first row starts selected.
+    assert!(cx.read(|cx| commit.read(cx).checked_paths()).is_empty());
     assert_eq!(
-        labels,
-        [
-            "Changes",
-            "src",
-            "main.rs",
-            "Unversioned Files",
-            "notes.txt"
-        ]
+        cx.read(|cx| commit.read(cx).selected().cloned()),
+        Some(ChangeNode::Group(ChangeGroup::Changes))
     );
-    // The tracked change starts checked, the unversioned file does not.
+    commit.update(cx, |commit, cx| {
+        commit.set_checked(&ChangeNode::File("src/main.rs".into()), true, cx)
+    });
     let checked = cx.read(|cx| commit.read(cx).checked_paths());
     assert_eq!(checked, vec!["src/main.rs".to_owned()]);
     let unversioned = cx.read(|cx| {
@@ -312,13 +312,11 @@ async fn the_log_shows_the_commits_with_a_merge(cx: &mut TestAppContext) {
             .max()
     });
     assert_eq!(widest, Some(2));
-    // The newest commit is selected and its files are read.
-    let selected = cx.read(|cx| log.read(cx).selected().cloned());
-    assert_eq!(
-        selected.as_ref(),
-        cx.read(|cx| log.read(cx).commits().first().map(|c| c.id().clone()))
-            .as_ref()
-    );
+    // Nothing is selected until the user picks a commit.
+    assert_eq!(cx.read(|cx| log.read(cx).selected().cloned()), None);
+    let newest = cx.read(|cx| log.read(cx).commits()[0].id().clone());
+    log.update(cx, |log, cx| log.select(newest.clone(), cx));
+    assert_eq!(cx.read(|cx| log.read(cx).selected().cloned()), Some(newest));
     // The window draws with the Git tool window open.
     win(cx, opened.window, |window, cx| {
         let manager = opened.workspace.read(cx).tool_windows().clone();

@@ -162,8 +162,8 @@ async fn a_grid_fits_its_bounds_and_selects_with_the_mouse(cx: &mut TestAppConte
         window.focus(&focus, cx);
         window.render_frame(cx);
         let origin = window.find("terminal").bounds().origin;
-        // The grid starts at the terminal insets (9, 6); cells are 8px wide.
-        let cell = |col: f32| origin + point(px(9. + 8. * col + 2.), px(6. + 8.));
+        // The grid starts at the terminal insets (13, 6); cells are 8px wide.
+        let cell = |col: f32| origin + point(px(13. + 8. * col + 2.), px(6. + 8.));
         window.drag(cell(6.), cell(10.), cx);
         window.press("ctrl-shift-c", cx);
     });

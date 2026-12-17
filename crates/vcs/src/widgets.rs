@@ -175,7 +175,7 @@ impl RenderOnce for PushButton {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = *cx.ij_tokens().button();
         let component = *cx.ij_tokens().component();
-        let margin = cx.ij_tokens().welcome().button_insets();
+        let margin = cx.ij_tokens().vcs().push_button_insets();
         let (background, foreground, border, focus) = if self.disabled {
             (
                 IjColor::TRANSPARENT,

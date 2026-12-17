@@ -15,19 +15,43 @@ token_group! {
         diff_modified: IjColor,
         /// `DIFF_DELETED`.
         diff_deleted: IjColor,
-        /// The height of the commit message editor when the window opens:
-        /// IntelliJ's `CommitMessage` starts at about four lines.
-        commit_message_height: i32,
-        /// Around the commit message editor and the buttons under it
-        /// (`ChangesViewCommitPanel`'s `JBUI.Borders.empty(6, 10)`-like
-        /// inset in the New UI).
+        /// The share of the Commit tool window's body (below its header)
+        /// the changes tree takes; the commit panel gets the rest
+        /// (`ChangesViewCommitPanelSplitter`'s
+        /// `COMMIT_TOOL_WINDOW_DEFAULT_PROPORTION`, 0.6).
+        commit_splitter_proportion: f32,
+        /// The sides and bottom of the commit panel: the message field and
+        /// buttons sit 12px in from the island's sides and 7px above its
+        /// visible bottom, 5px above the content's (measured on IDEA 2026.3).
         commit_panel_insets: IjInsets,
+        /// The row of the Amend check box, its "last commit" link and the
+        /// history button: a toolbar row (5 + 24 + 5).
+        commit_options_height: i32,
+        /// Between the options row and the message field.
+        commit_message_top_gap: i32,
+        /// Between the message field and the buttons.
+        commit_buttons_top_gap: i32,
+        /// Around the text in the commit message field, inside its border,
+        /// less the extra-small text area's own 4px side padding (measured:
+        /// the text starts 8px in, its first line 5px down).
+        commit_message_insets: IjInsets,
         /// Between the Commit and Commit and Push… buttons.
         commit_button_gap: i32,
-        /// Between a change row's check box and its icon.
+        /// Between the Amend label and the "last commit" link.
+        commit_amend_link_gap: i32,
+        /// Between the "last commit" link's text and its chevron.
+        commit_link_icon_gap: i32,
+        /// Between the link's chevron and the history button.
+        commit_history_gap: i32,
+        /// The side padding of the Commit buttons inside their 1px border
+        /// (measured: "Commit" is 75px wide).
+        push_button_insets: IjInsets,
+        /// Between a change row's chevron and its check box, and between
+        /// the box and the icon or text (`ChangesTreeCellRenderer`, measured
+        /// on IDEA 2026.3).
         check_box_gap: i32,
-        /// The side of a change row's check box (`DarculaCheckBoxUI` 14px
-        /// box).
+        /// The side of a check box: the New UI `checkBox.svg` box, 16px
+        /// with its border.
         check_box_size: i32,
         /// The width of the branch popup: `GitBranchesTreePopup`'s default
         /// size in the New UI.
@@ -50,9 +74,31 @@ token_group! {
         popup_step_gap: i32,
         /// Around an empty list's text.
         empty_text_padding: i32,
+        /// The indent of one level of the changes tree (measured: 19, a
+        /// pixel more than the tree's 7 + 11 child indents).
+        change_tree_indent: i32,
+        /// Above the first row of the changes tree: the tree's 1px top
+        /// border and its 4px inset (measured).
+        commit_tree_top: i32,
+        /// The splitter's divider, which the proportion leaves out
+        /// (`OnePixelSplitter`'s 1px).
+        splitter_divider: i32,
         /// Between the controls of a horizontal toolbar row that holds more
         /// than icon buttons (`ActionToolbar` component gap).
         toolbar_gap: i32,
+        /// Around a horizontal action toolbar: `ToolBar.horizontalToolbarInsets`,
+        /// New UI default 5,7 (`JBUI.CurrentTheme.Toolbar`).
+        toolbar_insets: IjInsets,
+        /// Around each button of an action toolbar: `Toolbar.Button.buttonInsets`,
+        /// default 1,2, which makes a 22px button 26 wide and 24 high.
+        toolbar_button_insets: IjInsets,
+        /// The side gaps of a toolbar separator (`ActionToolbarImpl`'s
+        /// separator, 3px each side of a 1px line).
+        toolbar_separator_gap: i32,
+        /// The height of a toolbar separator line.
+        toolbar_separator_height: i32,
+        /// `ToolBar.separatorColor`.
+        toolbar_separator_color: IjColor,
         /// Between a check box and its label (`CheckBox.textIconGap`
         /// with the box's own margin).
         check_box_label_gap: i32,
@@ -60,6 +106,8 @@ token_group! {
         check_box_border_width: f32,
         /// The bar of an indeterminate check box.
         check_box_dash_thickness: f32,
+        /// Between a change row's file icon and its name (measured).
+        change_icon_text_gap: i32,
         /// Between a change row's name and its gray location text
         /// (`ChangesBrowserNodeRenderer`'s spacing).
         secondary_text_gap: i32,
@@ -125,24 +173,76 @@ token_group! {
         remote_branch_color: IjColor,
         /// `VersionControl.GitLog.tagIconColor`.
         tag_color: IjColor,
-        /// The padding inside a ref label (`LabelPainter.LEFT_PADDING` /
-        /// `RIGHT_PADDING`, 4).
-        label_padding: i32,
-        /// Between ref labels (`LabelPainter.MIDDLE_PADDING`, 2).
+        /// Between ref labels (`LabelPainter.MIDDLE_PADDING`, 12).
         label_gap: i32,
-        /// The label's corner arc.
-        label_arc: i32,
+        /// Between a ref label's icon and its name
+        /// (`LabelPainter.ICON_TEXT_PADDING`, 1 in the New UI).
+        label_icon_text_gap: i32,
+        /// The side of a ref label's tag icon: the reference font's line
+        /// height (`LabelIcon`, drawn by `TagPainter` on a 16px grid).
+        label_icon_size: i32,
+        /// How much smaller than the table font ref names are
+        /// (`LabelPainter.getReferenceFont`, 1).
+        label_font_size_decrease: i32,
+        /// How much larger the current commit's ring is than a node
+        /// (`HeadNodePainter.RADIUS_DELTA`, 2 at row height 22).
+        head_node_radius_delta: i32,
         /// The author column's width: IntelliJ fits it to the longest
-        /// visible author; this is a typical fit.
+        /// visible author; this is the fit of the fixture's authors.
         author_column_width: i32,
-        /// The date column's width, fitted to `dd.MM.yy, HH:mm` style dates.
+        /// The date column's width, fitted to `dd/MM/yyyy, HH:mm` dates and
+        /// the table's scroll bar.
         date_column_width: i32,
-        /// The branches panel's width when the log opens.
+        /// The branches panel's width when the log opens, its tool strip
+        /// aside.
         branches_panel_width: i32,
         /// The details pane's width when the log opens.
         details_width: i32,
+        /// The share of the details pane the changed files take, over the
+        /// commit details (measured).
+        details_proportion: f32,
         /// The filter field's width.
         filter_field_width: i32,
+        /// Around the branch and filter search fields (measured, 3).
+        search_field_margin: i32,
+        /// The height of the branch and filter search fields (measured, 30).
+        search_field_height: i32,
+        /// Between a search field's icon and its text (measured).
+        search_field_icon_gap: i32,
+        /// The filter bar's height: the search field, 3px above it and 4
+        /// below (measured).
+        filter_bar_height: i32,
+        /// Between the filter field and the first filter button.
+        filter_bar_gap: i32,
+        /// Before the right toolbar, after the filter overflow chevron.
+        filter_overflow_gap: i32,
+        /// The branches tree: the first row's top below the search field.
+        branch_tree_top: i32,
+        /// The branches tree's left inset before the first chevron.
+        branch_tree_left: i32,
+        /// The indent of one level of the branches tree.
+        branch_tree_indent: i32,
+        /// Between a branch row's chevron slot and its icon.
+        branch_icon_gap: i32,
+        /// Between a branch row's icon and its name.
+        branch_text_gap: i32,
+        /// Between a group row's chevron slot and its name (no icon).
+        branch_group_text_gap: i32,
+        /// The current branch's tag icon (`expui/vcs/currentBranch.svg`:
+        /// #FFAF0F light, #F2C55C dark).
+        current_branch_icon_color: IjColor,
+        /// The top of the changes pane's empty text below the area's top.
+        empty_text_top: i32,
+        /// The top of the commit details' empty text below the splitter.
+        details_empty_text_top: i32,
+        /// Between the header's title and its first content tab.
+        header_tabs_start: i32,
+        /// Between two content tabs.
+        header_tab_gap: i32,
+        /// Inside a content tab's pill, beside its 1px border.
+        header_tab_padding: i32,
+        /// Between a content tab's name and its close button.
+        header_tab_close_gap: i32,
         /// Between the lines of the details pane's commit text.
         details_gap: i32,
         /// The side padding of a filter bar button
@@ -238,11 +338,19 @@ impl Source<'_> {
             diff_inserted: self.scheme_background("DIFF_INSERTED", 0xBEE6BE, 0x294436),
             diff_modified: self.scheme_background("DIFF_MODIFIED", 0xCAD9FA, 0x385570),
             diff_deleted: self.scheme_background("DIFF_DELETED", 0xD6D6D6, 0x484A4A),
-            commit_message_height: 80,
-            commit_panel_insets: IjInsets::new(6, 10, 10, 10),
-            commit_button_gap: 8,
-            check_box_gap: 4,
-            check_box_size: 14,
+            commit_splitter_proportion: 0.6,
+            commit_panel_insets: IjInsets::new(0, 12, 5, 12),
+            commit_options_height: 34,
+            commit_message_top_gap: 4,
+            commit_buttons_top_gap: 10,
+            commit_message_insets: IjInsets::new(5, 3, 5, 3),
+            commit_button_gap: 6,
+            commit_amend_link_gap: 5,
+            commit_link_icon_gap: 2,
+            commit_history_gap: 6,
+            push_button_insets: IjInsets::new(0, 13, 0, 13),
+            check_box_gap: 7,
+            check_box_size: 16,
             branch_popup_width: 400,
             branch_popup_max_height: 520,
             new_branch_field_width: 300,
@@ -257,11 +365,23 @@ impl Source<'_> {
             popup_step_width: 300,
             popup_step_gap: 2,
             empty_text_padding: 8,
+            change_tree_indent: 19,
+            commit_tree_top: 5,
+            splitter_divider: 1,
             toolbar_gap: 4,
-            check_box_label_gap: 6,
+            toolbar_insets: self
+                .insets("ToolBar.horizontalToolbarInsets", IjInsets::new(5, 7, 5, 7)),
+            toolbar_button_insets: self
+                .insets("Toolbar.Button.buttonInsets", IjInsets::new(1, 2, 1, 2)),
+            toolbar_separator_gap: 3,
+            toolbar_separator_height: 20,
+            toolbar_separator_color: self
+                .color(&["ToolBar.separatorColor"], self.pick(0xDFE1E5, 0x43454A)),
+            check_box_label_gap: 8,
             check_box_border_width: 1.0,
             check_box_dash_thickness: 1.5,
-            secondary_text_gap: 8,
+            change_icon_text_gap: 2,
+            secondary_text_gap: 7,
             marker_popup_toolbar_background: self.color(
                 &[
                     "VersionControl.MarkerPopup.Toolbar.background",
@@ -323,14 +443,36 @@ impl Source<'_> {
                 &["VersionControl.GitLog.tagIconColor"],
                 self.pick(0x7A7A7A, 0x999999),
             ),
-            label_padding: 4,
-            label_gap: 2,
-            label_arc: 6,
-            author_column_width: 150,
-            date_column_width: 130,
-            branches_panel_width: 200,
-            details_width: 340,
-            filter_field_width: 200,
+            label_gap: 12,
+            label_icon_text_gap: 1,
+            label_icon_size: 16,
+            label_font_size_decrease: 1,
+            head_node_radius_delta: 2,
+            author_column_width: 94,
+            date_column_width: 156,
+            branches_panel_width: 346,
+            details_width: 244,
+            details_proportion: 0.7,
+            filter_field_width: 175,
+            search_field_margin: 3,
+            search_field_height: 30,
+            search_field_icon_gap: 8,
+            filter_bar_height: 37,
+            filter_bar_gap: 8,
+            filter_overflow_gap: 13,
+            branch_tree_top: 8,
+            branch_tree_left: 11,
+            branch_tree_indent: 20,
+            branch_icon_gap: 5,
+            branch_text_gap: 3,
+            branch_group_text_gap: 7,
+            current_branch_icon_color: self.pick(0xFFAF0F, 0xF2C55C),
+            empty_text_top: 35,
+            details_empty_text_top: 14,
+            header_tabs_start: 4,
+            header_tab_gap: 7,
+            header_tab_padding: 8,
+            header_tab_close_gap: 8,
             cell_padding: 7,
             details_gap: 4,
             filter_button_padding: 6,

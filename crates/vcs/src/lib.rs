@@ -26,6 +26,7 @@ mod repository;
 mod session;
 #[doc(hidden)]
 pub mod testing;
+mod toolbar;
 mod widgets;
 
 pub use branch_dialog::{BranchDialog, BranchDialogKind};

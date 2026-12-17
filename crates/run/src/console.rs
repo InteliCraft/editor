@@ -44,6 +44,11 @@ pub trait Console: Render + Sized + 'static {
     fn clear(&mut self, cx: &mut Context<Self>);
     /// Where typed input goes.
     fn set_input_handler(&mut self, handler: InputHandler, cx: &mut Context<Self>);
+    /// Where typed input goes for a process on a pty: as typed, without an
+    /// echo, since the pty echoes. Default: [`Self::set_input_handler`].
+    fn set_pty_input_handler(&mut self, handler: InputHandler, cx: &mut Context<Self>) {
+        self.set_input_handler(handler, cx);
+    }
     /// Soft-wraps long lines. Default: not supported.
     fn set_soft_wrap(&mut self, _on: bool, _cx: &mut Context<Self>) {}
     /// Keeps the end in view as output arrives. Default: not supported.
@@ -79,6 +84,14 @@ impl Console for terminal::ConsoleView {
 
     fn set_input_handler(&mut self, handler: InputHandler, cx: &mut Context<Self>) {
         terminal::ConsoleView::set_input_handler(
+            self,
+            move |bytes: &[u8], cx: &mut App| handler(bytes, cx),
+            cx,
+        );
+    }
+
+    fn set_pty_input_handler(&mut self, handler: InputHandler, cx: &mut Context<Self>) {
+        terminal::ConsoleView::set_pty_input_handler(
             self,
             move |bytes: &[u8], cx: &mut App| handler(bytes, cx),
             cx,

@@ -107,13 +107,19 @@ pub const SCENES: &[Scene] = &[
     },
     Scene {
         name: "run-console",
-        about: "the IDE frame with the Run tool window on a finished cargo test run",
+        about: "the IDE frame with README.md and the Run tool window after a Shell Script run exited with 3",
         size: (1280, 800),
         build: crate::run_console_scene::build,
     },
     Scene {
+        name: "run-tests",
+        about: "the IDE frame with the Run tool window on a finished cargo test run: test tree and console",
+        size: (1280, 800),
+        build: crate::run_console_scene::build_tests,
+    },
+    Scene {
         name: "terminal",
-        about: "the IDE frame with the Terminal tool window on a fixture screen: prompt, ls --color, cursor",
+        about: "the IDE frame with README.md and the Terminal tool window after ls --color",
         size: (1280, 800),
         build: crate::terminal_scene::build,
     },

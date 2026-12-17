@@ -1,23 +1,27 @@
 //! [`CommitView`]: the Commit tool window (`ChangesViewCommitPanel` over
 //! `ChangesListView`): a toolbar, the tree of changes with check boxes,
-//! then the commit message, Amend, and the Commit buttons.
+//! then, below the splitter, Amend, the commit message and the Commit
+//! buttons.
 
 use std::collections::{BTreeMap, HashSet};
 
 use actions::RunAction;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::{Sizable as _, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, Render, SharedString, Subscription, Task, Window, div,
+    Anchor, AnyElement, App, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, IntoElement, Render, SharedString, Subscription, Task, Window, div,
+    relative,
 };
-use ij_assets::{IconKey, IconSize, IjIcon, icons};
+use ij_assets::{EDITOR_FONT_FAMILY, IconKey, IconSize, IjIcon, icons};
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_radius};
 use ij_ui::{ActionButton, RowTextStyle, Separator, ToolWindowHeader};
 
 use crate::git::model::{ChangeKind, FileChange};
 use crate::git::read;
+use crate::toolbar;
 use crate::widgets::{CheckBox, PushButton, balloon};
 use crate::{Repository, RepositoryEvent};
 
@@ -29,6 +33,8 @@ pub const KEY_CONTEXT: &str = "ChangesView";
 pub enum CommitViewEvent {
     /// Show the diff of a change (double click, Enter, Show Diff).
     ShowDiff(FileChange),
+    /// Select the active editor's file in the tree (Select Opened File).
+    LocateActiveFile,
 }
 
 /// The two top-level groups.
@@ -91,7 +97,9 @@ pub struct ChangeRow {
     depth: usize,
     label: SharedString,
     secondary: Option<SharedString>,
-    icon: IconKey,
+    icon: Option<IconKey>,
+    /// The default changelist's name is bold.
+    bold: bool,
     style: RowTextStyle,
     expandable: bool,
     check: CheckState,
@@ -123,10 +131,14 @@ pub struct CommitView {
     amend: bool,
     group_by_directory: bool,
     checked: HashSet<String>,
-    /// Every path seen, so a change that appears later is checked once.
-    known: HashSet<String>,
     collapsed: HashSet<ChangeNode>,
     selected: Option<ChangeNode>,
+    /// Whether the first row was selected once, as the tree does when it
+    /// first fills.
+    selected_initially: bool,
+    /// The name of the repository's folder: the location of changes at
+    /// its root.
+    root_name: SharedString,
     rows: Vec<ChangeRow>,
     /// The title of the commit this view started, until it finishes.
     pending_commit: Option<SharedString>,
@@ -144,16 +156,28 @@ impl CommitView {
     ) -> Self {
         let message = cx.new(|cx| TextareaState::new(window, cx).placeholder("Commit Message"));
         let subscriptions = vec![cx.subscribe_in(&repository, window, Self::on_repository_event)];
+        let root_name = repository
+            .read(cx)
+            .root()
+            .file_name()
+            .map(|name| SharedString::from(name.to_string_lossy().into_owned()))
+            .unwrap_or_default();
         let mut this = Self {
             repository,
             focus: cx.focus_handle().tab_stop(true),
             message,
             amend: false,
-            group_by_directory: true,
+            // IntelliJ's default grouping is none: files flat under their
+            // changelist, each with its folder after the name.
+            group_by_directory: false,
             checked: HashSet::new(),
-            known: HashSet::new(),
-            collapsed: HashSet::new(),
+            // Unversioned files start collapsed.
+            collapsed: [ChangeNode::Group(ChangeGroup::Unversioned)]
+                .into_iter()
+                .collect(),
             selected: None,
+            selected_initially: false,
+            root_name,
             rows: Vec::new(),
             pending_commit: None,
             _amend_load: Task::ready(()),
@@ -211,19 +235,13 @@ impl CommitView {
         }
     }
 
-    /// Follows the repository's changes: new tracked changes start checked
-    /// and unversioned files unchecked, as IntelliJ's default changelist
-    /// does; changes that are gone are forgotten.
+    /// Follows the repository's changes. Changes start unchecked, as the
+    /// non-modal commit's inclusion does until the user picks files;
+    /// changes that are gone are forgotten.
     fn sync_changes(&mut self, cx: &mut Context<Self>) {
         let changes = self.repository.read(cx).changes().to_vec();
         let present: HashSet<String> = changes.iter().map(|c| c.path().to_owned()).collect();
-        for change in &changes {
-            if self.known.insert(change.path().to_owned()) && change.kind().is_tracked() {
-                self.checked.insert(change.path().to_owned());
-            }
-        }
         self.checked.retain(|path| present.contains(path));
-        self.known.retain(|path| present.contains(path));
         self.rebuild(cx);
     }
 
@@ -234,11 +252,18 @@ impl CommitView {
             &self.checked,
             &self.collapsed,
             self.group_by_directory,
+            &self.root_name,
         );
         if let Some(selected) = &self.selected
             && !self.rows.iter().any(|row| &row.node == selected)
         {
             self.selected = None;
+        }
+        if !self.selected_initially
+            && let Some(first) = self.rows.first()
+        {
+            self.selected_initially = true;
+            self.selected = Some(first.node.clone());
         }
         cx.notify();
     }
@@ -284,6 +309,32 @@ impl CommitView {
     pub fn select(&mut self, node: ChangeNode, cx: &mut Context<Self>) {
         self.selected = Some(node);
         cx.notify();
+    }
+
+    /// The selected node, if any.
+    pub fn selected(&self) -> Option<&ChangeNode> {
+        self.selected.as_ref()
+    }
+
+    /// Selects the change of `path` (relative to the repository root),
+    /// expanding its group or folder.
+    pub fn select_path(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some(change) = self
+            .repository
+            .read(cx)
+            .changes()
+            .iter()
+            .find(|change| change.path() == path)
+            .cloned()
+        else {
+            return;
+        };
+        let group = ChangeGroup::of(&change);
+        self.collapsed.remove(&ChangeNode::Group(group));
+        self.collapsed
+            .remove(&ChangeNode::Dir(group, change.dir().to_owned()));
+        self.selected = Some(ChangeNode::File(path.to_owned()));
+        self.rebuild(cx);
     }
 
     pub fn toggle_expanded(&mut self, node: &ChangeNode, cx: &mut Context<Self>) {
@@ -473,32 +524,31 @@ impl CommitView {
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let insets = cx.ij_tokens().tool_window().header_toolbar_insets();
         let focus = self.focus.clone();
         let has_selection = self.selected.is_some();
         let grouped = self.group_by_directory;
+        let this = cx.entity().downgrade();
         let button = |id: &'static str, icon: IconKey, tooltip: &'static str| {
             let focus = focus.clone();
             ActionButton::new(id, icon)
                 .tooltip(tooltip)
                 .on_click(move |_, window, cx| window.focus(&focus, cx))
         };
-        div()
-            .flex()
-            .flex_row()
-            .flex_none()
-            .items_center()
-            .pl(ij_px(insets.left, cx))
-            .pr(ij_px(insets.right, cx))
-            .child(
+        // `ChangesViewToolbar`: Refresh, Rollback, Show Diff, View Options,
+        // then Select Opened File, Expand All and Collapse All. Shelving is
+        // not supported, so its button is left out.
+        toolbar::row(cx)
+            .child(toolbar::button(
                 button("commit-refresh", icons::general::REFRESH, "Refresh")
                     .action("ChangesView.Refresh"),
-            )
-            .child(
+                cx,
+            ))
+            .child(toolbar::button(
                 button("commit-rollback", icons::vcs::REVERT, "Rollback…")
                     .action("ChangesView.Revert"),
-            )
-            .child(
+                cx,
+            ))
+            .child(toolbar::button(
                 button("commit-show-diff", icons::vcs::DIFF, "Show Diff")
                     .disabled(!has_selection)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -506,32 +556,44 @@ impl CommitView {
                             cx.emit(CommitViewEvent::ShowDiff(change));
                         }
                     })),
-            )
-            .child(div().flex_1())
-            .child(
-                ActionButton::new("commit-group-by", icons::actions::GROUP_BY_PACKAGE)
-                    .tooltip("Group By Directory")
-                    .selected(grouped)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.set_group_by_directory(!grouped, cx)
-                    })),
-            )
-            .child(
+                cx,
+            ))
+            .child(toolbar::button(
+                ActionButton::new("commit-view-options", icons::general::SHOW)
+                    .tooltip("View Options")
+                    .popup_menu(move |menu, _, _| view_options(menu, this.clone(), grouped)),
+                cx,
+            ))
+            .child(toolbar::separator(cx))
+            .child(toolbar::button(
+                button(
+                    "commit-locate",
+                    icons::general::LOCATE,
+                    "Select Opened File",
+                )
+                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                    cx.emit(CommitViewEvent::LocateActiveFile)
+                })),
+                cx,
+            ))
+            .child(toolbar::button(
                 button(
                     "commit-expand-all",
                     icons::general::EXPAND_ALL,
                     "Expand All",
                 )
                 .action("ExpandAll"),
-            )
-            .child(
+                cx,
+            ))
+            .child(toolbar::button(
                 button(
                     "commit-collapse-all",
                     icons::general::COLLAPSE_ALL,
                     "Collapse All",
                 )
                 .action("CollapseAll"),
-            )
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -561,9 +623,8 @@ impl CommitView {
         } else {
             text.info_foreground()
         };
-        let level = tokens.left_child_indent() + tokens.right_child_indent();
         let chevron_size = IconSize::Small.base_size() as i32;
-        let indent = ij_px(row.depth as i32 * level, cx);
+        let indent = ij_px(row.depth as i32 * vcs.change_tree_indent(), cx);
         let expanded = !self.collapsed.contains(&row.node);
         let node = row.node.clone();
         let toggle_node = row.node.clone();
@@ -571,11 +632,13 @@ impl CommitView {
         let activate_node = row.node.clone();
         let this = cx.entity().downgrade();
         let checked = row.check == CheckState::Checked;
+        let gap = ij_px(vcs.check_box_gap(), cx);
         div()
             .id(row.node.element_id())
             .flex()
             .flex_row()
             .items_center()
+            .flex_none()
             .h(ij_px(tokens.row_height(), cx))
             .mx(ij_px(tokens.content_insets().left, cx))
             .pl(indent)
@@ -585,6 +648,7 @@ impl CommitView {
                 this.hover(|this| this.bg(tokens.hover_background()))
             })
             .whitespace_nowrap()
+            .overflow_hidden()
             .text_color(foreground)
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
@@ -613,7 +677,7 @@ impl CommitView {
                     }),
             )
             .child(
-                div().flex_none().ml(ij_px(vcs.check_box_gap(), cx)).child(
+                div().flex_none().ml(gap).child(
                     CheckBox::new(SharedString::from(format!("{:?}-check", row.node)))
                         .checked(checked)
                         .indeterminate(row.check == CheckState::Partial)
@@ -624,14 +688,20 @@ impl CommitView {
                         }),
                 ),
             )
+            .child(match row.icon {
+                Some(icon) => div()
+                    .flex_none()
+                    .ml(gap)
+                    .mr(ij_px(vcs.change_icon_text_gap(), cx))
+                    .child(IjIcon::new(icon)),
+                None => div().flex_none().ml(gap),
+            })
             .child(
                 div()
-                    .flex_none()
-                    .ml(ij_px(vcs.check_box_gap(), cx))
-                    .mr(ij_px(tokens.icon_text_gap(), cx))
-                    .child(IjIcon::new(row.icon)),
+                    .text_color(label_color)
+                    .when(row.bold, |this| this.font_weight(FontWeight::SEMIBOLD))
+                    .child(row.label.clone()),
             )
-            .child(div().text_color(label_color).child(row.label.clone()))
             .when_some(row.secondary.clone(), |this, secondary| {
                 this.child(
                     div()
@@ -643,9 +713,16 @@ impl CommitView {
             .into_any_element()
     }
 
-    fn render_commit_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The commit panel under the splitter (`ChangesViewCommitPanel`): the
+    /// Amend row, the message field, which takes the height left, and the
+    /// buttons.
+    fn render_commit_panel(&self, active: bool, cx: &mut Context<Self>) -> AnyElement {
         let vcs = *cx.ij_tokens().vcs();
+        let component = *cx.ij_tokens().component();
+        let text = *cx.ij_tokens().text();
+        let editor = *cx.ij_tokens().code_editor();
         let insets = vcs.commit_panel_insets();
+        let message_insets = vcs.commit_message_insets();
         let busy = self.repository.read(cx).running_operation().is_some();
         let amend = self.amend;
         let this = cx.entity().downgrade();
@@ -655,19 +732,21 @@ impl CommitView {
         } else {
             "Commit and Push…"
         };
+        let focus = self.focus.clone();
         div()
             .flex()
             .flex_col()
-            .flex_none()
-            .child(Separator::horizontal())
+            .flex_1()
+            .min_h_0()
             .child(
                 div()
                     .flex()
                     .flex_row()
+                    .flex_none()
                     .items_center()
+                    .h(ij_px(vcs.commit_options_height(), cx))
                     .pl(ij_px(insets.left, cx))
                     .pr(ij_px(insets.right, cx))
-                    .pt(ij_px(insets.top, cx))
                     .child(
                         CheckBox::new("commit-amend")
                             .label("Amend")
@@ -677,31 +756,72 @@ impl CommitView {
                                 let _ =
                                     this.update(cx, |this, cx| this.set_amend(checked, window, cx));
                             }),
+                    )
+                    // The commit Amend edits: only the last one here.
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_none()
+                            .items_center()
+                            .ml(ij_px(vcs.commit_amend_link_gap(), cx))
+                            .text_color(text.link_foreground())
+                            .child("last commit")
+                            .child(
+                                div()
+                                    .ml(ij_px(vcs.commit_link_icon_gap(), cx))
+                                    .child(IjIcon::new(icons::general::CHEVRON_DOWN)),
+                            ),
+                    )
+                    .child(
+                        div().ml(ij_px(vcs.commit_history_gap(), cx)).child(
+                            ActionButton::new("commit-message-history", icons::general::HISTORY)
+                                .tooltip("Commit Message History")
+                                .disabled(true),
+                        ),
                     ),
             )
             .child(
                 div()
-                    .px(ij_px(insets.left, cx))
-                    .pt(ij_px(insets.top, cx))
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .mt(ij_px(vcs.commit_message_top_gap(), cx))
+                    .mx(ij_px(insets.left, cx))
+                    .border_1()
+                    .border_color(component.border_color())
+                    .rounded(ij_radius(component.arc(), cx))
+                    .bg(component.text_field_background())
+                    .overflow_hidden()
                     .child(
                         Textarea::new(&self.message)
-                            .h(ij_px(vcs.commit_message_height(), cx))
-                            .appearance(false),
+                            .appearance(false)
+                            .xsmall()
+                            .h_full()
+                            .pt(ij_px(message_insets.top, cx))
+                            .pb(ij_px(message_insets.bottom, cx))
+                            .pl(ij_px(message_insets.left, cx))
+                            .pr(ij_px(message_insets.right, cx))
+                            .font_family(EDITOR_FONT_FAMILY)
+                            .text_size(ij_px(editor.font_size(), cx)),
                     ),
             )
             .child(
                 div()
                     .flex()
                     .flex_row()
+                    .flex_none()
                     .items_center()
                     .gap(ij_px(vcs.commit_button_gap(), cx))
+                    .mt(ij_px(vcs.commit_buttons_top_gap(), cx))
                     .pl(ij_px(insets.left, cx))
                     .pr(ij_px(insets.right, cx))
-                    .pt(ij_px(insets.top, cx))
                     .pb(ij_px(insets.bottom, cx))
                     .child(
+                        // The default button while the window is in use.
                         PushButton::new("commit-button", commit_label)
-                            .default_button(true)
+                            .default_button(active)
                             .disabled(busy)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.commit(false, window, cx)),
@@ -713,10 +833,47 @@ impl CommitView {
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.commit(true, window, cx)),
                             ),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .mr(ij_px(vcs.toolbar_button_insets().right, cx))
+                            .child(
+                                ActionButton::new("commit-options", icons::general::SETTINGS)
+                                    .tooltip("Commit Options")
+                                    .on_click(move |_, window, cx| window.focus(&focus, cx)),
+                            ),
                     ),
             )
             .into_any_element()
     }
+}
+
+/// The view options (`ChangesViewManager`'s Group By): grouping by
+/// directory or not.
+fn view_options(
+    menu: gpui_kit::component::menu::PopupMenu,
+    this: gpui_kit::WeakEntity<CommitView>,
+    grouped: bool,
+) -> gpui_kit::component::menu::PopupMenu {
+    menu.item(
+        PopupMenuItem::new("Group By Directory")
+            .checked(grouped)
+            .on_click(move |_, _, cx| {
+                let _ = this.update(cx, |this, cx| this.set_group_by_directory(!grouped, cx));
+            }),
+    )
+}
+
+/// `header` with its bottom border: the header's last pixel row, drawn
+/// in `ToolWindow.Header.borderColor` where the window has a toolbar under
+/// it.
+pub(crate) fn header_with_border(header: ToolWindowHeader, cx: &App) -> impl IntoElement {
+    div().relative().flex_none().child(header).child(
+        div().absolute().left_0().right_0().bottom_0().child(
+            Separator::horizontal().color(cx.ij_tokens().tool_window().header_border_color()),
+        ),
+    )
 }
 
 fn rollback_now(repository: &Entity<Repository>, changes: &[FileChange], cx: &mut App) {
@@ -783,22 +940,28 @@ fn check_of(paths: &[&str], checked: &HashSet<String>) -> CheckState {
 }
 
 /// Flattens the tree: the groups, then folders (when grouping by
-/// directory) and files, skipping collapsed subtrees.
+/// directory) and files, skipping collapsed subtrees. Without grouping,
+/// files are sorted by name and show their folder, or `root_name` for files
+/// at the root, after the name.
 pub fn build_rows(
     changes: &[FileChange],
     checked: &HashSet<String>,
     collapsed: &HashSet<ChangeNode>,
     group_by_directory: bool,
+    root_name: &str,
 ) -> Vec<ChangeRow> {
     let mut rows = Vec::new();
     for group in [ChangeGroup::Changes, ChangeGroup::Unversioned] {
-        let members: Vec<&FileChange> = changes
+        let mut members: Vec<&FileChange> = changes
             .iter()
             .filter(|change| ChangeGroup::of(change) == group)
             .collect();
         if members.is_empty() {
             continue;
         }
+        members.sort_by_cached_key(|change| {
+            (change.file_name().to_lowercase(), change.path().to_owned())
+        });
         let node = ChangeNode::Group(group);
         let paths: Vec<&str> = members.iter().map(|change| change.path()).collect();
         let open = !collapsed.contains(&node);
@@ -807,10 +970,8 @@ pub fn build_rows(
             depth: 0,
             label: group.title().into(),
             secondary: Some(count_text(members.len())),
-            icon: match group {
-                ChangeGroup::Changes => icons::vcs::CHANGELIST,
-                ChangeGroup::Unversioned => icons::vcs::SHOW_UNVERSIONED_FILES,
-            },
+            icon: None,
+            bold: group == ChangeGroup::Changes,
             style: RowTextStyle::Normal,
             expandable: true,
             check: check_of(&paths, checked),
@@ -824,7 +985,8 @@ pub fn build_rows(
                 depth,
                 label: change.file_name().to_owned().into(),
                 secondary,
-                icon: file_icon(change),
+                icon: Some(file_icon(change)),
+                bold: false,
                 style: file_style(change.kind()),
                 expandable: false,
                 check: if checked.contains(change.path()) {
@@ -835,7 +997,10 @@ pub fn build_rows(
             };
         if !group_by_directory {
             for change in &members {
-                let dir = change.dir();
+                let dir = match change.dir() {
+                    "" => root_name,
+                    dir => dir,
+                };
                 let secondary = (!dir.is_empty()).then(|| SharedString::from(dir.to_owned()));
                 rows.push(file_row(change, 1, secondary));
             }
@@ -862,7 +1027,8 @@ pub fn build_rows(
                 depth: 1,
                 label: dir.to_owned().into(),
                 secondary: Some(count_text(files.len())),
-                icon: icons::nodes::FOLDER,
+                icon: Some(icons::nodes::FOLDER),
+                bold: false,
                 style: RowTextStyle::Normal,
                 expandable: true,
                 check: check_of(&paths, checked),
@@ -900,8 +1066,14 @@ impl Render for CommitView {
             .collect();
         let empty = rows.is_empty();
         let toolbar = self.render_toolbar(cx);
-        let panel = self.render_commit_panel(cx);
+        let panel = self.render_commit_panel(active, cx);
+        let this = cx.entity().downgrade();
+        let grouped = self.group_by_directory;
+        let hide_focus = self.focus.clone();
         let tokens = cx.ij_tokens();
+        let tree_top = tokens.vcs().commit_tree_top();
+        let divider = tokens.vcs().splitter_divider();
+        let proportion = tokens.vcs().commit_splitter_proportion();
         div()
             .id("commit-view")
             .key_context(KEY_CONTEXT)
@@ -911,31 +1083,77 @@ impl Render for CommitView {
             .flex_col()
             .bg(tokens.tool_window().background())
             .text_color(tokens.tree().foreground())
-            .child(ToolWindowHeader::new("commit-header", "Commit").active(active))
-            .child(toolbar)
+            .child(header_with_border(
+                ToolWindowHeader::new("commit-header", "Commit")
+                    .active(active)
+                    .always_show_actions(true)
+                    // The header's toolbar buttons have the toolbar's button
+                    // insets.
+                    .action(toolbar::button(
+                        ActionButton::new("tool-window-options", icons::general::MORE_VERTICAL)
+                            .tooltip("Options")
+                            .popup_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                view_options(menu, this.clone(), grouped)
+                            }),
+                        cx,
+                    ))
+                    .action(toolbar::button(
+                        ActionButton::new("commit-hide", icons::general::HIDE)
+                            .tooltip("Hide")
+                            .on_click(move |_, window, cx| window.focus(&hide_focus, cx))
+                            .action("HideActiveWindow"),
+                        cx,
+                    )),
+                cx,
+            ))
             .child(
+                // The splitter's two sides: the changes over the commit
+                // panel, with the one-pixel divider between them.
+                // The proportion is of the height without the divider:
+                // the padding takes it out of the percentage's basis.
                 div()
-                    .id("commit-tree")
-                    .track_focus(&self.focus)
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .children(rows)
-                    .when(empty, |this| {
-                        this.child(
-                            div()
-                                .flex_1()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(tokens.editor().empty_text_foreground())
-                                .child("No changes"),
-                        )
-                    }),
+                    .flex_1()
+                    .min_h_0()
+                    .pb(ij_px(divider, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .h(relative(proportion))
+                            .min_h_0()
+                            .child(toolbar)
+                            .child(
+                                div()
+                                    .id("commit-tree")
+                                    .track_focus(&self.focus)
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .flex()
+                                    .flex_col()
+                                    .pt(ij_px(tree_top, cx))
+                                    .children(rows)
+                                    .when(empty, |this| {
+                                        this.child(
+                                            div()
+                                                .flex_1()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_color(
+                                                    cx.ij_tokens().editor().empty_text_foreground(),
+                                                )
+                                                .child("No changes"),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(Separator::horizontal())
+                    .child(panel),
             )
-            .child(panel)
     }
 }
 
@@ -952,7 +1170,7 @@ mod tests {
             FileChange::new("notes.txt", ChangeKind::Unversioned),
         ];
         let checked: HashSet<String> = ["src/a.rs".to_owned()].into_iter().collect();
-        let rows = build_rows(&changes, &checked, &HashSet::new(), true);
+        let rows = build_rows(&changes, &checked, &HashSet::new(), true, "repo");
         let labels: Vec<(&str, Option<&str>)> = rows
             .iter()
             .map(|row| {
@@ -983,7 +1201,44 @@ mod tests {
         let collapsed: HashSet<ChangeNode> = [ChangeNode::Group(ChangeGroup::Changes)]
             .into_iter()
             .collect();
-        let flat = build_rows(&changes, &checked, &collapsed, false);
+        let flat = build_rows(&changes, &checked, &collapsed, false, "repo");
         assert_eq!(flat.len(), 3);
+    }
+
+    #[test]
+    fn flat_rows_sort_by_name_and_show_the_folder() {
+        let changes = vec![
+            FileChange::new("README.md", ChangeKind::Modified),
+            FileChange::new("src/main.rs", ChangeKind::Modified),
+        ];
+        let rows = build_rows(
+            &changes,
+            &HashSet::new(),
+            &HashSet::new(),
+            false,
+            "inventory",
+        );
+        let labels: Vec<(&str, Option<&str>, bool)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.label.as_ref(),
+                    row.secondary.as_ref().map(|s| s.as_ref()),
+                    row.icon.is_some(),
+                )
+            })
+            .collect();
+        // The changelist is bold and has no icon; files at the root show
+        // the root folder's name.
+        assert_eq!(
+            labels,
+            vec![
+                ("Changes", Some("2 files"), false),
+                ("main.rs", Some("src"), true),
+                ("README.md", Some("inventory"), true),
+            ]
+        );
+        assert!(rows[0].bold);
+        assert!(rows.iter().all(|row| row.check == CheckState::Unchecked));
     }
 }

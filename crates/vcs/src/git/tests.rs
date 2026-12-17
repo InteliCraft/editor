@@ -297,3 +297,51 @@ fn whole_file_patch_and_ignored_whitespace() {
         1
     );
 }
+
+#[test]
+fn the_console_echoes_commands_and_their_output() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit_all("initial");
+    let git = git(repo.root());
+    let copy = git.clone();
+    let error = block(git.commit("nothing", &[], &[], false)).unwrap_err();
+    let lines = copy.console_lines();
+    let name = repo.root().file_name().unwrap().to_string_lossy();
+    assert!(
+        lines[0].starts_with(&format!("[{name}] git ")) && lines[0].contains("commit"),
+        "{lines:?}"
+    );
+    assert!(lines.len() > 1, "{error}: {lines:?}");
+}
+
+#[test]
+fn the_user_name_comes_from_the_config() {
+    let repo = TestRepo::new();
+    assert_eq!(read::user_name(repo.root()).as_deref(), Some("Test User"));
+}
+
+#[test]
+fn branch_lines_take_the_best_branch_reaching_them() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "1\n");
+    repo.commit_all("one");
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.write("a.txt", "2\n");
+    repo.commit_all("two");
+    let log = read::log(repo.root(), 0, 10).unwrap();
+    let labels = read::ref_labels(repo.root()).unwrap();
+    let rows = graph::layout(&log, &labels);
+    // "two" is only on main; "one" is on origin/main too, which comes
+    // first in the layout order (`GitBranchLayoutComparator`).
+    assert_eq!(rows[0].node_color(), graph::java_hash("main"));
+    assert_eq!(rows[1].node_color(), graph::java_hash("origin/main"));
+    // The edge between them keeps the color of the commit above.
+    assert!(
+        rows[1]
+            .segments()
+            .iter()
+            .filter(|s| s.to() == RowPoint::Center)
+            .all(|s| s.color() == graph::java_hash("main"))
+    );
+}

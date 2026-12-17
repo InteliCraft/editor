@@ -190,6 +190,9 @@ pub struct TerminalView {
     seen_prompt: bool,
     exited: Option<Option<u32>>,
     input_handler: Option<InputHandler>,
+    /// A console whose process is on a pty: typing goes to it as typed,
+    /// and the pty echoes it; otherwise the console echoes and sends lines.
+    raw_input: bool,
     /// A console's typed line, sent on Enter.
     line: String,
     waiters: Vec<Waiter>,
@@ -211,14 +214,19 @@ fn rgb(color: ij_theme::IjColor) -> Rgb {
     Rgb(channel(rgba.r), channel(rgba.g), channel(rgba.b))
 }
 
-/// The terminal colors of the active theme.
-pub(crate) fn theme_colors(cx: &App) -> Colors {
+/// The colors of a grid of `kind` in the active theme: a terminal has the
+/// reworked terminal's ANSI palette, a console the console's.
+pub(crate) fn theme_colors(kind: Kind, cx: &App) -> Colors {
     let tokens = cx.ij_tokens().terminal();
+    let ansi = match kind {
+        Kind::Terminal => tokens.block_ansi(),
+        Kind::Console => tokens.ansi(),
+    };
     Colors {
         foreground: rgb(tokens.foreground()),
         background: rgb(tokens.background()),
         cursor: rgb(tokens.cursor()),
-        ansi: tokens.ansi().map(rgb),
+        ansi: ansi.map(rgb),
     }
 }
 
@@ -248,7 +256,7 @@ impl TerminalView {
     ) -> Self {
         init(cx);
         let has_process = spec.is_some();
-        let colors = theme_colors(cx);
+        let colors = theme_colors(kind, cx);
         let engine = Engine::spawn(Launch {
             spec,
             kind,
@@ -301,6 +309,7 @@ impl TerminalView {
             seen_prompt: false,
             exited: None,
             input_handler: None,
+            raw_input: false,
             line: String::new(),
             waiters: Vec::new(),
             _pump: pump,
@@ -463,6 +472,13 @@ impl TerminalView {
         self.engine.send(Command::ScrollToEnd);
     }
 
+    /// Whether the last rows are in view: nothing is below the viewport.
+    pub fn is_at_end(&self) -> bool {
+        self.snapshot.as_ref().is_none_or(|snapshot| {
+            snapshot.scroll_offset + u64::from(snapshot.rows) >= snapshot.total_rows
+        })
+    }
+
     /// Copies the selection to the clipboard.
     pub fn copy(&self) {
         self.engine.send(Command::Copy);
@@ -495,9 +511,13 @@ impl TerminalView {
         self.engine.send(Command::CursorVisible(visible));
     }
 
-    pub(crate) fn set_input_handler(&mut self, handler: Option<InputHandler>) {
+    /// Where a console's typing goes. `raw`: as typed, for a process on a
+    /// pty, which echoes it; otherwise echoed here and sent a line at a time.
+    pub(crate) fn set_input_handler(&mut self, handler: Option<InputHandler>, raw: bool) {
         self.set_cursor_visible(handler.is_some());
         self.input_handler = handler;
+        self.raw_input = raw;
+        self.line.clear();
     }
 
     /// Called by the element each frame: the grid that fits and the theme's
@@ -620,6 +640,13 @@ impl TerminalView {
                 self.console_type("\n", cx);
                 true
             }
+            // The pty's line discipline erases.
+            "backspace" if self.raw_input => {
+                if let Some(handler) = &self.input_handler {
+                    handler(b"\x7f", cx);
+                }
+                true
+            }
             "backspace" => {
                 if self.line.pop().is_some() {
                     self.engine.send(Command::Feed(b"\x08 \x08".to_vec()));
@@ -642,8 +669,16 @@ impl TerminalView {
         if self.input_handler.is_none() {
             return;
         }
-        let Rgb(r, g, b) = rgb(cx.ij_tokens().terminal().user_input());
         self.scroll_to_end();
+        if self.raw_input {
+            // Enter is a carriage return on a terminal.
+            let bytes = text.replace('\n', "\r");
+            if let Some(handler) = &self.input_handler {
+                handler(bytes.as_bytes(), cx);
+            }
+            return;
+        }
+        let Rgb(r, g, b) = rgb(cx.ij_tokens().terminal().user_input());
         for piece in text.split_inclusive('\n') {
             let (typed, newline) = match piece.strip_suffix('\n') {
                 Some(typed) => (typed.trim_end_matches('\r'), true),
@@ -894,7 +929,7 @@ impl EntityInputHandler for TerminalView {
         cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         // Where the IME's candidate window goes: the cursor cell.
-        let metrics = crate::element::Metrics::resolve(window, cx);
+        let metrics = crate::element::Metrics::resolve(self.kind, window, cx);
         let cursor = self.snapshot.as_ref()?.cursor?;
         Some(metrics.cell_bounds(element_bounds, cursor.x, cursor.y, 1))
     }

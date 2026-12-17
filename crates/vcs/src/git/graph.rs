@@ -1,9 +1,12 @@
 //! The log graph: a lane for every line of history, laid out row by row as
 //! commits arrive newest first, with the edges each row paints.
 //!
-//! Colors follow IntelliJ's `GraphColorManagerImpl`: a branch's line takes
-//! the color id of the ref at its head (`name.hashCode()`), other lines the
-//! index of their fragment.
+//! Colors follow IntelliJ's `GraphColorManagerImpl`: a commit takes the
+//! color id (`name.hashCode()`) of the first branch, in the branch layout
+//! order (`GitRefManager.GitBranchLayoutComparator`: `origin/main`, remote
+//! branches, `main`, local branches, tags), whose history holds it. An
+//! edge takes the color of the commit above it; commits no branch reaches
+//! the index of their fragment.
 
 use std::collections::HashMap;
 
@@ -87,6 +90,26 @@ struct Lane {
     color: i32,
 }
 
+/// The branch a commit is colored by: its place in the layout order, then
+/// its name.
+type Owner = (u8, String);
+
+/// Where `label` comes in the branch layout order, if it is a branch or a
+/// tag.
+fn owner_of(label: &RefLabel) -> Option<Owner> {
+    let (rank, name) = match label {
+        RefLabel::RemoteBranch(name) if name == "origin/main" || name == "origin/master" => {
+            (0, name)
+        }
+        RefLabel::RemoteBranch(name) => (1, name),
+        RefLabel::LocalBranch(name) if name == "main" || name == "master" => (2, name),
+        RefLabel::LocalBranch(name) => (3, name),
+        RefLabel::Tag(name) => (4, name),
+        RefLabel::Head => return None,
+    };
+    Some((rank, name.clone()))
+}
+
 /// Java's `String.hashCode`, which IntelliJ colors a branch line by.
 pub fn java_hash(text: &str) -> i32 {
     text.encode_utf16().fold(0i32, |hash, unit| {
@@ -101,6 +124,9 @@ pub struct GraphBuilder {
     lanes: Vec<Option<Lane>>,
     next_fragment: i32,
     rows: Vec<GraphRow>,
+    /// The best branch known to reach each commit not laid out yet: the
+    /// best of its children's.
+    owners: HashMap<CommitId, Owner>,
 }
 
 impl GraphBuilder {
@@ -148,19 +174,33 @@ impl GraphBuilder {
             .map(|(ix, _)| ix)
             .collect();
         let mut segments = Vec::new();
+        // The best of the commit's own refs and the branches its children
+        // came from.
+        let owner = labels
+            .iter()
+            .filter_map(owner_of)
+            .chain(self.owners.remove(commit.id()))
+            .min();
+        for parent in commit.parents() {
+            if let Some(owner) = &owner {
+                let known = self
+                    .owners
+                    .entry(parent.clone())
+                    .or_insert_with(|| owner.clone());
+                if *owner < *known {
+                    *known = owner.clone();
+                }
+            }
+        }
+        let owner_color = owner.as_ref().map(|(_, name)| java_hash(name));
         let (node_lane, node_color) = match incoming.first() {
-            Some(&lane) => (lane, self.lanes[lane].as_ref().map_or(0, |lane| lane.color)),
+            Some(&lane) => (
+                lane,
+                owner_color
+                    .unwrap_or_else(|| self.lanes[lane].as_ref().map_or(0, |lane| lane.color)),
+            ),
             None => {
-                // A new head: colored by its branch, as `GraphColorManagerImpl`.
-                let color = labels
-                    .iter()
-                    .find_map(|label| match label {
-                        RefLabel::LocalBranch(name) | RefLabel::RemoteBranch(name) => {
-                            Some(java_hash(name))
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| self.fresh_color());
+                let color = owner_color.unwrap_or_else(|| self.fresh_color());
                 let lane = self.free_lane();
                 (lane, color)
             }
@@ -202,6 +242,8 @@ impl GraphBuilder {
                 None => {
                     let (lane, color) = if parent_ix == 0 {
                         (node_lane, node_color)
+                    } else if owner_color.is_some() {
+                        (self.free_lane_except(node_lane), node_color)
                     } else {
                         (self.free_lane_except(node_lane), self.fresh_color())
                     };

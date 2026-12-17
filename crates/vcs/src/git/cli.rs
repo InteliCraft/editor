@@ -4,6 +4,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
 use futures::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -55,6 +56,9 @@ pub struct Git {
     root: PathBuf,
     program: PathBuf,
     env: Vec<(OsString, OsString)>,
+    /// What the Git tool window's Console shows: each command run, then
+    /// what it printed. Shared by the clones of one `Git`.
+    console: Arc<Mutex<Vec<String>>>,
 }
 
 impl Git {
@@ -64,6 +68,22 @@ impl Git {
             root: root.into(),
             program: process::which("git").unwrap_or_else(|| PathBuf::from("git")),
             env: Vec::new(),
+            console: Arc::default(),
+        }
+    }
+
+    /// The Console's lines so far: `[root] git <args>` for each command,
+    /// followed by its output (`GitHandler`'s console echo).
+    pub fn console_lines(&self) -> Vec<String> {
+        self.console
+            .lock()
+            .map(|lines| lines.clone())
+            .unwrap_or_default()
+    }
+
+    fn echo(&self, lines: impl IntoIterator<Item = String>) {
+        if let Ok(mut console) = self.console.lock() {
+            console.extend(lines);
         }
     }
 
@@ -103,7 +123,22 @@ impl Git {
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
     {
-        let spec = self.spec(args);
+        let args: Vec<OsString> = args
+            .into_iter()
+            .map(|arg| arg.as_ref().to_owned())
+            .collect();
+        let root_name = self
+            .root
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let command = args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.echo([format!("[{root_name}] git {command}")]);
+        let spec = self.spec(&args);
         let display = spec.display();
         let mut child = process::spawn_piped(&spec)?;
         let mut input = child.stdin;
@@ -132,11 +167,20 @@ impl Git {
         if status.success() {
             written?;
         }
-        Ok(GitOutput {
+        let output = GitOutput {
             success: status.success(),
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
-        })
+        };
+        self.echo(
+            output
+                .stdout
+                .lines()
+                .chain(output.stderr.lines())
+                .filter(|line| !line.trim().is_empty())
+                .map(str::to_owned),
+        );
+        Ok(output)
     }
 
     async fn ok<I, S>(&self, args: I) -> Result<GitOutput>

@@ -429,6 +429,30 @@ token_group! {
         /// toolbar beside tool window content, such as the Problems view's
         /// (`ProblemsViewPanel.updateBorders`).
         vertical_toolbar_insets: IjInsets,
+        /// `ToolBar.horizontalToolbarInsets`, default 5,7 in the New UI
+        /// (JBUI `Toolbar.horizontalToolbarInsets`): the padding of a
+        /// toolbar row, such as the Run tool window's under its tabs.
+        horizontal_toolbar_insets: IjInsets,
+        /// `Toolbar.Button.buttonInsets`, default 1,2 (JBUI
+        /// `Toolbar.toolbarButtonInsets`): around each button of a
+        /// tool window toolbar.
+        toolbar_button_insets: IjInsets,
+        /// A toolbar separator's width: a 2px gap, the 3px center the line
+        /// is drawn at, a 2px gap (`ActionToolbarImpl.MySeparator`).
+        toolbar_separator_width: i32,
+        /// Where the separator line is drawn across its width: 3.
+        toolbar_separator_center: i32,
+        /// The separator's length along the toolbar: 24
+        /// (`ActionToolbarImpl.getSeparatorHeight`), the line leaving a 2px
+        /// gap at the start and the end, plus one at the end for the
+        /// one-pixel line (`MySeparator.paintComponent`).
+        toolbar_separator_height: i32,
+        /// The gap at each end of the separator line: 2.
+        toolbar_separator_gap: i32,
+        /// The gap between a content tab's name and its close button: 7,
+        /// measured on IDEA 2026.3.1 (`ContentTabLabel` in the Islands
+        /// themes: 4px wider than an editor tab's).
+        header_tab_close_gap: i32,
     }
 }
 
@@ -1507,8 +1531,10 @@ token_group! {
     TerminalTokens {
         /// The space around the grid. Top and bottom are
         /// `TerminalUi.blockTopInset` / `blockBottomInset` (the insets
-        /// `TerminalEditorFactory.addTopAndBottomInsets` adds); left and
-        /// right are `TerminalUi.blockLeftInset` / `blockRightInset`.
+        /// `TerminalEditorFactory.addTopAndBottomInsets` adds); right is
+        /// `TerminalUi.blockRightInset`. Left is the output editor's gutter
+        /// before the text: 13, measured on IDEA 2026.3.1 (the first column
+        /// starts 13px into the tool window).
         insets: IjInsets,
         /// `DEFAULT_TERMINAL_LINE_SPACING` in
         /// `plugins/terminal/src/org/jetbrains/plugins/terminal/TerminalFontSettingsService.kt`.
@@ -1516,11 +1542,6 @@ token_group! {
         /// The terminal font size: the editor's, as
         /// `TerminalFontSettingsService` defaults to it.
         font_size: i32,
-        /// The gap between a tab's title and its close button
-        /// (`JBTabsImpl`'s label-to-action gap in tool window headers).
-        tab_close_gap: i32,
-        /// The side of a tab's close button (`closeSmall.svg` is 16px).
-        tab_close_size: i32,
         /// The width of a bar cursor and the height of an underline cursor
         /// (`TerminalCursorPainter`'s 2px line).
         cursor_thickness: i32,
@@ -1551,6 +1572,11 @@ token_group! {
         /// then `CONSOLE_DARKGRAY_OUTPUT`, the `_BRIGHT_` ones and
         /// `CONSOLE_WHITE_OUTPUT`.
         ansi: [IjColor; 16],
+        /// The Terminal tool window's ANSI colors 0-15: the reworked
+        /// terminal reads `BLOCK_TERMINAL_BLACK` … `BLOCK_TERMINAL_WHITE_BRIGHT`
+        /// (`BlockTerminalColors.KEYS`, `BlockTerminalColorPalette`); a
+        /// scheme without one falls back to [`Self::ansi`].
+        block_ansi: [IjColor; 16],
     }
 }
 
@@ -1879,6 +1905,15 @@ impl Source<'_> {
                 .color(&["ToolWindow.HeaderTab.hoverBackground"], tabs_hover),
             vertical_toolbar_insets: self
                 .insets("ToolBar.verticalToolbarInsets", IjInsets::new(5, 7, 5, 7)),
+            horizontal_toolbar_insets: self
+                .insets("ToolBar.horizontalToolbarInsets", IjInsets::new(5, 7, 5, 7)),
+            toolbar_button_insets: self
+                .insets("Toolbar.Button.buttonInsets", IjInsets::new(1, 2, 1, 2)),
+            toolbar_separator_width: 7,
+            toolbar_separator_center: 3,
+            toolbar_separator_height: 24,
+            toolbar_separator_gap: 2,
+            header_tab_close_gap: 7,
         }
     }
 
@@ -3333,15 +3368,33 @@ impl Source<'_> {
             ("CONSOLE_CYAN_BRIGHT_OUTPUT", 0x0ECFCF, 0x00E5E5),
             ("CONSOLE_WHITE_OUTPUT", 0xFFFFFF, 0xFFFFFF),
         ];
+        let ansi = ansi_keys
+            .map(|(key, light, dark)| foreground_of(key).unwrap_or(self.pick(light, dark)));
+        let block_keys = [
+            "BLOCK_TERMINAL_BLACK",
+            "BLOCK_TERMINAL_RED",
+            "BLOCK_TERMINAL_GREEN",
+            "BLOCK_TERMINAL_YELLOW",
+            "BLOCK_TERMINAL_BLUE",
+            "BLOCK_TERMINAL_MAGENTA",
+            "BLOCK_TERMINAL_CYAN",
+            "BLOCK_TERMINAL_WHITE",
+            "BLOCK_TERMINAL_BLACK_BRIGHT",
+            "BLOCK_TERMINAL_RED_BRIGHT",
+            "BLOCK_TERMINAL_GREEN_BRIGHT",
+            "BLOCK_TERMINAL_YELLOW_BRIGHT",
+            "BLOCK_TERMINAL_BLUE_BRIGHT",
+            "BLOCK_TERMINAL_MAGENTA_BRIGHT",
+            "BLOCK_TERMINAL_CYAN_BRIGHT",
+            "BLOCK_TERMINAL_WHITE_BRIGHT",
+        ];
         let foreground = foreground_of("CONSOLE_NORMAL_OUTPUT")
             .or_else(|| self.scheme.and_then(|scheme| scheme.default_foreground()))
             .unwrap_or(self.pick(0x000000, 0xBBBBBB));
         TerminalTokens {
-            insets: IjInsets::new(6, 9, 6, 12),
+            insets: IjInsets::new(6, 13, 6, 12),
             line_spacing: 1.0,
             font_size: EDITOR_FONT_SIZE,
-            tab_close_gap: 4,
-            tab_close_size: 16,
             cursor_thickness: 2,
             scrollbar_thumb_width: 7,
             console_unwrapped_columns: 500,
@@ -3361,8 +3414,10 @@ impl Source<'_> {
             // `ScrollBar.Transparent.thumbColor` as `JBColor(0x33737373, 0x47A6A6A6)`.
             scrollbar_thumb: scheme_color("ScrollBar.Transparent.thumbColor")
                 .unwrap_or(self.pick_argb(0x3373_7373, 0x47A6_A6A6)),
-            ansi: ansi_keys
-                .map(|(key, light, dark)| foreground_of(key).unwrap_or(self.pick(light, dark))),
+            ansi,
+            block_ansi: std::array::from_fn(|index| {
+                foreground_of(block_keys[index]).unwrap_or(ansi[index])
+            }),
         }
     }
 }

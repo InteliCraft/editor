@@ -208,6 +208,32 @@ async fn shift_f10_runs_the_selected_configuration_into_the_console(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+async fn a_shell_script_runs_on_a_pty(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let (window, _) = open(cx, &fixture).await;
+    let runs = controller(cx, window);
+    // As IntelliJ runs shell scripts: stdout and stderr are the terminal.
+    let script = "test -t 1 && test -t 2 && echo on-a-pty";
+    let id = win(cx, window, |window, cx| {
+        runs.update(cx, |runs, cx| runs.run(shell("Tty", script), window, cx))
+    });
+    wait_until(
+        cx,
+        &runs,
+        Duration::from_secs(30),
+        "the script to exit",
+        finished(id),
+    )
+    .await;
+    let text = cx.read(|cx| runs.read(cx).console_text(id, cx).unwrap());
+    assert!(text.lines().any(|line| line == "on-a-pty"), "{text}");
+    assert_eq!(
+        cx.read(|cx| runs.read(cx).status(id).cloned()),
+        Some(RunStatus::Finished(Some(0)))
+    );
+}
+
+#[gpui_kit::test]
 async fn stop_kills_a_run_and_the_widget_count_drops(cx: &mut TestAppContext) {
     let fixture = fixture();
     let (window, workspace) = open(cx, &fixture).await;

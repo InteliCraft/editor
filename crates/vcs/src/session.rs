@@ -273,6 +273,18 @@ impl VcsSession {
             crate::commit_view::CommitViewEvent::ShowDiff(change) => {
                 self.show_change_diff(change, window, cx)
             }
+            crate::commit_view::CommitViewEvent::LocateActiveFile => {
+                let root = self.repository.read(cx).root().to_path_buf();
+                let path = self.active_file(cx).and_then(|file| {
+                    file.strip_prefix(&root)
+                        .ok()
+                        .map(|path| path.to_string_lossy().replace('\\', "/"))
+                });
+                if let Some(path) = path {
+                    self.commit
+                        .update(cx, |commit, cx| commit.select_path(&path, cx));
+                }
+            }
         }
     }
 

@@ -41,7 +41,10 @@ pub(crate) struct Metrics {
 }
 
 impl Metrics {
-    pub(crate) fn resolve(window: &Window, cx: &App) -> Self {
+    /// The geometry of a grid of `kind`. A console is an editor
+    /// (`ConsoleViewImpl`): the editor's line height, the console insets. A
+    /// terminal has its own line spacing and the terminal insets.
+    pub(crate) fn resolve(kind: Kind, window: &Window, cx: &App) -> Self {
         let editor = EditorMetrics::resolve(cx);
         let tokens = cx.ij_tokens().terminal();
         // IntelliJ draws JetBrains Mono without ligatures by default.
@@ -54,12 +57,20 @@ impl Metrics {
         let advance = text_system.layout_width(font_id, font_size, 'm').as_f32();
         let cell_width = px(advance.round().max(1.));
         // `ceil(fontMetricsHeight * lineSpacing)`, as the editor's lines.
-        let cell_height = px(
-            (editor.font_height(window).as_f32() * tokens.line_spacing())
-                .ceil()
-                .max(1.),
-        );
-        let insets = tokens.insets();
+        let (cell_height, insets) = match kind {
+            Kind::Console => (
+                editor.line_height(window).max(px(1.)),
+                cx.ij_tokens().run().console_insets(),
+            ),
+            Kind::Terminal => (
+                px(
+                    (editor.font_height(window).as_f32() * tokens.line_spacing())
+                        .ceil()
+                        .max(1.),
+                ),
+                tokens.insets(),
+            ),
+        };
         Self {
             font,
             font_size,
@@ -337,8 +348,9 @@ impl Element for TerminalElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Prepaint {
-        let metrics = Metrics::resolve(window, cx);
-        let colors = theme_colors(cx);
+        let kind = self.view.read(cx).kind();
+        let metrics = Metrics::resolve(kind, window, cx);
+        let colors = theme_colors(kind, cx);
         let unwrapped = cx.ij_tokens().terminal().console_unwrapped_columns();
         let (mut cols, rows) = metrics.grid(bounds);
         let cell = (

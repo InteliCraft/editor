@@ -103,7 +103,12 @@ impl Pty {
             .name("pty-reader".into())
             .spawn(move || {
                 forward(&mut reader, &tx);
-                let code = child.wait().ok().map(|status| status.exit_code());
+                // portable-pty reports a signal as code 1.
+                let code = child
+                    .wait()
+                    .ok()
+                    .filter(|status| status.signal().is_none())
+                    .map(|status| status.exit_code());
                 let _ = tx.send_blocking(PtyEvent::Exited(code));
             })
             .context("pty reader thread")?;

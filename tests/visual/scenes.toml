@@ -95,22 +95,110 @@ themes = ["dark", "light"]
 
 [[scene]]
 name = "terminal"
-# No reference yet: the fixture screen (prompt, `ls --color`, a build, the
-# ANSI palette, the cursor) in the Terminal tool window.
+# IDEA 2026.3.1 on the commit fixture: README.md open, the Terminal tool
+# window after `ls --color` in /bin/sh.
+# - the product logo, blanked in the references;
+# - the editor's content: IntelliJ shows README.md's rendered Markdown
+#   preview, Intelicraft its source;
+# - the Markdown editor's own actions (editor only, split, preview) in the
+#   tab strip.
+mask = ["0,0,42,42", "504,85,735,418", "1122,48,86,32"]
 size = "1280x800"
 themes = ["dark", "light"]
+# 2.6% dark and light. The header, the "Local" tab, the grid (13px
+# JetBrains Mono on 8x18 cells from x 55, y 557) and its colors are on the
+# reference's pixels. What differs is the frame and rasterization:
+# - glyph edges (Java's hinted text against GPUI's), most of it in the
+#   Project view and the terminal rows;
+# - the Project view: IDEA shows plain `src`/`tests` folders (no Rust
+#   plugin) and a horizontal scroll bar for the long root path;
+# - the status bar (module icon, the indent widget's icon, a plugin
+#   widget), the header's project avatar and the enabled Debug button;
+# - the README.md tab, which IDEA keeps in its active colors while the
+#   Terminal has focus.
+threshold = 0.027
 
 [[scene]]
 name = "run-console"
+# IDEA 2026.3.1 on the commit fixture: README.md open, the Run tool window
+# after the "hello" Shell Script configuration exited with code 3.
+# - the product logo, blanked in the references;
+# - the editor's content: IntelliJ shows README.md's rendered Markdown
+#   preview, Intelicraft its source;
+# - the Markdown editor's own actions (editor only, split, preview) in the
+#   tab strip.
+mask = ["0,0,42,42", "504,85,735,418", "1122,48,86,32"]
+size = "1280x800"
+themes = ["dark", "light"]
+# 2.7% dark, 2.6% light. The "hello" tab, the toolbar row (Rerun, Stop,
+# Scroll to the End, Clear All, More) and the console (13px JetBrains Mono
+# on 22px lines from x 46) are on the reference's pixels. What differs is
+# the frame and rasterization, as for `terminal`, plus the disabled Stop
+# and Scroll to the End icons, which IDEA grays out and the Base button
+# draws at half opacity.
+threshold = 0.028
+
+[[scene]]
+name = "run-tests"
+# No reference: the Run tool window's test results layout on a `cargo test`
+# run (test tree, status line, console) under the run toolbar.
 size = "1280x800"
 themes = ["dark", "light"]
 
 [[scene]]
 name = "commit"
+# IDEA 2026.3.1 on the commit fixture: the Commit tool window beside
+# README.md. The dark capture has the Commit window in use, the light one
+# the editor; the scene focuses the same.
+# - the product logo, blanked in the references;
+# - the frame gradient and project avatar: IDEA gave the fixture another
+#   project color (teal) than the path hash Intelicraft uses;
+# - the "Current File" run widget: IDEA's light session had a "hello"
+#   configuration, and a Run stripe button for it;
+# - the editor's content: IntelliJ shows README.md's rendered Markdown
+#   preview, Intelicraft its source;
+# - the Markdown editor's own actions (editor only, split, preview) in the
+#   tab strip;
+# - the count of unversioned files: IDEA also lists its own `.idea` files.
+mask = [
+    "0,0,42,42",
+    "42,0,520,42",
+    "900,6,100,30",
+    "0,575,42,30",
+    "504,85,735,682",
+    "1122,48,86,32",
+    "210,198,60,20",
+]
 size = "1280x800"
 themes = ["dark", "light"]
+# 2.4% dark, 2.2% light. The window's rows, toolbar, splitter, message
+# field and buttons sit within a pixel of IDEA's; what differs is glyph
+# rasterization (Java's hinted text sits ~1.5px lower and runs wider), the
+# Shelve button Intelicraft leaves out (the icons after it shift by one
+# button), the status bar's navigation path, and the editor tab.
+threshold = 0.025
 
 [[scene]]
 name = "git-log"
+# IDEA 2026.3.1 on the commit fixture: the Commit tool window beside
+# README.md, the Git tool window's Log tab below it, in use, with nothing
+# selected. Masks as for `commit`, the editor being shorter.
+mask = [
+    "0,0,42,42",
+    "42,0,520,42",
+    "900,6,100,30",
+    "0,575,42,30",
+    "504,85,735,418",
+    "1122,48,86,32",
+    "210,198,60,20",
+]
 size = "1280x800"
 themes = ["dark", "light"]
+# 6.4% dark and light. Columns, rows, graph lanes and colors, ref labels,
+# fields, header tabs and the details pane line up; what differs is mostly
+# text: the log's dense subjects, authors and dates come out wider and
+# ~1.5px lower in Java, so most glyphs miss. Also: IDEA's always-shown
+# scroll bars, the toolbar buttons Intelicraft leaves out (Resume
+# Indexing, Cherry-Pick, branch Delete/Search/Favorite, details Revert and
+# View Options), and the status bar's navigation path.
+threshold = 0.066

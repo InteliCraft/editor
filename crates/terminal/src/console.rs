@@ -117,13 +117,27 @@ impl ConsoleView {
         cx: &mut Context<Self>,
     ) {
         self.grid.update(cx, |grid, _| {
-            grid.set_input_handler(Some(Box::new(handler)));
+            grid.set_input_handler(Some(Box::new(handler)), false);
+        });
+    }
+
+    /// Forwards typing to `handler` as typed, Enter as a carriage return,
+    /// without echoing it: for a process on a pty, whose line discipline
+    /// echoes and edits the line.
+    pub fn set_pty_input_handler(
+        &mut self,
+        handler: impl Fn(&[u8], &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.grid.update(cx, |grid, _| {
+            grid.set_input_handler(Some(Box::new(handler)), true);
         });
     }
 
     /// Stops taking typed input, as when the process has ended.
     pub fn clear_input_handler(&mut self, cx: &mut Context<Self>) {
-        self.grid.update(cx, |grid, _| grid.set_input_handler(None));
+        self.grid
+            .update(cx, |grid, _| grid.set_input_handler(None, false));
     }
 
     /// Whether long lines wrap at the view's width (the default) or run on,
@@ -141,6 +155,12 @@ impl ConsoleView {
     /// Shows the end of the output and follows it again.
     pub fn scroll_to_end(&self, cx: &App) {
         self.grid.read(cx).scroll_to_end();
+    }
+
+    /// Whether the end of the output is in view, so Scroll to the End has
+    /// nothing to do.
+    pub fn is_at_end(&self, cx: &App) -> bool {
+        self.grid.read(cx).is_at_end()
     }
 
     /// Follows the output (`true`: shows its end now and keeps it in view).

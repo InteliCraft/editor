@@ -1,15 +1,16 @@
 //! [`RunToolWindow`]: the Run tool window (`RunContentManagerImpl`).
 
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, FocusHandle, FontWeight, IntoElement, Render, SharedString,
+    AnyElement, App, Context, EntityId, FocusHandle, FontWeight, IntoElement, Render, SharedString,
     Subscription, WeakEntity, Window, div, relative,
 };
-use ij_assets::{IconKey, IconSize, IjIcon, icons};
+use ij_assets::{IconSize, icons};
 use ij_theme::tokens::UI_FONT_SIZE;
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f, ij_radius};
-use ij_ui::{ActionButton, Separator, TOOL_WINDOW_GROUP};
+use ij_ui::{ActionButton, EditorTab, Separator, TOOL_WINDOW_GROUP};
 
 use crate::controller::{RunController, RunId, TabSnapshot};
 
@@ -17,14 +18,17 @@ use crate::controller::{RunController, RunId, TabSnapshot};
 const KEY_CONTEXT: &str = "RunToolWindow";
 
 /// The Run tool window's content: a header with one content tab per run
-/// (icon with the live indicator, name, close button), the run toolbar on
-/// the left (Rerun, Stop, Soft-Wrap, Scroll to End, Clear All, Pin), and
-/// the console, with the test tree and status line for Cargo test runs.
+/// (icon with the live indicator, name, close button), the run toolbar
+/// under it (Rerun, Stop, Scroll to the End, Clear All, and More with
+/// Soft-Wrap and Pin Tab), and the console, with the test tree and status
+/// line for Cargo test runs.
 ///
 /// It draws [`RunController`] state; every command goes to the controller.
 pub struct RunToolWindow {
     controller: WeakEntity<RunController>,
     focus: FocusHandle,
+    /// The selected console's grid, observed for its scroll position.
+    observed: Option<(EntityId, Subscription)>,
     _observe: Option<Subscription>,
 }
 
@@ -44,6 +48,7 @@ impl RunToolWindow {
         Self {
             controller,
             focus: cx.focus_handle(),
+            observed: None,
             _observe: None,
         }
     }
@@ -63,6 +68,10 @@ impl RunToolWindow {
         }
     }
 
+    /// A content tab (`ContentTabLabel`): in the Islands themes the same
+    /// rounded shape as an editor tab (`IslandsTabPainter`), with the
+    /// configuration's icon, the live indicator over it while the process
+    /// runs, and the close button.
     fn render_tab(
         &self,
         tab: &TabSnapshot,
@@ -70,79 +79,53 @@ impl RunToolWindow {
         active: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let tokens = *cx.ij_tokens().tool_window();
+        let tabs = *cx.ij_tokens().editor_tabs();
         let run = *cx.ij_tokens().run();
-        let insets = tokens.header_tab_insets();
         let id = tab.id;
-        let hover = tokens.header_tab_hover_background();
-        let underline = if active {
-            tokens.header_tab_underline_color()
-        } else {
-            tokens.header_tab_inactive_underline_color()
-        };
-        let dot = ij_px(run.live_indicator_size(), cx);
-        let icon = div()
+        let label = EditorTab::new(
+            SharedString::from(format!("run-tab-{}", id_text(id))),
+            tab.name.clone(),
+        )
+        .icon(tab.icon)
+        .selected(selected)
+        .active(active)
+        .content_tab(true)
+        .when(tab.terminated, |this| {
+            this.icon_alpha(run.finished_icon_alpha())
+        })
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.update_controller(cx, |controller, cx| controller.select_run(id, cx));
+        }))
+        .on_close(cx.listener(move |this, _, _, cx| {
+            this.update_controller(cx, |controller, cx| controller.close(id, cx));
+        }));
+        // The icon sits at the tab's left insets, centered in its height.
+        let icon_size = IconSize::Small.base_size() as i32;
+        let dot = run.live_indicator_size();
+        let icon_left = tabs.tab_insets().left + tabs.content_insets().left;
+        let icon_top = (tabs.height() - icon_size) / 2;
+        div()
             .relative()
             .flex_none()
-            .child(IjIcon::new(tab.icon).size(IconSize::Small))
+            .child(label)
             .when(tab.running, |this| {
                 this.child(
                     div()
                         .absolute()
-                        .right_0()
-                        .bottom_0()
-                        .size(dot)
+                        .left(ij_px(icon_left + icon_size - dot, cx))
+                        .top(ij_px(icon_top + icon_size - dot, cx))
+                        .size(ij_px(dot, cx))
                         .rounded_full()
                         .bg(run.live_indicator_color())
                         .border(ij_px_f(0.5, cx))
                         .border_color(run.live_indicator_outline()),
                 )
-            });
-        let name = tab.name.clone();
-        div()
-            .id(SharedString::from(format!("run-tab-{}", id_text(id))))
-            .test_support()
-            .relative()
-            .h_full()
-            .flex()
-            .flex_row()
-            .items_center()
-            .flex_none()
-            .gap(ij_px(run.tab_gap(), cx))
-            .pl(ij_px(insets.left, cx))
-            .pr(ij_px(insets.right / 2, cx))
-            .when(!selected, |this| this.hover(|style| style.bg(hover)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.update_controller(cx, |controller, cx| controller.select_run(id, cx));
-            }))
-            .child(icon)
-            .child(name)
-            .child(
-                ActionButton::new(
-                    SharedString::from(format!("run-tab-close-{}", id_text(id))),
-                    icons::general::CLOSE_SMALL,
-                )
-                .tooltip("Close")
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.update_controller(cx, |controller, cx| controller.close(id, cx));
-                })),
-            )
-            .when(selected, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .h(ij_px(tokens.header_tab_underline_height(), cx))
-                        .rounded_t(ij_radius(tokens.header_tab_underline_arc(), cx))
-                        .bg(underline),
-                )
             })
             .into_any_element()
     }
 
-    /// The header (`ToolWindowHeader` with content tabs).
+    /// The header (`ToolWindowHeader` with content tabs), with the header
+    /// border under it.
     fn render_header(
         &self,
         tabs: &[TabSnapshot],
@@ -153,6 +136,7 @@ impl RunToolWindow {
         let tokens = *cx.ij_tokens().tool_window();
         let label = tokens.header_label_insets();
         let toolbar = tokens.header_toolbar_insets();
+        let button_insets = tokens.toolbar_button_insets();
         let background = if active {
             tokens.header_background()
         } else {
@@ -175,6 +159,8 @@ impl RunToolWindow {
             .h(ij_px(tokens.header_height(), cx))
             .bg(background)
             .when(islands, |this| this.rounded_t(island_radius))
+            .border_b(ij_px_f(1., cx))
+            .border_color(tokens.header_border_color())
             .text_color(cx.ij_tokens().text().foreground())
             .text_size(ij_px(UI_FONT_SIZE + tokens.header_font_size_offset(), cx))
             .whitespace_nowrap()
@@ -182,7 +168,7 @@ impl RunToolWindow {
                 div()
                     .flex_none()
                     .pl(ij_px(label.left, cx))
-                    .pr(ij_px(if tabs.is_empty() { label.right } else { 0 }, cx))
+                    .pr(ij_px(label.right, cx))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Run"),
             )
@@ -190,6 +176,7 @@ impl RunToolWindow {
                 div()
                     .flex()
                     .flex_row()
+                    .items_center()
                     .h_full()
                     .min_w_0()
                     .overflow_hidden()
@@ -202,8 +189,10 @@ impl RunToolWindow {
                     .flex_row()
                     .items_center()
                     .flex_none()
-                    .pl(ij_px(toolbar.left, cx))
-                    .pr(ij_px(toolbar.right, cx))
+                    // Each button keeps `Toolbar.Button.buttonInsets`.
+                    .gap(ij_px(button_insets.left + button_insets.right, cx))
+                    .pl(ij_px(toolbar.left + button_insets.left, cx))
+                    .pr(ij_px(toolbar.right + button_insets.right, cx))
                     .when(!active, |this| {
                         this.invisible()
                             .group_hover(TOOL_WINDOW_GROUP, |style| style.visible())
@@ -218,84 +207,89 @@ impl RunToolWindow {
             .into_any_element()
     }
 
-    /// The vertical run toolbar (`RunContentBuilder`'s actions and the
-    /// console's).
+    /// The run toolbar, a row under the tabs as in the New UI
+    /// (`RunContentBuilder` with the toolbar moved to the top): Rerun and
+    /// Stop, the console's Scroll to the End and Clear All, and More with
+    /// Soft-Wrap and Pin Tab. The border under it is the header's.
     fn render_toolbar(&self, tab: &TabSnapshot, cx: &mut Context<Self>) -> AnyElement {
-        let insets = cx.ij_tokens().tool_window().vertical_toolbar_insets();
+        let tokens = *cx.ij_tokens().tool_window();
+        let insets = tokens.horizontal_toolbar_insets();
         let id = tab.id;
         let focus = self.focus.clone();
         let focused = move |button: ActionButton| {
             let focus = focus.clone();
             button.on_click(move |_, window, cx| window.focus(&focus, cx))
         };
-        let toggle = |button_id: &'static str, icon: IconKey, tooltip: &'static str, on: bool| {
-            ActionButton::new(button_id, icon)
-                .tooltip(tooltip)
-                .selected(on)
-        };
+        let at_end = tab.console.read(cx).is_at_end(cx);
+        let (soft_wrap, pinned) = (tab.soft_wrap, tab.pinned);
+        let controller = self.controller.clone();
         div()
             .flex()
-            .flex_col()
+            .flex_row()
             .flex_none()
             .items_center()
+            .w_full()
             .pt(ij_px(insets.top, cx))
             .pb(ij_px(insets.bottom, cx))
             .pl(ij_px(insets.left, cx))
             .pr(ij_px(insets.right, cx))
-            .child(focused(
-                ActionButton::new("run-rerun", icons::run::RESTART).action("Rerun"),
+            .border_b(ij_px_f(1., cx))
+            .border_color(tokens.header_border_color())
+            .child(toolbar_slot(
+                focused(ActionButton::new("run-rerun", icons::run::RERUN).action("Rerun")),
+                cx,
             ))
-            .child(focused(
-                ActionButton::new("run-stop", icons::run::STOP)
-                    .action("Stop")
-                    .disabled(!tab.running),
+            .child(toolbar_slot(
+                focused(
+                    ActionButton::new("run-stop", icons::run::STOP)
+                        .action("Stop")
+                        .disabled(!tab.running),
+                ),
+                cx,
             ))
-            .child(Separator::horizontal())
-            .child(
-                toggle(
-                    "run-soft-wrap",
-                    icons::general::SOFT_WRAP,
-                    "Soft-Wrap",
-                    tab.soft_wrap,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.update_controller(cx, |c, cx| c.toggle_soft_wrap(id, cx))
-                })),
-            )
-            .child(
-                toggle(
-                    "run-scroll-to-end",
-                    icons::general::SCROLL_DOWN,
-                    "Scroll to the End",
-                    tab.scroll_to_end,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.update_controller(cx, |c, cx| c.toggle_scroll_to_end(id, cx))
-                })),
-            )
-            .child(
+            .child(toolbar_separator(cx))
+            .child(toolbar_slot(
+                ActionButton::new("run-scroll-to-end", icons::general::SCROLL_DOWN)
+                    .tooltip("Scroll to the End")
+                    .disabled(at_end)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.update_controller(cx, |c, cx| c.scroll_to_end(id, cx))
+                    })),
+                cx,
+            ))
+            .child(toolbar_slot(
                 ActionButton::new("run-clear-all", icons::general::DELETE)
                     .tooltip("Clear All")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.update_controller(cx, |c, cx| c.clear(id, cx))
                     })),
-            )
-            .child(Separator::horizontal())
-            .child(
-                toggle(
-                    "run-pin",
-                    if tab.pinned {
-                        icons::general::PIN_SELECTED
-                    } else {
-                        icons::general::PIN
-                    },
-                    if tab.pinned { "Unpin Tab" } else { "Pin Tab" },
-                    tab.pinned,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.update_controller(cx, |c, cx| c.toggle_pin(id, cx))
-                })),
-            )
+                cx,
+            ))
+            .child(toolbar_separator(cx))
+            .child(toolbar_slot(
+                ActionButton::new("run-more", icons::general::MORE_VERTICAL)
+                    .tooltip("More")
+                    .popup_menu(move |menu, _, _| {
+                        let wrap = controller.clone();
+                        let pin = controller.clone();
+                        menu.item(PopupMenuItem::new("Soft-Wrap").checked(soft_wrap).on_click(
+                            move |_, _, cx| {
+                                if let Some(controller) = wrap.upgrade() {
+                                    controller.update(cx, |c, cx| c.toggle_soft_wrap(id, cx));
+                                }
+                            },
+                        ))
+                        .item(
+                            PopupMenuItem::new(if pinned { "Unpin Tab" } else { "Pin Tab" })
+                                .on_click(move |_, _, cx| {
+                                    if let Some(controller) = pin.upgrade() {
+                                        controller.update(cx, |c, cx| c.toggle_pin(id, cx));
+                                    }
+                                }),
+                        )
+                    }),
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -309,7 +303,12 @@ impl RunToolWindow {
             .min_w_0()
             .child(tab.console.clone());
         let Some(tests) = &tab.tests else {
-            return console.into_any_element();
+            return div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(console)
+                .into_any_element();
         };
         let run = *cx.ij_tokens().run();
         let line = cx.ij_tokens().separator().border_color();
@@ -340,6 +339,47 @@ impl RunToolWindow {
             )
             .into_any_element()
     }
+
+    /// Re-renders when the selected console scrolls, for Scroll to the End.
+    fn observe_console(&mut self, tab: Option<&TabSnapshot>, cx: &mut Context<Self>) {
+        let grid = tab.map(|tab| tab.console.read(cx).grid().clone());
+        let id = grid.as_ref().map(|grid| grid.entity_id());
+        if self.observed.as_ref().map(|(id, _)| *id) == id {
+            return;
+        }
+        self.observed =
+            grid.map(|grid| (grid.entity_id(), cx.observe(&grid, |_, _, cx| cx.notify())));
+    }
+}
+
+/// A toolbar button with the toolbar's button insets around it
+/// (`Toolbar.Button.buttonInsets`).
+fn toolbar_slot(button: ActionButton, cx: &App) -> AnyElement {
+    let insets = cx.ij_tokens().tool_window().toolbar_button_insets();
+    div()
+        .flex_none()
+        .pt(ij_px(insets.top, cx))
+        .pb(ij_px(insets.bottom, cx))
+        .pl(ij_px(insets.left, cx))
+        .pr(ij_px(insets.right, cx))
+        .child(button)
+        .into_any_element()
+}
+
+/// A toolbar separator (`ActionToolbarImpl.MySeparator`): a one pixel line
+/// in `ToolBar.separatorColor`, with gaps at both ends.
+fn toolbar_separator(cx: &App) -> AnyElement {
+    let tokens = *cx.ij_tokens().tool_window();
+    let gap = tokens.toolbar_separator_gap();
+    div()
+        .flex_none()
+        .w(ij_px(tokens.toolbar_separator_width(), cx))
+        .h(ij_px(tokens.toolbar_separator_height(), cx))
+        .pl(ij_px(tokens.toolbar_separator_center(), cx))
+        .pt(ij_px(gap, cx))
+        .pb(ij_px(gap, cx))
+        .child(Separator::vertical().color(cx.ij_tokens().action_button().separator_color()))
+        .into_any_element()
 }
 
 fn id_text(id: RunId) -> String {
@@ -359,18 +399,18 @@ impl Render for RunToolWindow {
         };
         let header = self.render_header(&tabs, selected, active, cx);
         let selected = selected.and_then(|id| tabs.iter().find(|tab| tab.id == id));
+        self.observe_console(selected, cx);
         let body = match selected {
             Some(tab) => {
                 let toolbar = self.render_toolbar(tab, cx);
                 let content = self.render_content(tab, cx);
                 div()
                     .flex()
-                    .flex_row()
-                    .items_stretch()
+                    .flex_col()
                     .flex_1()
                     .min_h_0()
                     .child(toolbar)
-                    .child(div().flex_1().min_w_0().h_full().child(content))
+                    .child(div().flex_1().min_h_0().min_w_0().child(content))
                     .into_any_element()
             }
             None => div()

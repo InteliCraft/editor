@@ -39,6 +39,8 @@ pub struct EditorTab {
     hovered: bool,
     modified: bool,
     pinned: bool,
+    content_tab: bool,
+    icon_alpha: Option<f32>,
     on_click: Option<ClickHandler>,
     on_close: Option<ClickHandler>,
 }
@@ -56,9 +58,27 @@ impl EditorTab {
             hovered: false,
             modified: false,
             pinned: false,
+            content_tab: false,
+            icon_alpha: None,
             on_click: None,
             on_close: None,
         }
+    }
+
+    /// Draws a tool window's content tab (`ContentTabLabel`), which the
+    /// Islands themes paint as an editor tab: its close button shows on
+    /// every tab, after a wider gap
+    /// (`tool_window().header_tab_close_gap()`).
+    pub fn content_tab(mut self, content_tab: bool) -> Self {
+        self.content_tab = content_tab;
+        self
+    }
+
+    /// Draws the icon at `alpha`, as a content tab draws the icon of a
+    /// finished run (`IconLoader.getTransparentIcon`).
+    pub fn icon_alpha(mut self, alpha: f32) -> Self {
+        self.icon_alpha = Some(alpha);
+        self
     }
 
     /// The file type icon.
@@ -166,7 +186,12 @@ impl RenderOnce for EditorTab {
         };
         let insets = tokens.tab_insets();
         let content = tokens.content_insets();
-        let show_close = self.selected || self.hovered;
+        let show_close = self.selected || self.hovered || self.content_tab;
+        let close_gap = if self.content_tab {
+            cx.ij_tokens().tool_window().header_tab_close_gap()
+        } else {
+            tokens.close_button_gap()
+        };
         let trailing_icon = if self.pinned {
             icons::general::PIN
         } else {
@@ -227,6 +252,7 @@ impl RenderOnce for EditorTab {
                         .when(!self.selected, |this| {
                             this.opacity(tokens.unselected_alpha())
                         })
+                        .when_some(self.icon_alpha, |this, alpha| this.opacity(alpha))
                         .child(IjIcon::new(icon)),
                 )
             })
@@ -236,7 +262,7 @@ impl RenderOnce for EditorTab {
                     .when(self.icon.is_some(), |this| {
                         this.ml(ij_px(tokens.icon_text_gap(), cx))
                     })
-                    .mr(ij_px(tokens.close_button_gap(), cx))
+                    .mr(ij_px(close_gap, cx))
                     .pt(label_baseline_padding(tokens.height(), cx))
                     .text_color(name_color)
                     .child(if self.modified {

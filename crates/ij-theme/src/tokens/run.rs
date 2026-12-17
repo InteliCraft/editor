@@ -20,7 +20,9 @@ token_group! {
         console_system_output: IjColor,
         /// Around the console text: the console editor's empty gutter on
         /// the left (`ConsoleViewImpl` turns line numbers and folding off
-        /// but keeps a narrow gutter) and the editor's top inset.
+        /// but keeps a narrow gutter). Measured on IDEA 2026.3.1: the
+        /// first column starts 4px into the tool window, the first line
+        /// right under the toolbar.
         console_insets: IjInsets,
         /// The live indicator over a running tab's icon: a 4px dot
         /// (`IndicatorIcon.iSize`, `platform/core-ui/src/ui/icons/IndicatorIcon.kt`).
@@ -29,6 +31,10 @@ token_group! {
         live_indicator_color: IjColor,
         /// The dot's outline: black at 40% (`IndicatorIcon`).
         live_indicator_outline: IjColor,
+        /// The alpha of a finished run's tab icon
+        /// (`RunContentManagerImpl.processTerminated` sets
+        /// `IconLoader.getTransparentIcon`, 0.5).
+        finished_icon_alpha: f32,
         /// The gap between a content tab's icon and its name, and between
         /// the name and the close button (`ContentTabLabel` in the New UI).
         tab_gap: i32,
@@ -102,10 +108,11 @@ impl Source<'_> {
                 .unwrap_or_else(|| self.pick(0xF50000, 0xFF6B68)),
             console_system_output: foreground_of("CONSOLE_SYSTEM_OUTPUT")
                 .unwrap_or(scheme_foreground),
-            console_insets: IjInsets::new(4, 10, 0, 0),
+            console_insets: IjInsets::new(0, 4, 0, 0),
             live_indicator_size: 4,
             live_indicator_color: IjColor::from_rgb_u32(0x00FF00),
             live_indicator_outline: IjColor::from_rgb_u32(0x000000).with_alpha(102),
+            finished_icon_alpha: 0.5,
             tab_gap: 4,
             test_tree_proportion: 0.2,
             status_line_height: 30,

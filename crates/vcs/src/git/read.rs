@@ -235,6 +235,13 @@ fn log_tips(repo: &gix::Repository) -> Result<Vec<gix::ObjectId>> {
 /// Up to `limit` commits of the log after the first `skip`, reachable from
 /// `HEAD`, the branches and the tags, newest first with every commit
 /// before its parents (`git log --date-order --all`).
+/// The configured `user.name`: the log shows this author's commits in bold.
+pub fn user_name(root: &Path) -> Option<String> {
+    let repo = open(root).ok()?;
+    let name = repo.config_snapshot().string("user.name")?;
+    Some(name.to_str_lossy().into_owned())
+}
+
 pub fn log(root: &Path, skip: usize, limit: usize) -> Result<Vec<Commit>> {
     let repo = open(root)?;
     let tips = log_tips(&repo)?;

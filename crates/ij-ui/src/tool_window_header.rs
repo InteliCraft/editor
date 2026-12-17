@@ -188,6 +188,7 @@ pub struct ToolWindowHeader {
     actions: Vec<HeaderAction>,
     on_title_click: Option<ClickHandler>,
     title_menu: Option<MenuBuilder>,
+    always_show_actions: bool,
 }
 
 impl ToolWindowHeader {
@@ -202,7 +203,16 @@ impl ToolWindowHeader {
             actions: Vec::new(),
             on_title_click: None,
             title_menu: None,
+            always_show_actions: false,
         }
+    }
+
+    /// Shows the right toolbar also while the tool window is not in use,
+    /// as IntelliJ does with `ide.always.show.tool.window.header.icons`
+    /// (`InternalDecoratorImpl.showsHeaderIconsAlways`).
+    pub fn always_show_actions(mut self, always: bool) -> Self {
+        self.always_show_actions = always;
+        self
     }
 
     /// Shows a chevron after the title, as when the title switches views.
@@ -276,6 +286,7 @@ impl RenderOnce for ToolWindowHeader {
             tokens.header_inactive_background()
         };
         let active = self.active;
+        let show_actions = active || self.always_show_actions;
         let islands = cx.ij_tokens().island().enabled();
         let island_radius = ij_radius(cx.ij_tokens().island().arc(), cx);
         let title = HeaderTitle {
@@ -365,7 +376,7 @@ impl RenderOnce for ToolWindowHeader {
                     .flex_none()
                     .pl(ij_px(toolbar.left, cx))
                     .pr(ij_px(toolbar.right, cx))
-                    .when(!active, |this| {
+                    .when(!show_actions, |this| {
                         this.invisible()
                             .group_hover(TOOL_WINDOW_GROUP, |style| style.visible())
                     })
