@@ -1,0 +1,19 @@
+# Scenes compared by `cargo xtask visual-diff`.
+#
+# For each scene and theme, the reference capture lives at
+# tests/visual/reference/<scene>-<theme>.png. Capture it from IntelliJ IDEA
+# Community (Islands theme, Inter 13, JetBrains Mono 13, the same window size)
+# at 2x scale, the scale the snapshot renderer uses. Scenes without a
+# reference are rendered but not compared.
+#
+# `threshold` is the largest allowed fraction of differing pixels;
+# `tolerance` is the per-channel difference (0-255) still counted as equal.
+
+[defaults]
+tolerance = 12
+threshold = 0.02
+
+[[scene]]
+name = "showcase"
+size = "1200x900"
+themes = ["dark", "light"]
