@@ -11,9 +11,12 @@
 //! `tests/visual` are captured at; `--scale 1` renders one device pixel per
 //! logical pixel. Scenes live in [`scenes`].
 
+mod app_scene;
 mod editor_scene;
 mod project_scene;
 mod scenes;
+mod search_scene;
+mod settings_scene;
 mod showcase;
 mod welcome_scene;
 mod workspace_scene;

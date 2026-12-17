@@ -1,0 +1,268 @@
+//! The Intelicraft application: bootstraps GPUI Kit and composes the feature
+//! crates into the IDE.
+//!
+//! The binary is thin; this library is the composition, so the snapshot
+//! renderer and the integration tests build the same windows.
+//!
+//! | Item | What it is |
+//! | --- | --- |
+//! | [`init_foundation`], [`init`] | Startup, in dependency order. |
+//! | [`AppOptions`] | Where state is stored, which plugins and language servers run. |
+//! | [`Intelicraft`] | The application global: storage, language servers, plugins, and the session of every project window. |
+//! | [`open_project`], [`project_workspace`] | A project window: [`workspace::Workspace`] plus its [`ProjectSession`]. |
+//! | [`open_welcome`] | The Welcome window, which opens project windows. |
+//! | [`FileTab`] | A [`editor::FileEditor`] as an editor tab. |
+//! | [`LanguageServers`] | The LSP servers and how editors attach to them. |
+//!
+//! # Ownership
+//!
+//! [`Intelicraft`] is a GPUI global that owns the long-lived entities: the
+//! [`LanguageServers`] (which owns `lang_lsp::LspServerManager`), the plugin
+//! manager and its UI bridge, and one [`ProjectSession`] per project window,
+//! dropped when the window's workspace is released.
+
+mod file_tab;
+mod language_servers;
+mod plugins;
+mod session;
+mod storage;
+mod window_placement;
+mod windows;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use actions::ActionRegistry;
+use anyhow::Result;
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, Global, Window};
+use lang_lsp::LspServerConfig;
+use plugin_host::PluginHostConfig;
+use project::RecentProjects;
+use workspace::Workspace;
+
+pub use file_tab::{FILE_KIND, FileTab, TabProject};
+pub use language_servers::{
+    LanguageServers, LanguageServersEvent, builtin_servers, executable_exists,
+};
+pub use plugins::Plugins;
+pub use session::{PROJECT_TOOL_WINDOW, ProjectSession, open_file, save_all};
+pub use storage::Storage;
+pub use window_placement::WindowPlacement;
+pub use windows::{open_project, open_welcome, project_workspace};
+
+/// What the application runs with.
+#[derive(Clone, Debug)]
+pub struct AppOptions {
+    storage: Storage,
+    plugins: Option<PluginHostConfig>,
+    language_servers: Option<Vec<LspServerConfig>>,
+}
+
+impl AppOptions {
+    /// The application as users run it: state in the configuration
+    /// directory, plugins from `<data dir>/intelicraft/plugins`, and the
+    /// built-in language servers.
+    pub fn for_user() -> Self {
+        Self {
+            storage: Storage::User,
+            plugins: Some(PluginHostConfig::for_user()),
+            language_servers: Some(builtin_servers()),
+        }
+    }
+
+    /// Nothing is read from or written to the user's directories, and no
+    /// plugin or language server runs: for the snapshot renderer.
+    pub fn in_memory() -> Self {
+        Self {
+            storage: Storage::None,
+            plugins: None,
+            language_servers: None,
+        }
+    }
+
+    /// Sets where state is stored.
+    pub fn with_storage(mut self, storage: Storage) -> Self {
+        self.storage = storage;
+        self
+    }
+
+    /// Runs plugins with `config`.
+    pub fn with_plugins(mut self, config: PluginHostConfig) -> Self {
+        self.plugins = Some(config);
+        self
+    }
+
+    /// Adds a plugin package directory outside the plugins directory, for
+    /// plugin development. Starts the plugin host if it was off.
+    pub fn with_plugin_dev_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        let config = self.plugins.take().unwrap_or_default();
+        self.plugins = Some(config.with_dev_dir(dir));
+        self
+    }
+
+    /// Runs these language servers, replacing the built-in ones.
+    pub fn with_language_servers(mut self, configs: Vec<LspServerConfig>) -> Self {
+        self.language_servers = Some(configs);
+        self
+    }
+
+    /// Where state is stored.
+    pub fn storage(&self) -> &Storage {
+        &self.storage
+    }
+}
+
+/// The application's long-lived state.
+pub struct Intelicraft {
+    storage: Storage,
+    languages: Option<Entity<LanguageServers>>,
+    plugins: Option<Plugins>,
+    sessions: HashMap<AnyWindowHandle, Entity<ProjectSession>>,
+    window_projects: HashMap<AnyWindowHandle, TabProject>,
+}
+
+impl Global for Intelicraft {}
+
+impl Intelicraft {
+    /// Where state is stored. Nowhere before [`init`].
+    pub fn storage(cx: &App) -> Storage {
+        cx.try_global::<Self>()
+            .map_or(Storage::None, |app| app.storage.clone())
+    }
+
+    /// The language servers, when they are enabled.
+    pub fn language_servers(cx: &App) -> Option<Entity<LanguageServers>> {
+        cx.try_global::<Self>()?.languages.clone()
+    }
+
+    /// The plugin host, when it is enabled.
+    pub fn plugins(cx: &App) -> Option<Plugins> {
+        cx.try_global::<Self>()?.plugins.clone()
+    }
+
+    /// The session of the project window `window`.
+    pub fn session(window: AnyWindowHandle, cx: &App) -> Option<Entity<ProjectSession>> {
+        cx.try_global::<Self>()?.sessions.get(&window).cloned()
+    }
+
+    /// The window that shows the project at `root`, if one is open.
+    pub fn window_of(root: &std::path::Path, cx: &App) -> Option<AnyWindowHandle> {
+        cx.try_global::<Self>()?
+            .window_projects
+            .iter()
+            .find(|(_, project)| project.root() == root)
+            .map(|(window, _)| *window)
+    }
+
+    /// The project shown in `window`.
+    pub(crate) fn project_of(window: &Window, cx: &App) -> Option<TabProject> {
+        cx.try_global::<Self>()?
+            .window_projects
+            .get(&window.window_handle())
+            .cloned()
+    }
+
+    pub(crate) fn set_window_project(window: AnyWindowHandle, project: TabProject, cx: &mut App) {
+        if cx.has_global::<Self>() {
+            cx.global_mut::<Self>()
+                .window_projects
+                .insert(window, project);
+        }
+    }
+
+    pub(crate) fn set_session(
+        window: AnyWindowHandle,
+        session: Entity<ProjectSession>,
+        cx: &mut App,
+    ) {
+        if cx.has_global::<Self>() {
+            cx.global_mut::<Self>().sessions.insert(window, session);
+        }
+    }
+
+    pub(crate) fn forget_window(window: AnyWindowHandle, cx: &mut App) {
+        if cx.has_global::<Self>() {
+            let app = cx.global_mut::<Self>();
+            app.sessions.remove(&window);
+            app.window_projects.remove(&window);
+        }
+    }
+}
+
+/// Initializes the layers under the features, in dependency order: GPUI
+/// Kit, assets (fonts, icon remap), the IntelliJ theme, actions with the
+/// platform keymap, the IntelliJ components, and the workspace.
+pub fn init_foundation(cx: &mut App) -> Result<()> {
+    gpui_kit::init(cx);
+    ij_assets::init(cx)?;
+    ij_theme::init(cx);
+    actions::init(cx);
+    let keymap = actions::KeymapLibrary::bundled()?.resolve(actions::LINUX_DEFAULT_KEYMAP)?;
+    actions::install_keymap(&keymap, cx);
+    ij_ui::init(cx);
+    workspace::init(cx);
+    Ok(())
+}
+
+/// Initializes the features on top of [`init_foundation`]: the editor and
+/// its languages, projects, the Welcome screen, the language servers and the
+/// plugin host, then the application's own commands. Calling it again does
+/// nothing.
+///
+/// Feature crates that register their own handlers for commands the
+/// workspace only stubs (Search Everywhere, Settings) are initialized by the
+/// caller right after this.
+pub fn init(options: AppOptions, cx: &mut App) {
+    if cx.has_global::<Intelicraft>() {
+        return;
+    }
+    editor::init(cx);
+    project::init(cx);
+    install_recent_projects(&options.storage, cx);
+    welcome::init(cx);
+    FileTab::register(cx);
+
+    let languages = options
+        .language_servers
+        .map(|configs| cx.new(|cx| LanguageServers::new(configs, cx)));
+    let plugins = options
+        .plugins
+        .map(|config| Plugins::start(config, languages.as_ref(), cx));
+    cx.set_global(Intelicraft {
+        storage: options.storage,
+        languages,
+        plugins,
+        sessions: HashMap::new(),
+        window_projects: HashMap::new(),
+    });
+    register_handlers(cx);
+}
+
+/// `project::init` loads the user's recent projects; other storage replaces
+/// them so nothing of the user's is shown or overwritten.
+fn install_recent_projects(storage: &Storage, cx: &mut App) {
+    match storage {
+        Storage::User => {}
+        Storage::None => cx.set_global(RecentProjects::in_memory(Vec::new())),
+        other => {
+            let list = other
+                .recent_projects_file()
+                .and_then(|file| RecentProjects::load(file).ok())
+                .unwrap_or_default();
+            cx.set_global(list);
+        }
+    }
+}
+
+/// The commands the application owns, by IntelliJ action id.
+fn register_handlers(cx: &mut App) {
+    let registry = ActionRegistry::global_mut(cx);
+    // Ctrl+S in IntelliJ's keymap.
+    registry.on_run("SaveAll", |window, cx| {
+        if let Some(workspace) = Workspace::for_window(window, cx) {
+            save_all(&workspace, cx);
+        }
+    });
+    // File | Open…: a folder opens as a project in a new window.
+    registry.on_run("OpenFile", |_, cx| windows::prompt_for_project(cx));
+}

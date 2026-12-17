@@ -17,3 +17,7 @@ ij-ui = { path = "../ij-ui" }
 project = { path = "../project" }
 welcome = { path = "../welcome" }
 workspace = { path = "../workspace" }
+lang-api = { path = "../lang-api" }
+search = { path = "../search" }
+settings = { path = "../settings" }
+intelicraft = { path = "../app" }

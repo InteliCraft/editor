@@ -1158,6 +1158,9 @@ token_group! {
         dsl_group_gap: i32,
         /// Kotlin UI DSL `horizontalSmallGap`, 6: after a row label.
         dsl_label_gap: i32,
+        /// The welcome frame's default size: `FlatWelcomeFrame.MAX_DEFAULT_WIDTH`
+        /// (800) by `DEFAULT_HEIGHT` (650 for the tabbed welcome screen).
+        frame_size: IjSize,
     }
 }
 
@@ -2207,6 +2210,7 @@ impl Source<'_> {
             dsl_row_gap: 6,
             dsl_group_gap: 20,
             dsl_label_gap: 6,
+            frame_size: IjSize::new(800, 650),
         }
     }
 }
@@ -2359,7 +2363,8 @@ impl Source<'_> {
             &["Popup.background"],
             self.color(&["List.background"], self.pick(0xFFFFFF, 0x3C3F41)),
         );
-        let complex_header = self.insets("ComplexPopup.Header.insets", IjInsets::new(13, 20, 11, 15));
+        let complex_header =
+            self.insets("ComplexPopup.Header.insets", IjInsets::new(13, 20, 11, 15));
         SearchEverywhereTokens {
             min_width: 700,
             max_list_height: 600,
@@ -2377,16 +2382,21 @@ impl Source<'_> {
                 &["TabbedPane.underlineColor", "TabbedPane.selectedColor"],
                 IjColor::from_rgb_u32(0x4083C9),
             ),
-            tab_hover_color: self.color(&["TabbedPane.hoverColor"], IjColor::from_rgb_u32(0xD9D9D9)),
+            tab_hover_color: self
+                .color(&["TabbedPane.hoverColor"], IjColor::from_rgb_u32(0xD9D9D9)),
             tab_foreground: self.color(&["TabbedPane.foreground"], self.label_foreground()),
             toolbar_insets: self.insets(
                 "SearchEverywhere.Header.toolbarInsets",
                 IjInsets::new(2, 18, 2, 9),
             ),
-            text_field_border_insets: self
-                .insets("ComplexPopup.TextField.borderInsets", IjInsets::new(0, 12, 0, 12)),
-            text_field_input_insets: self
-                .insets("ComplexPopup.TextField.inputInsets", IjInsets::new(6, 2, 6, 2)),
+            text_field_border_insets: self.insets(
+                "ComplexPopup.TextField.borderInsets",
+                IjInsets::new(0, 12, 0, 12),
+            ),
+            text_field_input_insets: self.insets(
+                "ComplexPopup.TextField.inputInsets",
+                IjInsets::new(6, 2, 6, 2),
+            ),
             text_field_min_height: 29,
             text_field_icon_gap: 5,
             text_field_info_foreground: self.color(
@@ -2425,7 +2435,10 @@ impl Source<'_> {
             crumb_inset: 10,
             content_insets: IjInsets::new(11, 16, 16, 16),
             south_divider_color: self.color(
-                &["DialogWrapper.southPanelDivider", "OnePixelDivider.background"],
+                &[
+                    "DialogWrapper.southPanelDivider",
+                    "OnePixelDivider.background",
+                ],
                 self.border(),
             ),
             south_insets: IjInsets::new(8, 12, 8, 12),

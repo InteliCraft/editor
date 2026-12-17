@@ -1,0 +1,560 @@
+//! [`ProjectSession`]: what one project window has besides its
+//! [`Workspace`]: the project, the Project tool window, and the glue between
+//! the editors, the status bar and the language servers.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use editor::{FileEditor, FileEditorEvent, LineSeparator};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{
+    AppContext as _, Context, Entity, EntityId, Focusable as _, SharedString, Subscription, Task,
+    WeakEntity, Window,
+};
+use ij_assets::icons;
+use ij_theme::ActiveIjTheme as _;
+use lang_lsp::{LspManagerEvent, LspServerManager};
+use plugin_host::{Notification, NotificationKind};
+use project::{Project, ProjectView, ProjectViewEvent};
+use workspace::{
+    PlaceholderToolWindow, StatusWidgetScope, TextStatusWidget, ToolWindowAnchor,
+    ToolWindowDescriptor, Workspace, widget_ids,
+};
+
+use crate::Intelicraft;
+use crate::file_tab::FileTab;
+use crate::language_servers::{LanguageServers, LanguageServersEvent};
+use crate::window_placement::WindowPlacement;
+
+/// The id of the Project tool window, as in IntelliJ (`ToolWindowId.PROJECT_VIEW`).
+pub const PROJECT_TOOL_WINDOW: &str = "Project";
+
+/// The status bar order of the progress widget: left of every other widget.
+const PROGRESS_ORDER: i32 = -100;
+
+/// How long window bounds settle before they are written.
+const PLACEMENT_SAVE_DELAY: Duration = Duration::from_millis(500);
+
+/// What the status bar shows for the active editor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EditorStatus {
+    caret: (usize, usize),
+    separator: LineSeparator,
+    read_only: bool,
+    tab_size: i32,
+}
+
+/// The editor whose state the status bar follows.
+struct ActiveEditor {
+    id: EntityId,
+    editor: WeakEntity<FileEditor>,
+    read_only: bool,
+    _subscription: Subscription,
+}
+
+/// One open project: its model, its Project view, and the wiring of its
+/// window.
+///
+/// - Project view events open files, reveal the active editor's file and
+///   hide the tool window.
+/// - The stock status bar widgets follow the active [`FileEditor`]; the
+///   progress slot shows what the language servers of this project are
+///   doing.
+/// - A language server that cannot be used is announced with one balloon.
+/// - Dirty editors are saved when the window loses focus, as IntelliJ saves
+///   on frame deactivation, and the window bounds are remembered.
+pub struct ProjectSession {
+    workspace: WeakEntity<Workspace>,
+    project: Entity<Project>,
+    view: Entity<ProjectView>,
+    root: PathBuf,
+    active: Option<ActiveEditor>,
+    status: Option<EditorStatus>,
+    progress: Entity<TextStatusWidget>,
+    servers: Option<Entity<LspServerManager>>,
+    placement_file: Option<PathBuf>,
+    placement_save: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ProjectSession {
+    /// Sets up `workspace`, the root view of `window`, for the project at
+    /// `root`.
+    pub(crate) fn new(
+        workspace: &Entity<Workspace>,
+        root: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let storage = Intelicraft::storage(cx);
+        let metadata_dir = storage.project_metadata_dir();
+        let project_root = root.clone();
+        let project = cx.new(|cx| Project::with_metadata_dir(project_root, metadata_dir, cx));
+        let view = cx.new(|cx| ProjectView::new(project.clone(), window, cx));
+        let progress = cx.new(|_| TextStatusWidget::new(widget_ids::PROGRESS));
+
+        let tree_focus = view.read(cx).focus_handle(cx);
+        let content = view.clone();
+        workspace.update(cx, |workspace, cx| {
+            workspace.register_tool_window(
+                ToolWindowDescriptor::new(
+                    PROJECT_TOOL_WINDOW,
+                    "Project",
+                    icons::toolwindows::PROJECT,
+                    ToolWindowAnchor::Left,
+                    move |_, _| content.clone().into(),
+                )
+                // The Project view draws the header itself: the pane
+                // selector and the tree actions live there.
+                .own_header(true)
+                .focus_target(tree_focus)
+                .default_visible(true),
+                window,
+                cx,
+            );
+            for descriptor in placeholder_tool_windows() {
+                workspace.register_tool_window(descriptor, window, cx);
+            }
+            workspace.status_bar().update(cx, |status_bar, cx| {
+                status_bar.add(
+                    widget_ids::PROGRESS,
+                    PROGRESS_ORDER,
+                    StatusWidgetScope::Always,
+                    progress.clone().into(),
+                    cx,
+                );
+            });
+        });
+
+        let mut subscriptions = vec![
+            cx.subscribe_in(&view, window, Self::on_project_view_event),
+            cx.observe_in(workspace, window, |this, _, window, cx| {
+                this.sync_active_editor(window, cx);
+            }),
+            cx.observe_window_bounds(window, |this, window, cx| {
+                this.schedule_placement_save(window, cx);
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() {
+                    this.save_all(cx);
+                }
+            }),
+        ];
+        let languages = Intelicraft::language_servers(cx);
+        let servers = languages
+            .as_ref()
+            .map(|languages| languages.read(cx).manager().clone());
+        if let Some(languages) = &languages {
+            subscriptions.push(cx.subscribe_in(languages, window, Self::on_languages_event));
+        }
+        if let Some(servers) = &servers {
+            subscriptions.push(cx.subscribe(servers, |this, _, event, cx| {
+                if let LspManagerEvent::ProgressChanged(_) = event {
+                    this.sync_progress(cx);
+                }
+            }));
+        }
+
+        let mut this = Self {
+            workspace: workspace.downgrade(),
+            project,
+            view,
+            placement_file: storage.window_placement_file(&root),
+            root,
+            active: None,
+            status: None,
+            progress,
+            servers,
+            placement_save: None,
+            _subscriptions: subscriptions,
+        };
+        this.close_tabs_of_missing_files(workspace, window, cx);
+        this.sync_active_editor(window, cx);
+        this
+    }
+
+    /// The project.
+    pub fn project(&self) -> &Entity<Project> {
+        &self.project
+    }
+
+    /// The Project tool window's content.
+    pub fn project_view(&self) -> &Entity<ProjectView> {
+        &self.view
+    }
+
+    /// The project root.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Opens `path` in an editor tab of this window, or activates the tab
+    /// that already shows it, and records it in the recent files.
+    pub fn open_file(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<FileTab>> {
+        let workspace = self.workspace.upgrade()?;
+        let tab = open_file(&workspace, path, window, cx);
+        self.project
+            .update(cx, |project, cx| project.file_opened(path, cx));
+        Some(tab)
+    }
+
+    /// Saves every modified file of this window.
+    pub fn save_all(&self, cx: &mut Context<Self>) {
+        if let Some(workspace) = self.workspace.upgrade() {
+            save_all(&workspace, cx);
+        }
+    }
+
+    fn on_project_view_event(
+        &mut self,
+        _: &Entity<ProjectView>,
+        event: &ProjectViewEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ProjectViewEvent::OpenFile(path) => {
+                self.open_file(path, window, cx);
+            }
+            ProjectViewEvent::SelectOpenedFile => self.reveal_active_file(cx),
+            ProjectViewEvent::Hide => {
+                if let Some(workspace) = self.workspace.upgrade() {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.tool_windows().clone().update(cx, |manager, cx| {
+                            manager.hide(PROJECT_TOOL_WINDOW, window, cx);
+                        });
+                        workspace.focus_editor_area(window, cx);
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Selects the active editor's file in the Project view.
+    fn reveal_active_file(&mut self, cx: &mut Context<Self>) {
+        let path = self
+            .active
+            .as_ref()
+            .and_then(|active| active.editor.upgrade())
+            .and_then(|editor| editor.read(cx).path().map(Path::to_path_buf));
+        if let Some(path) = path {
+            self.view
+                .update(cx, |view, cx| view.select_in_project_view(path, cx));
+        }
+    }
+
+    /// Tabs restored for files that are gone are closed, as IntelliJ drops
+    /// them when it reopens a project.
+    fn close_tabs_of_missing_files(
+        &mut self,
+        workspace: &Entity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let missing: Vec<_> = workspace
+            .read(cx)
+            .items(cx)
+            .into_iter()
+            .filter(|(_, item)| {
+                FileTab::of(item.as_ref()).is_some_and(|tab| !tab.read(cx).path().is_file())
+            })
+            .map(|(id, _)| id)
+            .collect();
+        if !missing.is_empty() {
+            workspace.update(cx, |workspace, cx| {
+                for id in missing {
+                    workspace.close_tab(id, window, cx);
+                }
+            });
+        }
+    }
+
+    /// Follows the workspace's active tab: the status bar shows its editor.
+    fn sync_active_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self
+            .workspace
+            .upgrade()
+            .and_then(|workspace| workspace.read(cx).active_item(cx))
+            .and_then(|item| FileTab::of(item.as_ref()))
+            .map(|tab| tab.read(cx).editor().clone());
+        let id = editor.as_ref().map(Entity::entity_id);
+        if id == self.active.as_ref().map(|active| active.id) {
+            return;
+        }
+        self.active = editor.map(|editor| {
+            let subscription = cx.subscribe(&editor, |this, _, event, cx| {
+                if matches!(
+                    event,
+                    FileEditorEvent::CaretMoved { .. }
+                        | FileEditorEvent::Loaded
+                        | FileEditorEvent::Saved
+                        | FileEditorEvent::DirtyChanged { .. }
+                ) {
+                    this.sync_status(cx);
+                }
+            });
+            ActiveEditor {
+                id: editor.entity_id(),
+                read_only: is_read_only(editor.read(cx).path()),
+                editor: editor.downgrade(),
+                _subscription: subscription,
+            }
+        });
+        self.sync_status(cx);
+        if self.view.read(cx).always_select_opened() {
+            self.reveal_active_file(cx);
+        }
+        let _ = window;
+    }
+
+    /// Writes the active editor's state into the stock status bar widgets.
+    /// Only what changed is touched.
+    fn sync_status(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let status = self.active.as_ref().and_then(|active| {
+            let editor = active.editor.upgrade()?;
+            let editor = editor.read(cx);
+            Some(EditorStatus {
+                caret: editor.caret(),
+                separator: editor.line_separator(),
+                read_only: active.read_only,
+                tab_size: cx.ij_tokens().code_editor().tab_size(),
+            })
+        });
+        if status == self.status {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.status, status.clone());
+        let Some(status) = status else {
+            return;
+        };
+        let status_bar = workspace.read(cx).status_bar().clone();
+        let widget = |id: &str, cx: &Context<Self>| status_bar.read(cx).text_widget(id);
+        if previous.as_ref().map(|previous| previous.caret) != Some(status.caret)
+            && let Some(position) = widget(widget_ids::POSITION, cx)
+        {
+            let text = format!("{}:{}", status.caret.0, status.caret.1);
+            position.update(cx, |widget, cx| widget.set_text(Some(text.into()), cx));
+        }
+        if previous.as_ref().map(|previous| previous.separator) != Some(status.separator)
+            && let Some(separator) = widget(widget_ids::LINE_SEPARATOR, cx)
+        {
+            let label = status.separator.label();
+            let escaped = status.separator.as_str().escape_default().to_string();
+            separator.update(cx, |widget, cx| {
+                widget.set_text(Some(label.into()), cx);
+                widget.set_tooltip(Some(format!("Line Separator: {escaped}").into()), cx);
+            });
+        }
+        if previous.as_ref().map(|previous| previous.tab_size) != Some(status.tab_size)
+            && let Some(indent) = widget(widget_ids::INDENT, cx)
+        {
+            let text: SharedString = format!("{} spaces", status.tab_size).into();
+            indent.update(cx, |widget, cx| {
+                widget.set_tooltip(Some(format!("Indent: {text}").into()), cx);
+                widget.set_text(Some(text), cx);
+            });
+        }
+        if previous.as_ref().map(|previous| previous.read_only) != Some(status.read_only)
+            && let Some(lock) = widget(widget_ids::READ_ONLY, cx)
+        {
+            let (icon, tooltip) = if status.read_only {
+                (icons::general::LOCKED, "Make File Writable")
+            } else {
+                (icons::general::UNLOCKED, "Make File Read-Only")
+            };
+            lock.update(cx, |widget, cx| {
+                widget.set_icon(Some(icon), cx);
+                widget.set_tooltip(Some(tooltip.into()), cx);
+            });
+        }
+    }
+
+    /// Shows what the language servers of this project are doing in the
+    /// status bar's progress slot: the first operation, and how many more.
+    fn sync_progress(&mut self, cx: &mut Context<Self>) {
+        let Some(servers) = &self.servers else {
+            return;
+        };
+        let running: Vec<_> = servers
+            .read(cx)
+            .progress()
+            .into_iter()
+            .filter(|(key, _)| key.root() == self.root)
+            .map(|(_, state)| state)
+            .collect();
+        let text = running.first().map(|state| {
+            let mut text = state.title().to_string();
+            if let Some(message) = state.message() {
+                text.push_str(": ");
+                text.push_str(message);
+            }
+            if let Some(percentage) = state.percentage() {
+                text.push_str(&format!(" {percentage}%"));
+            }
+            if running.len() > 1 {
+                text.push_str(&format!(" (+{} more)", running.len() - 1));
+            }
+            SharedString::from(text)
+        });
+        self.progress.update(cx, |widget, cx| {
+            if widget.current_text() != text.as_ref() {
+                widget.set_text(text, cx);
+            }
+        });
+    }
+
+    fn on_languages_event(
+        &mut self,
+        _: &Entity<LanguageServers>,
+        event: &LanguageServersEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let LanguageServersEvent::Unavailable {
+            server_id,
+            root,
+            title,
+            message,
+        } = event;
+        if root != &self.root {
+            return;
+        }
+        let notification =
+            Notification::new(NotificationKind::Warning, title.clone(), message.clone());
+        let key = SharedString::from(format!("language-server-{server_id}"));
+        let balloon = plugin_ui::plugin_balloon(key, &notification, cx);
+        window.push_notification(balloon, cx);
+    }
+
+    fn schedule_placement_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.placement_file.clone() else {
+            return;
+        };
+        let placement = WindowPlacement::of(window.window_bounds());
+        self.placement_save = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(PLACEMENT_SAVE_DELAY).await;
+            let saved = cx
+                .background_spawn(async move { placement.save(&file) })
+                .await;
+            if let Err(error) = saved {
+                log::warn!("cannot save the window placement: {error:#}");
+            }
+        }));
+    }
+}
+
+/// Opens `path` in an editor tab of `workspace`, or activates the tab that
+/// already shows it.
+pub fn open_file(
+    workspace: &Entity<Workspace>,
+    path: &Path,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) -> Entity<FileTab> {
+    let existing = workspace
+        .read(cx)
+        .items(cx)
+        .into_iter()
+        .find_map(|(id, item)| {
+            let tab = FileTab::of(item.as_ref())?;
+            (tab.read(cx).path() == path).then_some((id, tab))
+        });
+    if let Some((id, tab)) = existing {
+        workspace.update(cx, |workspace, cx| workspace.activate_tab(id, window, cx));
+        return tab;
+    }
+    let item = FileTab::item(path, window, cx);
+    let tab = FileTab::of(item.as_ref()).expect("FileTab::item builds a file tab");
+    workspace.update(cx, |workspace, cx| workspace.open_item(item, window, cx));
+    tab
+}
+
+/// Saves every modified file open in `workspace`. A failed save shows a
+/// balloon in the file's window.
+pub fn save_all(workspace: &Entity<Workspace>, cx: &mut gpui_kit::App) {
+    let editors: Vec<_> = workspace
+        .read(cx)
+        .items(cx)
+        .into_iter()
+        .filter_map(|(_, item)| FileTab::of(item.as_ref()))
+        .map(|tab| tab.read(cx).editor().clone())
+        .filter(|editor| editor.read(cx).is_dirty())
+        .collect();
+    for editor in editors {
+        // The editor reports a failure as `FileEditorEvent::SaveFailed`,
+        // which its tab turns into a balloon.
+        editor.update(cx, |editor, cx| editor.save(cx)).detach();
+    }
+}
+
+fn is_read_only(path: Option<&Path>) -> bool {
+    path.and_then(|path| std::fs::metadata(path).ok())
+        .is_some_and(|metadata| metadata.permissions().readonly())
+}
+
+/// The tool windows whose features do not exist yet, so the stripes look
+/// like IntelliJ's.
+fn placeholder_tool_windows() -> Vec<ToolWindowDescriptor> {
+    let placeholder = |id: &'static str, title: &'static str, icon, anchor, text: &'static str| {
+        ToolWindowDescriptor::new(
+            id,
+            title,
+            icon,
+            anchor,
+            PlaceholderToolWindow::factory(text),
+        )
+    };
+    vec![
+        placeholder(
+            "Structure",
+            "Structure",
+            icons::toolwindows::STRUCTURE,
+            ToolWindowAnchor::Left,
+            "Nothing to show",
+        ),
+        placeholder(
+            "Run",
+            "Run",
+            icons::toolwindows::RUN,
+            ToolWindowAnchor::Bottom,
+            "Nothing is running",
+        ),
+        placeholder(
+            "Problems View",
+            "Problems",
+            icons::toolwindows::PROBLEMS,
+            ToolWindowAnchor::Bottom,
+            "No problems found",
+        ),
+        placeholder(
+            "Terminal",
+            "Terminal",
+            icons::debugger::PROMPT_INPUT,
+            ToolWindowAnchor::Bottom,
+            "The terminal is coming",
+        ),
+        placeholder(
+            "Version Control",
+            "Git",
+            icons::toolwindows::VCS,
+            ToolWindowAnchor::Bottom,
+            "No changes",
+        ),
+        placeholder(
+            "Notifications",
+            "Notifications",
+            icons::toolwindows::NOTIFICATIONS,
+            ToolWindowAnchor::Right,
+            "No notifications",
+        ),
+    ]
+}

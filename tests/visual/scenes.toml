@@ -42,3 +42,18 @@ themes = ["dark", "light"]
 name = "welcome"
 size = "1280x800"
 themes = ["dark", "light"]
+
+[[scene]]
+name = "search-everywhere"
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "settings"
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "app"
+size = "1280x800"
+themes = ["dark", "light"]

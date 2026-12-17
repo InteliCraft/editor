@@ -837,31 +837,34 @@ impl Workspace {
             ToolWindowAnchor::Bottom => (Axis::Vertical, HandleEdge::Leading),
         };
         let hide_id = id.clone();
-        let header = ToolWindowHeader::new(
-            SharedString::from(format!("tool-window-header-{id}")),
-            descriptor.title().clone(),
-        )
-        .active(active)
-        .action(
-            ActionButton::new(
-                SharedString::from(format!("tool-window-options-{id}")),
-                icons::general::MORE_VERTICAL,
+        // Content with its own header (the Project view) draws it itself.
+        let header = (!descriptor.has_own_header()).then(|| {
+            ToolWindowHeader::new(
+                SharedString::from(format!("tool-window-header-{id}")),
+                descriptor.title().clone(),
             )
-            .tooltip("Options"),
-        )
-        .action(
-            ActionButton::new(
-                SharedString::from(format!("tool-window-hide-{id}")),
-                icons::general::HIDE,
+            .active(active)
+            .action(
+                ActionButton::new(
+                    SharedString::from(format!("tool-window-options-{id}")),
+                    icons::general::MORE_VERTICAL,
+                )
+                .tooltip("Options"),
             )
-            .action("HideActiveWindow")
-            .tooltip("Hide")
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.tool_windows
-                    .update(cx, |manager, cx| manager.hide(&hide_id, window, cx));
-                cx.stop_propagation();
-            })),
-        );
+            .action(
+                ActionButton::new(
+                    SharedString::from(format!("tool-window-hide-{id}")),
+                    icons::general::HIDE,
+                )
+                .action("HideActiveWindow")
+                .tooltip("Hide")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.tool_windows
+                        .update(cx, |manager, cx| manager.hide(&hide_id, window, cx));
+                    cx.stop_propagation();
+                })),
+            )
+        });
         let handle = resize_handle::<ResizeToolWindow, ResizeToolWindow>(
             SharedString::from(format!("tool-window-resize-{id}")),
             axis,
@@ -879,7 +882,7 @@ impl Workspace {
                 ToolWindowAnchor::Bottom => this.w_full().h(relative(weight)),
                 _ => this.h_full().w(relative(weight)),
             })
-            .child(header)
+            .children(header)
             .child(
                 div()
                     .id(SharedString::from(format!("tool-window-content-{id}")))

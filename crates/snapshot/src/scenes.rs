@@ -75,6 +75,24 @@ pub const SCENES: &[Scene] = &[
         size: (1280, 800),
         build: crate::welcome_scene::build,
     },
+    Scene {
+        name: "search-everywhere",
+        about: "Search Everywhere on the All tab, searching for \"work\"",
+        size: (1280, 800),
+        build: crate::search_scene::build,
+    },
+    Scene {
+        name: "settings",
+        about: "the Settings dialog on Appearance & Behavior > Appearance",
+        size: (1280, 800),
+        build: crate::settings_scene::build,
+    },
+    Scene {
+        name: "app",
+        about: "the composed IDE over a fixture Rust project: Project view, two file tabs, status bar",
+        size: (1280, 800),
+        build: crate::app_scene::build,
+    },
 ];
 
 /// The scene called `name`.

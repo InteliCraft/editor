@@ -63,6 +63,8 @@ pub struct ToolWindowDescriptor {
     icon: IconKey,
     anchor: ToolWindowAnchor,
     default_visible: bool,
+    own_header: bool,
+    focus_target: Option<FocusHandle>,
     activate_action: ActionId,
     content: ToolWindowContentFactory,
 }
@@ -89,6 +91,8 @@ impl ToolWindowDescriptor {
             icon,
             anchor,
             default_visible: false,
+            own_header: false,
+            focus_target: None,
             activate_action,
             content: Rc::new(content),
         }
@@ -97,6 +101,22 @@ impl ToolWindowDescriptor {
     /// Whether the tool window is open in a new project. Default `false`.
     pub fn default_visible(mut self, visible: bool) -> Self {
         self.default_visible = visible;
+        self
+    }
+
+    /// Whether the content draws its own tool window header, such as the
+    /// Project view with its pane selector and tree actions. The workspace
+    /// then draws none. Default `false`.
+    pub fn own_header(mut self, own_header: bool) -> Self {
+        self.own_header = own_header;
+        self
+    }
+
+    /// The handle inside the content that takes keyboard focus when the
+    /// tool window is activated, such as a tree. Without one, focus goes to
+    /// the frame around the content.
+    pub fn focus_target(mut self, focus: FocusHandle) -> Self {
+        self.focus_target = Some(focus);
         self
     }
 
@@ -129,6 +149,11 @@ impl ToolWindowDescriptor {
     /// Whether it is open in a new project.
     pub fn is_default_visible(&self) -> bool {
         self.default_visible
+    }
+
+    /// Whether the content draws its own header.
+    pub fn has_own_header(&self) -> bool {
+        self.own_header
     }
 
     /// The action that activates it.
@@ -377,7 +402,12 @@ impl ToolWindowManager {
     pub fn activate(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.set_visible(id, true, window, cx);
         if let Some(entry) = self.entry(id) {
-            entry.focus.focus(window, cx);
+            entry
+                .descriptor
+                .focus_target
+                .as_ref()
+                .unwrap_or(&entry.focus)
+                .focus(window, cx);
             self.last_active = Some(entry.descriptor.id.clone());
         }
     }
