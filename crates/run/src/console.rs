@@ -49,6 +49,9 @@ pub trait Console: Render + Sized + 'static {
     fn set_pty_input_handler(&mut self, handler: InputHandler, cx: &mut Context<Self>) {
         self.set_input_handler(handler, cx);
     }
+    /// Stops taking input, once the process has ended: the console then
+    /// shows no cursor, as IntelliJ's does. Default: nothing to do.
+    fn clear_input_handler(&mut self, _cx: &mut Context<Self>) {}
     /// Soft-wraps long lines. Default: not supported.
     fn set_soft_wrap(&mut self, _on: bool, _cx: &mut Context<Self>) {}
     /// Keeps the end in view as output arrives. Default: not supported.
@@ -96,6 +99,10 @@ impl Console for terminal::ConsoleView {
             move |bytes: &[u8], cx: &mut App| handler(bytes, cx),
             cx,
         );
+    }
+
+    fn clear_input_handler(&mut self, cx: &mut Context<Self>) {
+        terminal::ConsoleView::clear_input_handler(self, cx);
     }
 
     fn set_soft_wrap(&mut self, on: bool, cx: &mut Context<Self>) {

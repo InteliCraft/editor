@@ -10,7 +10,7 @@ use gpui_kit::base::Selectable;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action as _, Anchor, AnyElement, App, ClickEvent, Context, ElementId, SharedString, Window, div,
+    Action as _, Anchor, AnyElement, App, ClickEvent, Context, ElementId, SharedString, Window, svg,
 };
 use ij_assets::{IconKey, IconSize, IjIcon};
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_radius};
@@ -165,13 +165,13 @@ impl RenderOnce for ActionButton {
                 let id = self.id.clone();
                 menu_popover(id, anchor, self, builder, window, cx).into_any_element()
             }
-            None => self.render_button(cx),
+            None => self.render_button(window, cx),
         }
     }
 }
 
 impl ActionButton {
-    fn render_button(self, cx: &mut App) -> AnyElement {
+    fn render_button(self, window: &mut Window, cx: &mut App) -> AnyElement {
         let tokens = cx.ij_tokens().action_button();
         let look = ButtonLook {
             hover: tokens.hover_background(),
@@ -229,15 +229,25 @@ impl ActionButton {
                 window.dispatch_action(RunAction::new(action.clone()).boxed_clone(), cx);
             }
         })
-        .child(
-            div()
-                .when(disabled, |this| this.opacity(DISABLED_ICON_OPACITY))
-                .child(IjIcon::new(self.icon).size(self.icon_size)),
-        )
+        .map(|this| {
+            if disabled {
+                // IntelliJ paints a grayed copy (`IconLoader.getDisabledIcon`);
+                // the icon's shape in the disabled icon color stands in for it,
+                // as in `ToolbarButton`.
+                this.child(
+                    svg()
+                        .path(self.icon.asset_path(
+                            self.icon_size,
+                            gpui_kit::component::ActiveTheme::theme(cx).mode,
+                        ))
+                        .size(self.icon_size.pixels(window.rem_size()))
+                        .flex_none()
+                        .text_color(cx.ij_tokens().action_button().disabled_icon_color()),
+                )
+            } else {
+                this.child(IjIcon::new(self.icon).size(self.icon_size))
+            }
+        })
         .into_any_element()
     }
 }
-
-/// How strongly a disabled icon is drawn. IntelliJ paints a grayed copy
-/// (`IconLoader.getDisabledIcon`); half opacity stands in for it.
-pub(crate) const DISABLED_ICON_OPACITY: f32 = 0.5;

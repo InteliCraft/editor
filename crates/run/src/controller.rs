@@ -666,7 +666,10 @@ impl RunController {
             };
             tab.transcript
                 .push((ContentType::System, text.clone().into_bytes()));
-            console.update(cx, |console, cx| console.print_system(&text, cx));
+            console.update(cx, |console, cx| {
+                console.print_system(&text, cx);
+                Console::clear_input_handler(console, cx);
+            });
             tab.status = RunStatus::Finished(code);
             tab.process = None;
             tab._io = None;
