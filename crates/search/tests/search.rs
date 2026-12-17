@@ -1,0 +1,309 @@
+//! UI integration tests of the Search Everywhere popup.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use actions::{ActionRegistry, ActionSpec, KeymapLibrary, LINUX_DEFAULT_KEYMAP, install_keymap};
+use futures::channel::oneshot;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, IntoElement, Render, SharedString,
+    Styled as _, TestAppContext, Window, WindowBounds, WindowOptions, div, px, size,
+};
+use search::{
+    CancelFlag, REBUILD_DELAY, SearchContributor, SearchEverywhere, SearchFuture, SearchItem,
+    SearchQuery, SearchTab, SearchTarget,
+};
+
+struct Blank;
+
+impl Render for Blank {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full()
+    }
+}
+
+fn setup(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        ij_assets::init(cx).unwrap();
+        ij_theme::init(cx);
+        actions::init(cx);
+        ij_ui::init(cx);
+        let keymap = KeymapLibrary::bundled()
+            .unwrap()
+            .resolve(LINUX_DEFAULT_KEYMAP)
+            .unwrap();
+        install_keymap(&keymap, cx);
+        search::init(cx);
+    });
+}
+
+async fn open_window(cx: &mut TestAppContext) -> AnyWindowHandle {
+    let (handle, _) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1280.), px(800.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| Blank),
+            )
+        })
+        .await
+        .expect("open test window");
+    handle
+}
+
+fn win<R>(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    f: impl FnOnce(&mut Window, &mut App) -> R,
+) -> R {
+    cx.update_window(handle, |_, window, cx| f(window, cx))
+        .unwrap()
+}
+
+fn popup(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+) -> Option<gpui_kit::Entity<SearchEverywhere>> {
+    win(cx, handle, |window, cx| {
+        search::search_everywhere_in(window, cx)
+    })
+}
+
+/// Lets the debounce expire and the background search finish.
+fn settle(cx: &mut TestAppContext) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(REBUILD_DELAY);
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+async fn tab_and_shift_tab_switch_tabs(cx: &mut TestAppContext) {
+    setup(cx);
+    let handle = open_window(cx).await;
+    win(cx, handle, |window, cx| {
+        search::open_search_everywhere(window, cx);
+        window.render_frame(cx);
+    });
+    let view = popup(cx, handle).expect("popup is open");
+    assert_eq!(cx.read(|cx| view.read(cx).tab()), SearchTab::All);
+
+    // Only All and the tabs that have a contributor: Actions.
+    win(cx, handle, |window, cx| window.press("tab", cx));
+    assert_eq!(cx.read(|cx| view.read(cx).tab()), SearchTab::Actions);
+    win(cx, handle, |window, cx| window.press("tab", cx));
+    assert_eq!(cx.read(|cx| view.read(cx).tab()), SearchTab::All);
+    win(cx, handle, |window, cx| window.press("shift-tab", cx));
+    assert_eq!(cx.read(|cx| view.read(cx).tab()), SearchTab::Actions);
+
+    // A click on a tab selects it too.
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        window.click("se-tab-all", cx);
+    });
+    assert_eq!(cx.read(|cx| view.read(cx).tab()), SearchTab::All);
+}
+
+#[gpui_kit::test]
+async fn typing_filters_actions_and_enter_runs_the_handler(cx: &mut TestAppContext) {
+    setup(cx);
+    let ran = Rc::new(Cell::new(0));
+    cx.update(|cx| {
+        let registry = ActionRegistry::global_mut(cx);
+        registry.register(ActionSpec::new("ReformatCode", "Reformat Code"));
+        registry.register(ActionSpec::new("RenameElement", "Rename…"));
+        let ran = ran.clone();
+        registry.on_run("ReformatCode", move |_, _| ran.set(ran.get() + 1));
+        registry.on_run("RenameElement", |_, _| {});
+    });
+    let handle = open_window(cx).await;
+    win(cx, handle, |window, cx| {
+        search::open_search_tab(SearchTab::Actions, window, cx);
+        window.render_frame(cx);
+        window.input("refcod", cx);
+    });
+    settle(cx);
+    let view = popup(cx, handle).expect("popup is open");
+    let results = cx.read(|cx| view.read(cx).results());
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].0, "actions");
+    assert_eq!(results[0].1, [SharedString::from("Reformat Code")]);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).selected_name()).as_deref(),
+        Some("Reformat Code")
+    );
+
+    win(cx, handle, |window, cx| window.press("enter", cx));
+    cx.run_until_parked();
+    assert_eq!(ran.get(), 1);
+    assert!(popup(cx, handle).is_none(), "Enter closes the popup");
+    // Reopening keeps the last pattern.
+    assert_eq!(cx.read(search::last_query), "refcod");
+}
+
+#[gpui_kit::test]
+async fn find_action_shows_the_shortcut(cx: &mut TestAppContext) {
+    setup(cx);
+    let handle = open_window(cx).await;
+    // `search::init` registered the GotoAction spec and handler.
+    let rows = cx
+        .update(|cx| {
+            let contributor = search::ActionsContributor::new();
+            contributor.search(&SearchQuery::new("find action", 5), cx)
+        })
+        .await;
+    let item = rows
+        .iter()
+        .find(|item| item.name() == "Find Action…")
+        .expect("Find Action is found");
+    assert_eq!(item.trailing().map(|s| s.as_ref()), Some("Ctrl+Shift+A"));
+    let _ = handle;
+}
+
+#[gpui_kit::test]
+async fn escape_closes_and_arrows_move_the_selection(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(|cx| {
+        let registry = ActionRegistry::global_mut(cx);
+        for (id, text) in [
+            ("A1", "Split Right"),
+            ("A2", "Split Down"),
+            ("A3", "Split and Move"),
+        ] {
+            registry.register(ActionSpec::new(id, text));
+            registry.on_run(id, |_, _| {});
+        }
+    });
+    let handle = open_window(cx).await;
+    win(cx, handle, |window, cx| {
+        search::open_search_tab(SearchTab::Actions, window, cx);
+        window.render_frame(cx);
+        window.input("split", cx);
+    });
+    settle(cx);
+    let view = popup(cx, handle).expect("popup is open");
+    let first = cx.read(|cx| view.read(cx).selected_name());
+    win(cx, handle, |window, cx| window.press("down", cx));
+    let second = cx.read(|cx| view.read(cx).selected_name());
+    assert_ne!(first, second);
+    win(cx, handle, |window, cx| window.press("up", cx));
+    assert_eq!(cx.read(|cx| view.read(cx).selected_name()), first);
+
+    win(cx, handle, |window, cx| window.press("escape", cx));
+    cx.run_until_parked();
+    assert!(popup(cx, handle).is_none());
+    assert!(!win(cx, handle, |window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        window.has_active_dialog(cx)
+    }));
+}
+
+/// A search waiting for the test: its pattern, flag and release.
+type Pending = Rc<RefCell<Vec<(String, CancelFlag, oneshot::Sender<()>)>>>;
+
+/// A contributor whose searches finish only when the test says so.
+struct Gated {
+    pending: Pending,
+}
+
+impl SearchContributor for Gated {
+    fn id(&self) -> SharedString {
+        "gated".into()
+    }
+
+    fn title(&self) -> SharedString {
+        "Gated".into()
+    }
+
+    fn tab(&self) -> SearchTab {
+        SearchTab::Symbols
+    }
+
+    fn search(&self, query: &SearchQuery, _: &App) -> SearchFuture {
+        let (sender, receiver) = oneshot::channel();
+        let text = query.text().to_owned();
+        self.pending
+            .borrow_mut()
+            .push((text.clone(), query.cancel_flag().clone(), sender));
+        Box::pin(async move {
+            if receiver.await.is_err() {
+                return Vec::new();
+            }
+            vec![SearchItem::new(
+                text.clone(),
+                format!("result for {text}"),
+                SearchTarget::Custom(text.into()),
+            )]
+        })
+    }
+
+    fn activate(&self, _: &SearchItem, _: &mut Window, _: &mut App) {}
+}
+
+#[gpui_kit::test]
+async fn a_keystroke_cancels_the_running_search(cx: &mut TestAppContext) {
+    setup(cx);
+    let pending = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|cx| {
+        search::register_contributor(
+            Rc::new(Gated {
+                pending: pending.clone(),
+            }),
+            cx,
+        );
+    });
+    let handle = open_window(cx).await;
+    win(cx, handle, |window, cx| {
+        search::open_search_with_query(SearchTab::Symbols, "", window, cx);
+        window.render_frame(cx);
+    });
+    cx.run_until_parked();
+    pending.borrow_mut().clear();
+
+    win(cx, handle, |window, cx| window.input("a", cx));
+    settle(cx);
+    win(cx, handle, |window, cx| window.input("b", cx));
+    // Before the debounce expires, the first search is already cancelled.
+    {
+        let pending = pending.borrow();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].0, "a");
+        assert!(pending[0].1.is_cancelled());
+    }
+    settle(cx);
+    let (stale, current) = {
+        let mut pending = pending.borrow_mut();
+        assert_eq!(pending.len(), 2);
+        let current = pending.pop().unwrap();
+        let stale = pending.pop().unwrap();
+        (stale, current)
+    };
+    assert_eq!(current.0, "ab");
+    assert!(!current.1.is_cancelled());
+    // The stale search's task was dropped with its receiver.
+    assert!(stale.2.send(()).is_err());
+    current.2.send(()).unwrap();
+    cx.run_until_parked();
+
+    let view = popup(cx, handle).expect("popup is open");
+    let results = cx.read(|cx| view.read(cx).results());
+    assert_eq!(
+        results,
+        [(
+            SharedString::from("gated"),
+            vec![SharedString::from("result for ab")]
+        )]
+    );
+    assert_eq!(
+        cx.read(|cx| view.read(cx).searched_text().cloned())
+            .as_deref(),
+        Some("ab")
+    );
+}
