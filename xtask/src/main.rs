@@ -12,6 +12,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 
+mod install_plugins;
 mod visual_diff;
 
 /// The intellij-community commit every imported file comes from.
@@ -77,8 +78,11 @@ fn main() -> Result<()> {
     let command = env::args().nth(1).unwrap_or_default();
     match command.as_str() {
         "import-ij" => import_ij(),
+        "install-plugins" => install_plugins::run(&workspace_root(), env::args().skip(2).collect()),
         "visual-diff" => visual_diff::run(&workspace_root(), env::args().skip(2).collect()),
-        _ => bail!("usage: cargo xtask <import-ij | visual-diff [--scene NAME] [--update]>"),
+        _ => bail!(
+            "usage: cargo xtask <import-ij | install-plugins [--dest DIR] [NAME...] | visual-diff [--scene NAME] [--update]>"
+        ),
     }
 }
 

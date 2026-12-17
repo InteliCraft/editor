@@ -18,10 +18,19 @@ on its own thread. Tool windows, status bar widgets and notifications appear
 in every project window; language servers a plugin registers are started for
 files of their language.
 
-## Installing the sample plugin by hand
+## Installing the sample plugins
 
-There is no install command yet. Build the sample plugins and copy one into
-the plugins directory:
+```sh
+rustup target add wasm32-wasip2   # once
+cargo xtask install-plugins       # builds and installs hello-toolwindow and lang-rust
+```
+
+`--dest DIR` installs somewhere else; naming packages
+(`cargo xtask install-plugins hello-toolwindow`) installs only those.
+
+### By hand
+
+The same, step by step:
 
 ```sh
 rustup target add wasm32-wasip2
