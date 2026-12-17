@@ -22,6 +22,8 @@ struct SceneFile {
 struct Defaults {
     tolerance: u8,
     threshold: f64,
+    /// Device pixels per logical pixel of the reference captures.
+    scale: f32,
 }
 
 #[derive(Deserialize)]
@@ -31,6 +33,7 @@ struct Scene {
     themes: Vec<String>,
     tolerance: Option<u8>,
     threshold: Option<f64>,
+    scale: Option<f32>,
 }
 
 struct Comparison {
@@ -67,7 +70,8 @@ pub fn run(root: &Path, args: Vec<String>) -> Result<()> {
         for theme in &scene.themes {
             let file = format!("{}-{theme}.png", scene.name);
             let actual = visual.join("actual").join(&file);
-            render(root, scene, theme, &actual)?;
+            let scale = scene.scale.unwrap_or(config.defaults.scale);
+            render(root, scene, theme, scale, &actual)?;
             let reference = visual.join("reference").join(&file);
             if update {
                 fs::copy(&actual, &reference)?;
@@ -116,13 +120,14 @@ fn build_snapshot(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn render(root: &Path, scene: &Scene, theme: &str, out: &Path) -> Result<()> {
+fn render(root: &Path, scene: &Scene, theme: &str, scale: f32, out: &Path) -> Result<()> {
     let binary = root.join("target/debug/snapshot");
     let status = Command::new(binary)
         .current_dir(root)
         .arg(&scene.name)
         .arg(out)
         .args(["--theme", theme, "--size", &scene.size])
+        .args(["--scale", &scale.to_string()])
         .status()
         .context("running snapshot")?;
     if !status.success() {

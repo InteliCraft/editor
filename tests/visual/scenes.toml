@@ -3,7 +3,7 @@
 # For each scene and theme, the reference capture lives at
 # tests/visual/reference/<scene>-<theme>.png. Capture it from IntelliJ IDEA
 # Community (Islands theme, Inter 13, JetBrains Mono 13, the same window size)
-# at 2x scale, the scale the snapshot renderer uses. Scenes without a
+# at the scene's `scale` (device pixels per logical pixel; default 1). Scenes without a
 # reference are rendered but not compared.
 #
 # `threshold` is the largest allowed fraction of differing pixels;
@@ -12,6 +12,7 @@
 [defaults]
 tolerance = 12
 threshold = 0.02
+scale = 1.0
 
 [[scene]]
 name = "showcase"
