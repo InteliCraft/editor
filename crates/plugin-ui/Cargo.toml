@@ -1,0 +1,25 @@
+[package]
+name = "plugin-ui"
+description = "Shows the contributions of Intelicraft WebAssembly plugins in workspace windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+actions = { path = "../actions" }
+editor = { path = "../editor" }
+ij-assets = { path = "../ij-assets" }
+ij-theme = { path = "../ij-theme" }
+ij-ui = { path = "../ij-ui" }
+plugin-host = { path = "../plugin-host" }
+workspace = { path = "../workspace" }
+log = "0.4"
+url = "2"
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+futures = "0.3"
+tempfile = "3"
