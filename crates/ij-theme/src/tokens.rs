@@ -948,6 +948,216 @@ token_group! {
         search_field_background: IjColor,
         /// `Editor.Toolbar.borderColor`, default `JBColor.border()`.
         toolbar_border_color: IjColor,
+        /// The empty editor hints ("Search Everywhere Double Shift"):
+        /// `JBUI.Fonts.label(16f)` in `EditorEmptyTextPainter.createTextPainter`.
+        empty_text_font_size: i32,
+        /// The hints' line spacing, `withLineSpacing(1.8f)`.
+        empty_text_line_spacing: f32,
+        /// Where the hints start, as a share of the editor area height:
+        /// `EditorEmptyTextPainter.heightRatio()`, 0.375.
+        empty_text_height_ratio: f32,
+        /// The hint text, `Label.infoForeground`, default
+        /// `JBColor(Gray._80, Gray._160)` (`EditorEmptyTextPainter`).
+        empty_text_foreground: IjColor,
+        /// The shortcuts in the hints, `Shortcut.foreground`, default
+        /// `JBColor(0x0, 0xDFE1E5)` (`EditorEmptyTextPainter`).
+        empty_text_shortcut_foreground: IjColor,
+        /// Where a dragged tab would land: `DragAndDrop.areaBackground`,
+        /// default `JBColor(0x3D7DCC, 0x404A57)` (`JBUI.CurrentTheme.DragAndDrop.Area`).
+        drop_area_background: IjColor,
+        /// The line before a tab a dragged tab would be inserted at:
+        /// `DragAndDrop.borderColor`, default `JBColor(0x2675BF, 0x2F65CA)`.
+        drop_border_color: IjColor,
+    }
+}
+
+token_group! {
+    /// The project color: the frame gradient of the Islands themes
+    /// (`IslandsGradientPainter.doGradientPaint`) and the project avatar of
+    /// the project widget (`ProjectIconPalette`, `AvatarUtils`).
+    ///
+    /// IntelliJ gives each project one of nine palette entries; the arrays
+    /// are indexed by that entry.
+    ProjectColorTokens {
+        /// `RecentProject.MainToolbarGradient.width`, default 700: how far
+        /// right of the project widget the gradient fades out.
+        gradient_width: i32,
+        /// `RecentProject.MainToolbarGradient.height`, default 200: how far
+        /// down the gradient fades into the frame color.
+        gradient_height: i32,
+        /// `ProjectWidgetGradientLocationService.DEFAULT_GRADIENT_OFFSET`,
+        /// 150: the gradient center when there is no project widget.
+        gradient_default_offset: i32,
+        /// How much of the project color the gradient center takes:
+        /// `GradientCache.getBlendedColor` blends 0.85 of it into the frame
+        /// color.
+        gradient_blend: f32,
+        /// `RecentProject.Color{1..9}.MainToolbarGradientStart`
+        /// (`RecentProjectColorPalette`).
+        gradient_starts: [IjColor; 9],
+        /// `RecentProject.Color{1..9}.Avatar.Start`.
+        avatar_starts: [IjColor; 9],
+        /// `RecentProject.Color{1..9}.Avatar.End`.
+        avatar_ends: [IjColor; 9],
+        /// The avatar's arc as a share of its size: `arcRatio = 0.4` in
+        /// `RecentProjectIconHelper`.
+        avatar_arc_ratio: f32,
+        /// The initials' size as a share of the avatar size: `13 * size / 20`
+        /// in `AvatarUtils.getFont`.
+        avatar_font_ratio: f32,
+        /// The initials' color, `Color.WHITE` in
+        /// `AvatarUtils.generateColoredAvatar`.
+        avatar_foreground: IjColor,
+    }
+}
+
+token_group! {
+    /// The code editor (`EditorImpl`): editor defaults, the gutter, and the
+    /// inspection widget in the editor's top-right corner. Colors of the
+    /// text itself come from the editor color scheme, not from here.
+    CodeEditorTokens {
+        /// `FontPreferences.DEFAULT_FONT_SIZE` for JetBrains Mono, 13.
+        font_size: i32,
+        /// `FontPreferences.DEFAULT_LINE_SPACING`, 1.2. The line height is
+        /// `ceil(fontMetricsHeight * lineSpacing)` (`EditorView.getLineHeight`).
+        line_spacing: f32,
+        /// `CodeStyleSettings.RIGHT_MARGIN` (`CommonCodeStyleSettings`), 120
+        /// columns: where the right margin line is drawn.
+        right_margin_columns: i32,
+        /// `CommonCodeStyleSettings.IndentOptions.TAB_SIZE` and
+        /// `INDENT_SIZE`, 4.
+        tab_size: i32,
+        /// The advanced setting `editor.gutter.linenumber.font.size.delta`,
+        /// default -1 (`EditorUIUtil.getLineNumberFont`): line numbers are one
+        /// point smaller than the editor font.
+        line_number_font_size_delta: i32,
+        /// `Editor.Gutter.gapAfterLineNumbersWidth`, default 4
+        /// (JBUI `CurrentTheme.Editor.Gutter`).
+        gutter_gap_after_line_numbers: i32,
+        /// `Editor.Gutter.gapAfterIconsWidth`, default 4.
+        gutter_gap_after_icons: i32,
+        /// `EditorGutterComponentImpl.GAP_BETWEEN_AREAS`, 5: the margin before
+        /// the line numbers at the outer edge of the gutter.
+        gutter_gap_between_areas: i32,
+        /// The fill of the breakpoint glyph, `expui/breakpoints/breakpoint.svg`
+        /// (light `#E55765`) and `breakpoint_dark.svg` (dark `#DB5C5C`). The
+        /// editor paints gutter icons as one-color masks, so the color is a
+        /// token.
+        breakpoint_color: IjColor,
+        /// The fold markers, `expui/gutter/fold.svg` and `unfold.svg`: 9px
+        /// glyphs (`EditorGutterComponentImpl.getFoldingAnchorWidth`).
+        fold_icon_size: i32,
+        /// The fold markers' stroke: light `#A8ADBD`, dark `#6F737A`
+        /// (`fold.svg`, `fold_dark.svg`); painted as a one-color mask.
+        fold_icon_color: IjColor,
+        /// The inspection widget's labels: the label font minus 2 on Linux and
+        /// macOS (`TrafficLightButton.createStyledLabel` in
+        /// `EditorMarkupModelImpl`).
+        inspection_widget_font_size_delta: i32,
+        /// The gap between a status icon and its count, `setIconTextGap(scale(1))`.
+        inspection_widget_icon_text_gap: i32,
+        /// The gap between status groups, `INTER_GROUP_OFFSET`, 6.
+        inspection_widget_group_gap: i32,
+        /// The padding at both ends of the status row, `LEFT_RIGHT_INDENT`, 5.
+        inspection_widget_side_indent: i32,
+        /// The status toolbar's border, `JBUI.Borders.empty(2)`, plus the
+        /// button's own `JBUI.insets(2)`: 4 from the editor corner.
+        inspection_widget_inset: i32,
+        /// The counts' color: the scheme key `ActionButton.iconTextForeground`,
+        /// default `UIUtil.getContextHelpForeground()` (`Label.infoForeground`,
+        /// default `JBColor(Gray.x78, Gray.x8C)`).
+        inspection_widget_foreground: IjColor,
+    }
+}
+
+token_group! {
+    /// The Welcome screen (`TabbedWelcomeScreen`, `WelcomeScreenUIManager`,
+    /// `ProjectsTabFactory`, `RecentProjectFilteringTree`,
+    /// `EmptyStateProjectsPanel`; all under
+    /// `platform/platform-impl/src/com/intellij/openapi/wm/impl/welcomeScreen/`).
+    WelcomeTokens {
+        /// `WelcomeScreen.SidePanel.background`, default
+        /// `JBColor(0xF2F2F2, 0x3C3F41)` (`getMainTabListBackground`).
+        side_panel_background: IjColor,
+        /// `WelcomeScreen.Details.background`, default `JBColor(white,
+        /// 0x313335)` (`getMainAssociatedComponentBackground`).
+        details_background: IjColor,
+        /// `WelcomeScreen.separatorColor`, default `JBColor(Gray.xEC,
+        /// new Color(72, 75, 78))` (`getSeparatorColor`).
+        separator_color: IjColor,
+        /// `WelcomeScreen.Projects.actions.background`, default
+        /// `JBColor(0xDCEDFE, 0x3C5C86)`: the large empty-state buttons.
+        actions_background: IjColor,
+        /// `WelcomeScreen.Projects.actions.selectionBorderColor`, default
+        /// 0x3574F0: their focus outline.
+        actions_selection_border_color: IjColor,
+        /// `List.Button.hoverBackground` (`CurrentTheme.List.buttonHoverBackground`),
+        /// the hovered recent project; default the action button hover.
+        project_hover_background: IjColor,
+        /// `updateLeftSidebarHolderSize`: the side panel is 224 wide.
+        side_panel_width: i32,
+        /// `createSmallLogo`: the logo is scaled to 28.
+        logo_size: i32,
+        /// The logo's border, `empty(29, 0, 27, 0)` plus `emptyLeft(16)`.
+        logo_insets: IjInsets,
+        /// The product name and version panel, `empty(28, 10, 25, 10)`.
+        title_insets: IjInsets,
+        /// The version label uses `UIUtil.FontSize.SMALL`: two points under
+        /// the label font.
+        version_font_size_offset: i32,
+        /// The navigation tree's `emptyLeft(16)` border.
+        nav_left_inset: i32,
+        /// A navigation item's `empty(8, 0)` border, above and below.
+        nav_item_vertical_inset: i32,
+        /// The Projects tab's `empty(13, 12)` border.
+        content_insets: IjInsets,
+        /// The search row's `insetsBottom(12)` above its separator.
+        search_bottom_gap: i32,
+        /// The project list's `emptyTop(10)`.
+        list_top_gap: i32,
+        /// `Button.margin`, default `insets(2, 14, 2, 14)`
+        /// (`DarculaButtonUI`): the text inset of the top-right buttons.
+        button_insets: IjInsets,
+        /// Between the top-right buttons: each `DarculaButtonUI` button keeps
+        /// a transparent focus margin, so neighbours sit 8 apart.
+        toolbar_button_gap: i32,
+        /// `RENDERER_BORDER_SIZE`, 4: the recent project row's border.
+        project_row_inset: i32,
+        /// The `ide.project.icon.size` registry default, 20.
+        project_icon_size: i32,
+        /// The icon cell's New UI gaps, `UnscaledGaps(6, 6, 0, 8)`.
+        project_icon_insets: IjInsets,
+        /// The name cell's `UnscaledGaps(4, 4, 4, 4)`.
+        project_text_inset: i32,
+        /// The name panel's `VerticalLayout(4)`: between name and path.
+        project_text_gap: i32,
+        /// `SelectablePanel.selectionArc = JBUI.scale(6)` of a hovered row.
+        project_row_arc: i32,
+        /// The empty state's title gaps, `UnscaledGaps(top = 105, bottom = 21)`.
+        empty_title_insets: IjInsets,
+        /// The title is the label font plus 13, bold.
+        empty_title_font_size_offset: i32,
+        /// `UnscaledGapsY(bottom = 7)` under each comment line.
+        empty_comment_gap: i32,
+        /// `UnscaledGaps(27)` around the large action buttons.
+        empty_actions_gap: i32,
+        /// `LargeIconWithTextPanel`: a 60x60 button.
+        large_button_size: i32,
+        /// Its icon wrapper's `empty(0, 30)` border.
+        large_button_side_inset: i32,
+        /// Its `VerticalFlowLayout` gap of 12 between button and label.
+        large_button_label_gap: i32,
+        /// The Customize tab's `empty(23, 30, 20, 20)` border
+        /// (`CustomizeTabFactory`).
+        customize_insets: IjInsets,
+        /// Its section headers: the label font plus 3, bold.
+        customize_header_font_size_offset: i32,
+        /// Kotlin UI DSL `verticalComponentGap`, 6 (`SpacingConfiguration`).
+        dsl_row_gap: i32,
+        /// Kotlin UI DSL `verticalMediumGap`, 20: between groups.
+        dsl_group_gap: i32,
+        /// Kotlin UI DSL `horizontalSmallGap`, 6: after a row label.
+        dsl_label_gap: i32,
     }
 }
 
@@ -976,6 +1186,9 @@ pub struct IjTokens {
     notification: NotificationTokens,
     banner: BannerTokens,
     editor: EditorTokens,
+    project_color: ProjectColorTokens,
+    welcome: WelcomeTokens,
+    code_editor: CodeEditorTokens,
 }
 
 macro_rules! group_readers {
@@ -1030,6 +1243,9 @@ impl IjTokens {
             notification: source.notification(),
             banner: source.banner(),
             editor: source.editor(),
+            project_color: source.project_color(),
+            welcome: source.welcome(),
+            code_editor: source.code_editor(),
         }
     }
 
@@ -1084,6 +1300,12 @@ impl IjTokens {
         banner: BannerTokens,
         /// The editor area.
         editor: EditorTokens,
+        /// The project color: frame gradient and project avatar.
+        project_color: ProjectColorTokens,
+        /// The Welcome screen.
+        welcome: WelcomeTokens,
+        /// The code editor: gutter, inspection widget, editor defaults.
+        code_editor: CodeEditorTokens,
     }
 }
 
@@ -1774,6 +1996,159 @@ impl Source<'_> {
             foreground: self.color(&["Editor.foreground"], self.label_foreground()),
             search_field_background: self.color(&["Editor.SearchField.background"], text_field),
             toolbar_border_color: self.color(&["Editor.Toolbar.borderColor"], self.border()),
+            empty_text_font_size: 16,
+            empty_text_line_spacing: 1.8,
+            empty_text_height_ratio: 0.375,
+            empty_text_foreground: self
+                .color(&["Label.infoForeground"], self.pick(0x505050, 0xA0A0A0)),
+            empty_text_shortcut_foreground: self
+                .color(&["Shortcut.foreground"], self.pick(0x000000, 0xDFE1E5)),
+            drop_area_background: self.color(
+                &["DragAndDrop.areaBackground"],
+                self.pick(0x3D7DCC, 0x404A57),
+            ),
+            drop_border_color: self
+                .color(&["DragAndDrop.borderColor"], self.pick(0x2675BF, 0x2F65CA)),
+        }
+    }
+
+    fn code_editor(&self) -> CodeEditorTokens {
+        let context_help = self.color(&["Label.infoForeground"], self.pick(0x787878, 0x8C8C8C));
+        CodeEditorTokens {
+            font_size: EDITOR_FONT_SIZE,
+            line_spacing: EDITOR_LINE_SPACING,
+            right_margin_columns: 120,
+            tab_size: 4,
+            line_number_font_size_delta: -1,
+            gutter_gap_after_line_numbers: self.int("Editor.Gutter.gapAfterLineNumbersWidth", 4),
+            gutter_gap_after_icons: self.int("Editor.Gutter.gapAfterIconsWidth", 4),
+            gutter_gap_between_areas: 5,
+            breakpoint_color: self.pick(0xE55765, 0xDB5C5C),
+            fold_icon_size: 9,
+            fold_icon_color: self.pick(0xA8ADBD, 0x6F737A),
+            inspection_widget_font_size_delta: -2,
+            inspection_widget_icon_text_gap: 1,
+            inspection_widget_group_gap: 6,
+            inspection_widget_side_indent: 5,
+            inspection_widget_inset: 4,
+            inspection_widget_foreground: self
+                .scheme
+                .and_then(|scheme| scheme.color("ActionButton.iconTextForeground"))
+                .unwrap_or(context_help),
+        }
+    }
+
+    fn project_color(&self) -> ProjectColorTokens {
+        // `RecentProjectColorPalette.mainToolbarGradientStartColors` and
+        // `ProjectIconPalette.gradients`: (light, dark) defaults.
+        const GRADIENT: [(u32, u32); 9] = [
+            (0xDB3D3C, 0xCE443C),
+            (0xF57236, 0xE27237),
+            (0x2BC8BB, 0x2DBCAD),
+            (0x359AF2, 0x3895E1),
+            (0x8379FB, 0x7B75E8),
+            (0x7E54B5, 0x7854AD),
+            (0xD63CC8, 0x8F4593),
+            (0x954294, 0xC840B9),
+            (0xE75371, 0xD75370),
+        ];
+        const AVATAR_END: [(u32, u32); 9] = [
+            (0xFF8E42, 0xE77E41),
+            (0xFCBA3F, 0xE8A83E),
+            (0x36EBAE, 0x35D6A4),
+            (0x57DBFF, 0x51C5EA),
+            (0x85A8FF, 0x7D99EB),
+            (0x9486FF, 0x897AE6),
+            (0xF582B9, 0xB572E3),
+            (0xC87DFF, 0xE074AE),
+            (0xFF78B5, 0xE96FA3),
+        ];
+        let palette = |suffix: &str, defaults: &[(u32, u32); 9]| {
+            std::array::from_fn(|ix| {
+                let (light, dark) = defaults[ix];
+                self.color(
+                    &[&format!("RecentProject.Color{}.{suffix}", ix + 1)],
+                    self.pick(light, dark),
+                )
+            })
+        };
+        ProjectColorTokens {
+            gradient_width: self.int("RecentProject.MainToolbarGradient.width", 700),
+            gradient_height: self.int("RecentProject.MainToolbarGradient.height", 200),
+            gradient_default_offset: 150,
+            gradient_blend: 0.85,
+            gradient_starts: palette("MainToolbarGradientStart", &GRADIENT),
+            // The avatar starts share the gradient defaults upstream.
+            avatar_starts: palette("Avatar.Start", &GRADIENT),
+            avatar_ends: palette("Avatar.End", &AVATAR_END),
+            avatar_arc_ratio: 0.4,
+            avatar_font_ratio: 13. / 20.,
+            avatar_foreground: IjColor::from_rgb_u32(0xFFFFFF),
+        }
+    }
+
+    fn welcome(&self) -> WelcomeTokens {
+        let insets = |top, left, bottom, right| IjInsets {
+            top,
+            left,
+            bottom,
+            right,
+        };
+        WelcomeTokens {
+            side_panel_background: self.color(
+                &["WelcomeScreen.SidePanel.background"],
+                self.pick(0xF2F2F2, 0x3C3F41),
+            ),
+            details_background: self.color(
+                &["WelcomeScreen.Details.background"],
+                self.pick(0xFFFFFF, 0x313335),
+            ),
+            separator_color: self.color(
+                &["WelcomeScreen.separatorColor"],
+                self.pick(0xECECEC, 0x484B4E),
+            ),
+            actions_background: self.color(
+                &["WelcomeScreen.Projects.actions.background"],
+                self.pick(0xDCEDFE, 0x3C5C86),
+            ),
+            actions_selection_border_color: self.color(
+                &["WelcomeScreen.Projects.actions.selectionBorderColor"],
+                IjColor::from_rgb_u32(0x3574F0),
+            ),
+            project_hover_background: self.color(
+                &["List.Button.hoverBackground"],
+                self.action_hover_background(),
+            ),
+            side_panel_width: 224,
+            logo_size: 28,
+            logo_insets: insets(29, 16, 27, 0),
+            title_insets: insets(28, 10, 25, 10),
+            version_font_size_offset: -2,
+            nav_left_inset: 16,
+            nav_item_vertical_inset: 8,
+            content_insets: insets(13, 12, 13, 12),
+            search_bottom_gap: 12,
+            list_top_gap: 10,
+            button_insets: self.insets("Button.margin", insets(2, 14, 2, 14)),
+            toolbar_button_gap: 8,
+            project_row_inset: 4,
+            project_icon_size: 20,
+            project_icon_insets: insets(6, 6, 0, 8),
+            project_text_inset: 4,
+            project_text_gap: 4,
+            project_row_arc: 6,
+            empty_title_insets: insets(105, 0, 21, 0),
+            empty_title_font_size_offset: 13,
+            empty_comment_gap: 7,
+            empty_actions_gap: 27,
+            large_button_size: 60,
+            large_button_side_inset: 30,
+            large_button_label_gap: 12,
+            customize_insets: insets(23, 30, 20, 20),
+            customize_header_font_size_offset: 3,
+            dsl_row_gap: 6,
+            dsl_group_gap: 20,
+            dsl_label_gap: 6,
         }
     }
 }
@@ -2038,5 +2413,32 @@ mod tests {
             hex("#3573F0")
         );
         assert!(!bare.island().enabled());
+    }
+    #[test]
+    fn code_editor_defaults() {
+        let dark = dark().code_editor;
+        assert_eq!(dark.font_size(), 13);
+        assert_eq!(dark.right_margin_columns(), 120);
+        assert_eq!(dark.gutter_gap_after_line_numbers(), 4);
+        assert_eq!(dark.breakpoint_color(), hex("#DB5C5C"));
+        let light = tokens("Islands Light", IjDensity::Default).code_editor;
+        assert_eq!(light.fold_icon_color(), hex("#A8ADBD"));
+    }
+
+    #[test]
+    fn project_color_and_empty_editor_text() {
+        let dark = dark();
+        let colors = dark.project_color();
+        assert_eq!(colors.gradient_width(), 600);
+        assert_eq!(colors.gradient_height(), 300);
+        assert_eq!(colors.gradient_starts()[0], hex("#664832"));
+        assert_eq!(colors.avatar_starts()[0], hex("#E08855"));
+        assert_eq!(colors.avatar_ends()[0], hex("#E9806F"));
+        let editor = dark.editor();
+        assert_eq!(editor.empty_text_font_size(), 16);
+        assert_eq!(
+            editor.empty_text_foreground(),
+            dark.text().info_foreground()
+        );
     }
 }

@@ -1,0 +1,1239 @@
+//! [`Workspace`]: the root view of a project window.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use actions::{
+    ActionId, ActionRegistry, ActionSpec, ActiveKeymap, DoubleModifierDetector, RunAction,
+};
+use anyhow::Result;
+use gpui_kit::base::dock::{
+    DockArea, DockEvent, DockPlacement, InsertTarget, PaneRef, PanelId, PanelInfo, register_panel,
+};
+use gpui_kit::base::{HandleEdge, Placement, resize_handle};
+use gpui_kit::component::TitleBar;
+use gpui_kit::component::input::InputState;
+use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    Action as _, AnyElement, AnyWindowHandle, App, Axis, Context, DismissEvent, DragMoveEvent,
+    Entity, FocusHandle, Focusable, Global, IntoElement, KeyDownEvent, ModifiersChangedEvent,
+    Render, SharedString, Subscription, Task, WeakEntity, Window, anchored, deferred, div, point,
+    relative,
+};
+use ij_assets::{IconSize, icons};
+use ij_theme::{ActiveIjTheme as _, IjColor, IjThemeKind, ij_px, ij_px_f};
+use ij_ui::{
+    ActionButton, Island, IslandKind, IslandsFrame, JbPopup, SearchField, Separator,
+    StatusBarWidget, StripeButton, StripeSide, ToolWindowHeader, ToolbarButton,
+};
+
+use crate::editor_area::{IjDockRenderer, editor_panel, panel_id_of};
+use crate::editor_item::{
+    EDITOR_PANEL_NAME, EditorItem, EditorItemRegistry, EditorItemState, EditorPanel,
+    EditorPanelEvent, PlaceholderEditor,
+};
+use crate::header::{ProjectWidget, frame_gradient, project_color_index};
+use crate::main_menu;
+use crate::persistence::{LayoutStore, WorkspaceLayout};
+use crate::status_bar::StatusBarWidgetRegistry;
+use crate::tool_window::{
+    ToolWindowAnchor, ToolWindowDescriptor, ToolWindowEvent, ToolWindowManager,
+};
+use crate::{CloseOverlay, FocusEditor};
+
+/// The project a workspace shows: its name and root, and what the header
+/// widgets display.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectInfo {
+    name: SharedString,
+    root: PathBuf,
+    branch: Option<SharedString>,
+    run_configuration: Option<SharedString>,
+}
+
+impl ProjectInfo {
+    /// The project `name` at `root`.
+    pub fn new(name: impl Into<SharedString>, root: impl Into<PathBuf>) -> Self {
+        Self {
+            name: name.into(),
+            root: root.into(),
+            branch: None,
+            run_configuration: None,
+        }
+    }
+
+    /// The VCS branch the VCS widget shows.
+    pub fn branch(mut self, branch: impl Into<SharedString>) -> Self {
+        self.branch = Some(branch.into());
+        self
+    }
+
+    /// The selected run configuration.
+    pub fn run_configuration(mut self, name: impl Into<SharedString>) -> Self {
+        self.run_configuration = Some(name.into());
+        self
+    }
+
+    /// The name.
+    pub fn name(&self) -> &SharedString {
+        &self.name
+    }
+
+    /// The root directory.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+}
+
+/// Which way Split Right / Split Down divides the active editor group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SplitDirection {
+    /// A new group to the right (`SplitVertically`).
+    Right,
+    /// A new group below (`SplitHorizontally`).
+    Down,
+}
+
+/// The workspaces by window, so registry actions reach the workspace of the
+/// window they run in.
+#[derive(Default)]
+struct WorkspaceWindows(HashMap<AnyWindowHandle, WeakEntity<Workspace>>);
+
+impl Global for WorkspaceWindows {}
+
+/// The drag payload of a tool window resize handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ResizeToolWindow(ToolWindowAnchor);
+
+impl Render for ResizeToolWindow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui_kit::Empty
+    }
+}
+
+/// The stand-in for Search Everywhere until the search feature registers
+/// its own `SearchEverywhere` handler.
+struct SearchEverywhereStub {
+    query: Entity<InputState>,
+}
+
+impl Render for SearchEverywhereStub {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let hint = cx.ij_tokens().text().info_foreground();
+        let row = cx.ij_tokens().list().row_height();
+        JbPopup::new().title("Search Everywhere").w_full().child(
+            div()
+                .flex()
+                .flex_col()
+                .p(ij_px(cx.ij_tokens().popup().selection_inset(), cx))
+                .child(SearchField::new(&self.query))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(ij_px(row * 3, cx))
+                        .text_color(hint)
+                        .child("Type to search classes, files, symbols and actions"),
+                ),
+        )
+    }
+}
+
+/// The root view of a project window: the Islands main frame with the
+/// header, the tool window stripes and islands, the editor area and the
+/// status bar.
+///
+/// # Extension points
+///
+/// - tool windows: [`Self::register_tool_window`] with any content view;
+/// - editor tabs: [`Self::open_item`] with an [`EditorItem`]; restoring a
+///   session goes through [`EditorItemRegistry`];
+/// - status bar: [`Self::status_bar`], a [`StatusBarWidgetRegistry`];
+/// - actions: every command is an [`ActionId`] in the `actions` registry.
+pub struct Workspace {
+    project: ProjectInfo,
+    color_index: usize,
+    focus: FocusHandle,
+    editor_focus: FocusHandle,
+    tool_windows: Entity<ToolWindowManager>,
+    dock: Entity<DockArea>,
+    status_bar: Entity<StatusBarWidgetRegistry>,
+    panel_subscriptions: HashMap<PanelId, Subscription>,
+    active_panel: Option<PanelId>,
+    detector: DoubleModifierDetector,
+    main_menu: Option<(Entity<PopupMenu>, Subscription)>,
+    search: Option<Entity<SearchEverywhereStub>>,
+    store: Option<LayoutStore>,
+    save_task: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Workspace {
+    /// A workspace for `project`. With a `store`, the saved layout is
+    /// restored now (tool window visibility as tool windows register) and
+    /// changes are saved back.
+    pub fn new(
+        project: ProjectInfo,
+        store: Option<LayoutStore>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        crate::ensure_init(cx);
+        let saved = store.as_ref().and_then(|store| match store.load() {
+            Ok(layout) => layout,
+            Err(error) => {
+                eprintln!("intelicraft: ignoring the saved workspace layout: {error:#}");
+                None
+            }
+        });
+
+        let tool_windows = cx.new(|_| ToolWindowManager::new());
+        let dock = cx.new(|cx| {
+            DockArea::new("editor-area", Some(1), window, cx).with_renderer(Rc::new(IjDockRenderer))
+        });
+        dock.update(cx, |dock, cx| dock.set_center_emptiable(true, window, cx));
+        let status_bar = cx.new(StatusBarWidgetRegistry::new);
+
+        if let Some(layout) = &saved {
+            tool_windows.update(cx, |manager, _| {
+                manager.restore(layout.visible_tool_windows().to_vec(), layout.weights());
+            });
+            if let Some(state) = layout.editor_area() {
+                dock.update(cx, |dock, cx| {
+                    if let Err(error) = dock.load(state, window, cx) {
+                        eprintln!("intelicraft: ignoring the saved editor tabs: {error:#}");
+                    }
+                });
+            }
+        }
+
+        let subscriptions = vec![
+            cx.subscribe_in(&tool_windows, window, |this, _, event, _, cx| match event {
+                ToolWindowEvent::LayoutChanged => this.schedule_save(cx),
+                ToolWindowEvent::Registered(_) => cx.notify(),
+            }),
+            cx.subscribe_in(&dock, window, |this, _, event, window, cx| {
+                if let DockEvent::LayoutChanged = event {
+                    this.sync_panels(window, cx);
+                    this.schedule_save(cx);
+                }
+            }),
+            cx.observe(&tool_windows, |_, _, cx| cx.notify()),
+            cx.observe(&status_bar, |_, _, cx| cx.notify()),
+        ];
+
+        let window_handle = window.window_handle();
+        let weak = cx.weak_entity();
+        cx.default_global::<WorkspaceWindows>()
+            .0
+            .insert(window_handle, weak);
+        cx.on_release(move |_, cx| {
+            if cx.has_global::<WorkspaceWindows>() {
+                cx.global_mut::<WorkspaceWindows>().0.remove(&window_handle);
+            }
+        })
+        .detach();
+
+        let focus = cx.focus_handle();
+        let editor_focus = cx.focus_handle();
+        let mut this = Self {
+            color_index: project_color_index(project.root()),
+            project,
+            focus,
+            editor_focus,
+            tool_windows,
+            dock,
+            status_bar,
+            panel_subscriptions: HashMap::new(),
+            active_panel: None,
+            detector: DoubleModifierDetector::new(),
+            main_menu: None,
+            search: None,
+            store,
+            save_task: None,
+            _subscriptions: subscriptions,
+        };
+        this.sync_panels(window, cx);
+        this.focus_editor_area(window, cx);
+        this
+    }
+
+    /// The workspace of `window`, if it has one.
+    pub fn for_window(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
+        cx.try_global::<WorkspaceWindows>()
+            .and_then(|windows| windows.0.get(&window.window_handle()))
+            .and_then(WeakEntity::upgrade)
+    }
+
+    /// The project.
+    pub fn project(&self) -> &ProjectInfo {
+        &self.project
+    }
+
+    /// The tool window manager.
+    pub fn tool_windows(&self) -> &Entity<ToolWindowManager> {
+        &self.tool_windows
+    }
+
+    /// The status bar widgets.
+    pub fn status_bar(&self) -> &Entity<StatusBarWidgetRegistry> {
+        &self.status_bar
+    }
+
+    /// The editor area's dock.
+    pub fn dock(&self) -> &Entity<DockArea> {
+        &self.dock
+    }
+
+    /// The window's root focus handle.
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    /// The focus handle of the empty editor area.
+    pub fn editor_area_focus(&self) -> &FocusHandle {
+        &self.editor_focus
+    }
+
+    /// Registers a tool window and its activation action (spec and handler).
+    pub fn register_tool_window(
+        &mut self,
+        descriptor: ToolWindowDescriptor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = descriptor.id().clone();
+        let action = descriptor.activate_action().clone();
+        let registry = ActionRegistry::global_mut(cx);
+        registry.register(ActionSpec::new(action.clone(), descriptor.title().clone()));
+        registry.on_run(action, move |window, cx| {
+            let id = id.clone();
+            with_workspace(window, cx, move |this, window, cx| {
+                this.tool_windows
+                    .update(cx, |manager, cx| manager.activate_or_hide(&id, window, cx));
+            });
+        });
+        self.tool_windows
+            .update(cx, |manager, cx| manager.register(descriptor, window, cx));
+    }
+
+    // Editor tabs.
+
+    fn center_panels(&self, cx: &App) -> Vec<Entity<EditorPanel>> {
+        let dock = self.dock.read(cx);
+        dock.layout(DockPlacement::Center)
+            .map(|tree| {
+                tree.panels()
+                    .filter_map(|id| dock.panel(id).and_then(editor_panel).cloned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Subscribes to new panels, forgets removed ones, and keeps the active
+    /// panel valid.
+    fn sync_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panels = self.center_panels(cx);
+        let ids: Vec<PanelId> = panels.iter().map(panel_id_of).collect();
+        self.panel_subscriptions.retain(|id, _| ids.contains(id));
+        for panel in &panels {
+            let id = panel_id_of(panel);
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                self.panel_subscriptions.entry(id)
+            {
+                slot.insert(cx.subscribe_in(
+                    panel,
+                    window,
+                    move |this, _, event: &EditorPanelEvent, _, cx| {
+                        let EditorPanelEvent::Focused = event;
+                        if this.active_panel != Some(id) {
+                            this.active_panel = Some(id);
+                            cx.notify();
+                        }
+                    },
+                ));
+            }
+        }
+        if self
+            .active_panel
+            .is_none_or(|active| !ids.contains(&active))
+        {
+            self.active_panel = self.displayed_panel(cx).or_else(|| ids.first().copied());
+        }
+        cx.notify();
+    }
+
+    /// The panel displayed by the first tab group.
+    fn displayed_panel(&self, cx: &App) -> Option<PanelId> {
+        let tree = self.dock.read(cx).layout(DockPlacement::Center)?;
+        let mut found = None;
+        tree.root().walk(&mut |node| {
+            if found.is_none()
+                && let PaneRef::Tabs { panels, active_ix } = node.kind()
+            {
+                found = panels.get(active_ix).or_else(|| panels.first()).copied();
+            }
+        });
+        found
+    }
+
+    fn panel_entity(&self, id: PanelId, cx: &App) -> Option<Entity<EditorPanel>> {
+        self.dock.read(cx).panel(id).and_then(editor_panel).cloned()
+    }
+
+    /// The editor tabs, in tree order, with their items.
+    pub fn items(&self, cx: &App) -> Vec<(PanelId, Rc<dyn EditorItem>)> {
+        self.center_panels(cx)
+            .into_iter()
+            .map(|panel| (panel_id_of(&panel), panel.read(cx).item().clone()))
+            .collect()
+    }
+
+    /// The active editor tab.
+    pub fn active_tab(&self) -> Option<PanelId> {
+        self.active_panel
+    }
+
+    /// The item of the active editor tab.
+    pub fn active_item(&self, cx: &App) -> Option<Rc<dyn EditorItem>> {
+        self.active_panel
+            .and_then(|id| self.panel_entity(id, cx))
+            .map(|panel| panel.read(cx).item().clone())
+    }
+
+    /// The number of editor tab groups.
+    pub fn editor_group_count(&self, cx: &App) -> usize {
+        let Some(tree) = self.dock.read(cx).layout(DockPlacement::Center) else {
+            return 0;
+        };
+        let mut count = 0;
+        tree.root().walk(&mut |node| {
+            if let PaneRef::Tabs { panels, .. } = node.kind()
+                && !panels.is_empty()
+            {
+                count += 1;
+            }
+        });
+        count
+    }
+
+    /// Opens `item` in a new tab of the active group, makes it active and
+    /// focuses it.
+    pub fn open_item(
+        &mut self,
+        item: Rc<dyn EditorItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PanelId {
+        let target_group = self.active_group(cx);
+        let panel = cx.new(|cx| EditorPanel::new(item, window, cx));
+        let id = panel_id_of(&panel);
+        self.dock.update(cx, |dock, cx| {
+            dock.add_panel(panel.clone(), DockPlacement::Center, None, window, cx);
+            if let Some(node) = target_group
+                && dock
+                    .layout(DockPlacement::Center)
+                    .and_then(|tree| tree.find_panel_node(id))
+                    != Some(node)
+            {
+                dock.move_panel(
+                    id,
+                    InsertTarget::Tabs {
+                        node,
+                        ix: None,
+                        activate: true,
+                    },
+                    window,
+                    cx,
+                );
+            }
+            dock.select_panel(id, window, cx);
+        });
+        self.sync_panels(window, cx);
+        self.activate_tab(id, window, cx);
+        id
+    }
+
+    /// Shows `tab` in its group and focuses it.
+    pub fn activate_tab(&mut self, tab: PanelId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.panel_entity(tab, cx) else {
+            return;
+        };
+        self.dock
+            .update(cx, |dock, cx| dock.select_panel(tab, window, cx));
+        self.active_panel = Some(tab);
+        let focus = panel.read(cx).focus_handle(cx);
+        focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Closes `tab`.
+    pub fn close_tab(&mut self, tab: PanelId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.panel_entity(tab, cx) else {
+            return;
+        };
+        self.dock
+            .update(cx, |dock, cx| dock.remove_panel(panel, window, cx));
+        self.sync_panels(window, cx);
+        if self.active_panel.is_none() {
+            self.editor_focus.focus(window, cx);
+        }
+    }
+
+    /// The group of the active tab.
+    fn active_group(&self, cx: &App) -> Option<gpui_kit::base::dock::NodeId> {
+        let id = self.active_panel?;
+        self.dock
+            .read(cx)
+            .layout(DockPlacement::Center)?
+            .find_panel_node(id)
+    }
+
+    /// Split Right / Split Down: a copy of the active tab in a new group
+    /// beside the active one.
+    pub fn split(
+        &mut self,
+        direction: SplitDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = self.active_panel else {
+            return;
+        };
+        let Some(node) = self.active_group(cx) else {
+            return;
+        };
+        let Some(panel) = self.panel_entity(active, cx) else {
+            return;
+        };
+        let item = panel.read(cx).item().clone();
+        let moved = match item.duplicate(window, cx) {
+            Some(copy) => {
+                let copy = cx.new(|cx| EditorPanel::new(copy, window, cx));
+                self.dock.update(cx, |dock, cx| {
+                    dock.add_panel(copy.clone(), DockPlacement::Center, None, window, cx);
+                });
+                panel_id_of(&copy)
+            }
+            None => active,
+        };
+        let placement = match direction {
+            SplitDirection::Right => Placement::Right,
+            SplitDirection::Down => Placement::Bottom,
+        };
+        self.dock.update(cx, |dock, cx| {
+            dock.split_at(node, moved, placement, window, cx)
+        });
+        self.sync_panels(window, cx);
+        self.activate_tab(moved, window, cx);
+    }
+
+    /// Moves focus to the active editor, or to the empty editor area.
+    pub fn focus_editor_area(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_panel.and_then(|id| self.panel_entity(id, cx)) {
+            Some(panel) => {
+                let focus = panel.read(cx).focus_handle(cx);
+                focus.focus(window, cx);
+            }
+            None => self.editor_focus.focus(window, cx),
+        }
+    }
+
+    /// Whether focus is in the editor area.
+    pub fn is_editor_area_focused(&self, window: &Window, cx: &App) -> bool {
+        self.editor_focus.contains_focused(window, cx)
+            || self
+                .center_panels(cx)
+                .iter()
+                .any(|panel| panel.read(cx).focus_handle(cx).contains_focused(window, cx))
+    }
+
+    // Persistence.
+
+    /// The current layout.
+    pub fn layout(&self, cx: &App) -> WorkspaceLayout {
+        let manager = self.tool_windows.read(cx);
+        let dock = self.dock.read(cx).dump(cx);
+        WorkspaceLayout::new(manager.visible_ids(), manager.weights(), Some(&dock))
+    }
+
+    /// Writes the layout to the store now. Without a store it does nothing.
+    pub fn save_layout(&self, cx: &App) -> Result<()> {
+        match &self.store {
+            Some(store) => store.save(&self.layout(cx)),
+            None => Ok(()),
+        }
+    }
+
+    fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        if self.store.is_none() {
+            return;
+        }
+        self.save_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(SAVE_DELAY_MS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(error) = this.save_layout(cx) {
+                    eprintln!("intelicraft: could not save the workspace layout: {error:#}");
+                }
+            });
+        }));
+    }
+
+    // Overlays.
+
+    /// Opens the main menu popup under the hamburger button.
+    pub fn open_main_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tool_windows: Vec<(ActionId, SharedString)> = self
+            .tool_windows
+            .read(cx)
+            .descriptors()
+            .map(|descriptor| {
+                (
+                    descriptor.activate_action().clone(),
+                    descriptor.title().clone(),
+                )
+            })
+            .collect();
+        let action_context = self.focus.clone();
+        let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+            main_menu::build_menu(
+                menu.action_context(action_context.clone()),
+                tool_windows.clone(),
+                window,
+                cx,
+            )
+        });
+        let subscription = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, _, cx| {
+            this.main_menu = None;
+            cx.notify();
+        });
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.main_menu = Some((menu, subscription));
+        cx.notify();
+    }
+
+    /// Whether the main menu is open.
+    pub fn is_main_menu_open(&self) -> bool {
+        self.main_menu.is_some()
+    }
+
+    /// Opens the Search Everywhere stand-in.
+    pub fn open_search_everywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search everywhere"));
+        query.read(cx).focus_handle(cx).focus(window, cx);
+        self.search = Some(cx.new(|_| SearchEverywhereStub { query }));
+        cx.notify();
+    }
+
+    /// Whether the Search Everywhere stand-in is open.
+    pub fn is_search_everywhere_open(&self) -> bool {
+        self.search.is_some()
+    }
+
+    fn close_overlay(&mut self, _: &CloseOverlay, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.take().is_some() {
+            self.focus_editor_area(window, cx);
+            cx.notify();
+        } else {
+            cx.propagate();
+        }
+    }
+
+    fn on_focus_editor(&mut self, _: &FocusEditor, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_editor_area(window, cx);
+    }
+
+    fn on_modifiers_changed(
+        &mut self,
+        event: &ModifiersChangedEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self
+            .detector
+            .modifiers_changed(&event.modifiers, Instant::now())
+        else {
+            return;
+        };
+        let ids: Vec<ActionId> = ActiveKeymap::get(cx)
+            .map(|keymap| keymap.double_modifier_actions(key).cloned().collect())
+            .unwrap_or_default();
+        for id in ids {
+            window.dispatch_action(RunAction::new(id).boxed_clone(), cx);
+        }
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) {
+        if !event.keystroke.is_modifier_key() {
+            self.detector.key_pressed(Instant::now());
+        }
+    }
+
+    // Rendering.
+
+    fn render_header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = *cx.ij_tokens().main_toolbar();
+        let gap = ij_px(cx.ij_tokens().island().empty_gap(), cx);
+        let padding = tokens.dropdown_insets().right;
+        let branch = self.project.branch.clone();
+        let run_configuration = self.project.run_configuration.clone();
+        let _ = window;
+        TitleBar::new()
+            .h(ij_px(tokens.height(), cx))
+            .bg(IjColor::TRANSPARENT)
+            .border_color(IjColor::TRANSPARENT)
+            .pl(ij_px(padding, cx))
+            .text_color(tokens.foreground())
+            .child(
+                div()
+                    .id("main-toolbar")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .pr(ij_px(padding, cx))
+                    .gap(gap)
+                    .child(
+                        ToolbarButton::icon("main-menu", icons::general::MENU)
+                            .tooltip("Main Menu")
+                            .selected(self.main_menu.is_some())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_main_menu(window, cx);
+                            })),
+                    )
+                    .child(ProjectWidget::new(
+                        "project-widget",
+                        self.project.name.clone(),
+                        self.color_index,
+                    ))
+                    .when_some(branch, |this, branch| {
+                        this.child(
+                            ToolbarButton::widget("vcs-widget", branch)
+                                .leading_icon(icons::toolwindows::VCS, IconSize::Small)
+                                .tooltip("Git Branch"),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .when_some(run_configuration, |this, name| {
+                        this.child(
+                            ToolbarButton::widget("run-configuration", name)
+                                .leading_icon(
+                                    icons::run_configurations::APPLICATION,
+                                    IconSize::Small,
+                                )
+                                .action("ChooseRunConfiguration"),
+                        )
+                    })
+                    .child(ToolbarButton::icon("run", icons::run::RUN).action("Run"))
+                    .child(ToolbarButton::icon("debug", icons::run::DEBUG).action("Debug"))
+                    .child(
+                        ToolbarButton::icon("run-more", icons::general::MORE_VERTICAL)
+                            .tooltip("More Actions"),
+                    )
+                    .child(
+                        div()
+                            .h(ij_px(tokens.button_icon_size(), cx))
+                            .child(Separator::vertical().color(tokens.separator_color())),
+                    )
+                    .child(
+                        ToolbarButton::icon("search-everywhere", icons::general::SEARCH)
+                            .action("SearchEverywhere"),
+                    )
+                    .child(
+                        ToolbarButton::icon("settings", icons::general::SETTINGS)
+                            .action("ShowSettings"),
+                    ),
+            )
+    }
+
+    fn stripe_button(
+        &self,
+        descriptor: &ToolWindowDescriptor,
+        side: StripeSide,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> StripeButton {
+        let manager = self.tool_windows.read(cx);
+        let id = descriptor.id().clone();
+        StripeButton::new(
+            SharedString::from(format!("stripe-{id}")),
+            descriptor.icon(),
+            descriptor.title().clone(),
+        )
+        .side(side)
+        .open(manager.is_visible(&id))
+        .focused(manager.is_active(&id, window, cx))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.tool_windows
+                .update(cx, |manager, cx| manager.toggle(&id, window, cx));
+        }))
+    }
+
+    fn render_left_stripe(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        let manager = self.tool_windows.read(cx);
+        let top: Vec<_> = manager
+            .descriptors()
+            .filter(|descriptor| descriptor.anchor() == ToolWindowAnchor::Left)
+            .map(|descriptor| self.stripe_button(descriptor, StripeSide::Left, window, cx))
+            .collect();
+        let bottom: Vec<_> = manager
+            .descriptors()
+            .filter(|descriptor| descriptor.anchor() == ToolWindowAnchor::Bottom)
+            .map(|descriptor| self.stripe_button(descriptor, StripeSide::Left, window, cx))
+            .collect();
+        div()
+            .id("left-stripe")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .children(top)
+            .child(div().flex_1())
+            .children(bottom)
+    }
+
+    fn render_right_stripe(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+        let manager = self.tool_windows.read(cx);
+        let buttons: Vec<_> = manager
+            .descriptors()
+            .filter(|descriptor| descriptor.anchor() == ToolWindowAnchor::Right)
+            .map(|descriptor| self.stripe_button(descriptor, StripeSide::Right, window, cx))
+            .collect();
+        (!buttons.is_empty()).then(|| {
+            div()
+                .id("right-stripe")
+                .flex()
+                .flex_col()
+                .flex_none()
+                .children(buttons)
+                .into_any_element()
+        })
+    }
+
+    fn render_tool_window(
+        &self,
+        anchor: ToolWindowAnchor,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let manager = self.tool_windows.read(cx);
+        let descriptor = manager.visible_on(anchor)?;
+        let id = descriptor.id().clone();
+        let content = manager.content(&id)?;
+        let focus = manager.focus_handle(&id)?;
+        let active = manager.is_active(&id, window, cx);
+        let weight = manager.weight(anchor);
+        let (axis, edge) = match anchor {
+            ToolWindowAnchor::Left => (Axis::Horizontal, HandleEdge::Trailing),
+            ToolWindowAnchor::Right => (Axis::Horizontal, HandleEdge::Leading),
+            ToolWindowAnchor::Bottom => (Axis::Vertical, HandleEdge::Leading),
+        };
+        let hide_id = id.clone();
+        let header = ToolWindowHeader::new(
+            SharedString::from(format!("tool-window-header-{id}")),
+            descriptor.title().clone(),
+        )
+        .active(active)
+        .action(
+            ActionButton::new(
+                SharedString::from(format!("tool-window-options-{id}")),
+                icons::general::MORE_VERTICAL,
+            )
+            .tooltip("Options"),
+        )
+        .action(
+            ActionButton::new(
+                SharedString::from(format!("tool-window-hide-{id}")),
+                icons::general::HIDE,
+            )
+            .action("HideActiveWindow")
+            .tooltip("Hide")
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.tool_windows
+                    .update(cx, |manager, cx| manager.hide(&hide_id, window, cx));
+                cx.stop_propagation();
+            })),
+        );
+        let handle = resize_handle::<ResizeToolWindow, ResizeToolWindow>(
+            SharedString::from(format!("tool-window-resize-{id}")),
+            axis,
+        )
+        .inside(edge)
+        .with_appearance(Rc::new(|_, _, _| Some(div().into_any_element())))
+        .on_drag(ResizeToolWindow(anchor), |drag, _, _, cx| {
+            cx.stop_propagation();
+            cx.new(|_| *drag)
+        });
+        let island = Island::new(IslandKind::ToolWindow)
+            .relative()
+            .flex_none()
+            .map(|this| match anchor {
+                ToolWindowAnchor::Bottom => this.w_full().h(relative(weight)),
+                _ => this.h_full().w(relative(weight)),
+            })
+            .child(header)
+            .child(
+                div()
+                    .id(SharedString::from(format!("tool-window-content-{id}")))
+                    .key_context("ToolWindow")
+                    .track_focus(&focus)
+                    .flex_1()
+                    .min_h_0()
+                    .child(content),
+            )
+            .child(handle);
+        Some(island.into_any_element())
+    }
+
+    fn render_editor_area(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let border = cx.ij_tokens().island().border_width();
+        if self.dock.read(cx).is_empty(DockPlacement::Center, cx) {
+            return self.render_empty_editor(window, cx).into_any_element();
+        }
+        div()
+            .id("editor-area")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .m(-ij_px(border / 2, cx))
+            .child(self.dock.clone())
+            .into_any_element()
+    }
+
+    /// The empty editor area with IntelliJ's hints
+    /// (`EditorEmptyTextPainter`).
+    fn render_empty_editor(&self, _: &Window, cx: &Context<Self>) -> impl IntoElement {
+        let tokens = *cx.ij_tokens().editor();
+        let keymap = ActiveKeymap::get(cx);
+        let shortcut = |id: &str, all: bool| -> Option<String> {
+            let shortcuts = keymap?.shortcuts(id);
+            if all {
+                // Gestures first, joined with "or" (`getShortcutsText`).
+                let mut sorted: Vec<_> = shortcuts.iter().collect();
+                sorted.sort_by_key(|shortcut| {
+                    !matches!(shortcut, actions::Shortcut::DoubleModifier(_))
+                });
+                let texts: Vec<String> =
+                    sorted.into_iter().map(actions::display_shortcut).collect();
+                (!texts.is_empty()).then(|| texts.join(" or "))
+            } else {
+                shortcuts
+                    .iter()
+                    .find(|shortcut| matches!(shortcut, actions::Shortcut::Keyboard(_)))
+                    .map(actions::display_shortcut)
+            }
+        };
+        let project_hidden = !self.tool_windows.read(cx).is_visible("Project")
+            && self.tool_windows.read(cx).descriptor("Project").is_some();
+        let mut lines: Vec<(&'static str, Option<String>)> =
+            vec![("Search Everywhere", shortcut("SearchEverywhere", true))];
+        if project_hidden {
+            lines.push(("Project View", shortcut("ActivateProjectToolWindow", false)));
+        }
+        lines.extend([
+            ("Go to File", shortcut("GotoFile", false)),
+            ("Recent Files", shortcut("RecentFiles", false)),
+            ("Navigation Bar", shortcut("ShowNavBar", false)),
+        ]);
+        let mut rows: Vec<AnyElement> = lines
+            .into_iter()
+            .filter_map(|(text, shortcut)| {
+                let shortcut = shortcut?;
+                Some(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .child(SharedString::new_static(text))
+                        .child("\u{a0}")
+                        .child(
+                            div()
+                                .text_color(tokens.empty_text_shortcut_foreground())
+                                .child(SharedString::from(shortcut)),
+                        )
+                        .into_any_element(),
+                )
+            })
+            .collect();
+        rows.push(
+            div()
+                .child("Drop files here to open them")
+                .into_any_element(),
+        );
+
+        Island::new(IslandKind::Editor)
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .id("empty-editor")
+                    .track_focus(&self.editor_focus)
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(relative(tokens.empty_text_height_ratio())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .text_size(ij_px(tokens.empty_text_font_size(), cx))
+                            .line_height(relative(tokens.empty_text_line_spacing()))
+                            .text_color(tokens.empty_text_foreground())
+                            .whitespace_nowrap()
+                            .children(rows),
+                    ),
+            )
+    }
+
+    fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let tokens = *cx.ij_tokens().status_bar();
+        let item = self.active_item(cx);
+        let mut crumbs = item
+            .as_ref()
+            .map(|item| item.breadcrumbs(cx))
+            .unwrap_or_default();
+        if crumbs.is_empty() {
+            crumbs.push(self.project.name.clone());
+        }
+        let path: SharedString = crumbs
+            .iter()
+            .map(SharedString::as_ref)
+            .collect::<Vec<_>>()
+            .join(" \u{203a} ")
+            .into();
+        let widgets = self.status_bar.read(cx).visible_views(item.is_some());
+        div()
+            .id("status-bar")
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_none()
+            .w_full()
+            .px(ij_px(tokens.horizontal_padding(), cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(StatusBarWidget::new("status-breadcrumbs").text(path)),
+            )
+            .children(widgets)
+    }
+
+    fn render_overlays(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let mut overlays = Vec::new();
+        let toolbar = *cx.ij_tokens().main_toolbar();
+        if let Some((menu, _)) = &self.main_menu {
+            let x = toolbar.dropdown_insets().right;
+            overlays.push(
+                deferred(
+                    anchored()
+                        .position(point(ij_px(x, cx), ij_px(toolbar.height(), cx)))
+                        .snap_to_window()
+                        .child(div().occlude().child(menu.clone())),
+                )
+                .into_any_element(),
+            );
+        }
+        if let Some(search) = &self.search {
+            overlays.push(
+                deferred(
+                    div()
+                        .id("search-everywhere-overlay")
+                        .absolute()
+                        .top(ij_px(toolbar.height(), cx))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .id("search-everywhere")
+                                .key_context("SearchEverywhereStub")
+                                .occlude()
+                                .w(relative(SEARCH_POPUP_WIDTH))
+                                .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                                    this.search = None;
+                                    this.focus_editor_area(window, cx);
+                                    cx.notify();
+                                }))
+                                .child(search.clone()),
+                        ),
+                )
+                .into_any_element(),
+            );
+        }
+        overlays
+    }
+
+    fn on_resize_drag(
+        &mut self,
+        event: &DragMoveEvent<ResizeToolWindow>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ResizeToolWindow(anchor) = *event.drag(cx);
+        let bounds = event.bounds;
+        let position = event.event.position;
+        let weight = match anchor {
+            ToolWindowAnchor::Left => (position.x - bounds.left()) / bounds.size.width,
+            ToolWindowAnchor::Right => (bounds.right() - position.x) / bounds.size.width,
+            ToolWindowAnchor::Bottom => (bounds.bottom() - position.y) / bounds.size.height,
+        };
+        if weight.is_finite() {
+            self.tool_windows
+                .update(cx, |manager, cx| manager.set_weight(anchor, weight, cx));
+        }
+    }
+}
+
+/// How long layout changes settle before they are written.
+const SAVE_DELAY_MS: u64 = 500;
+/// The Search Everywhere stand-in's share of the window width.
+const SEARCH_POPUP_WIDTH: f32 = 0.5;
+
+impl Focusable for Workspace {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = cx.ij_tokens();
+        let border = tokens.island().border_width();
+        let gradient_center = self.gradient_center(cx);
+        let islands = tokens.island().enabled();
+        let left = self.render_tool_window(ToolWindowAnchor::Left, window, cx);
+        let right = self.render_tool_window(ToolWindowAnchor::Right, window, cx);
+        let bottom = self.render_tool_window(ToolWindowAnchor::Bottom, window, cx);
+        let editor = self.render_editor_area(window, cx);
+        let overlays = self.render_overlays(cx);
+
+        let pane = div()
+            .id("tool-window-pane")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .gap(ij_px(border, cx))
+            .on_drag_move(cx.listener(Self::on_resize_drag))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(ij_px(border, cx))
+                    .children(left)
+                    .child(div().flex().flex_col().flex_1().min_w_0().child(editor))
+                    .children(right),
+            )
+            .children(bottom);
+
+        div()
+            .id("workspace")
+            .key_context("Workspace")
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(tokens.main_window().background())
+            .font_family(ij_assets::UI_FONT_FAMILY)
+            .text_color(tokens.text().foreground())
+            .on_action(actions::handle_run_action)
+            .on_action(cx.listener(Self::on_focus_editor))
+            .on_action(cx.listener(Self::close_overlay))
+            .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
+            .on_key_down(cx.listener(Self::on_key_down))
+            .when(islands, |this| {
+                this.child(frame_gradient(gradient_center, self.color_index, cx))
+            })
+            .child(self.render_header(window, cx))
+            .child(
+                IslandsFrame::new()
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .bg(IjColor::TRANSPARENT)
+                    .child(self.render_left_stripe(window, cx))
+                    .child(pane)
+                    .children(self.render_right_stripe(window, cx)),
+            )
+            .child(self.render_status_bar(cx))
+            .children(overlays)
+    }
+}
+
+impl Workspace {
+    /// The x of the project widget icon center (`gradientOffsetRelativeToRootPane`):
+    /// toolbar padding, the main menu button, the gap, the widget inset and
+    /// half the avatar.
+    fn gradient_center(&self, cx: &App) -> gpui_kit::Pixels {
+        let toolbar = cx.ij_tokens().main_toolbar();
+        let gap = cx.ij_tokens().island().empty_gap();
+        let offset = toolbar.dropdown_insets().right
+            + toolbar.button_size().width
+            + gap
+            + toolbar.dropdown_insets().left
+            + toolbar.button_icon_size() / 2;
+        ij_px_f(offset as f32, cx)
+    }
+}
+
+/// Runs `f` on the workspace of `window`.
+pub(crate) fn with_workspace(
+    window: &mut Window,
+    cx: &mut App,
+    f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
+) {
+    if let Some(workspace) = Workspace::for_window(window, cx) {
+        workspace.update(cx, |workspace, cx| f(workspace, window, cx));
+    }
+}
+
+/// Switches between Islands Dark and Islands Light.
+pub fn toggle_theme(cx: &mut App) {
+    let next = if cx.ij_theme().is_dark() {
+        IjThemeKind::IslandsLight
+    } else {
+        IjThemeKind::IslandsDark
+    };
+    ij_theme::set_active(next, cx);
+}
+
+/// Registers the dock builder that restores editor tabs from a layout.
+pub(crate) fn register_editor_panel_builder(cx: &mut App) {
+    PlaceholderEditor::register(cx);
+    register_panel(cx, EDITOR_PANEL_NAME, |context, window, cx| {
+        let item = match context.info() {
+            PanelInfo::Panel(value) => serde_json::from_value::<EditorItemState>(value.clone())
+                .ok()
+                .and_then(|state| EditorItemRegistry::build(&state, window, cx)),
+            _ => None,
+        };
+        let item = item.unwrap_or_else(|| {
+            Rc::new(cx.new(|cx| PlaceholderEditor::new("Unavailable", cx))) as Rc<dyn EditorItem>
+        });
+        std::sync::Arc::new(cx.new(|cx| EditorPanel::new(item, window, cx)))
+    });
+}

@@ -1,0 +1,394 @@
+//! UI integration tests of the main frame.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use actions::{ActionRegistry, KeymapLibrary, LINUX_DEFAULT_KEYMAP, install_keymap};
+use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Bounds, Context, Entity, Modifiers, TestAppContext, Window,
+    WindowBounds, WindowOptions, px, size,
+};
+use ij_assets::icons;
+use ij_theme::ActiveIjTheme as _;
+use workspace::{
+    EditorItem, LayoutStore, PlaceholderEditor, PlaceholderToolWindow, ProjectInfo,
+    ToolWindowAnchor, ToolWindowDescriptor, Workspace,
+};
+
+fn setup(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        ij_assets::init(cx).unwrap();
+        ij_theme::init(cx);
+        actions::init(cx);
+        ij_ui::init(cx);
+        let keymap = KeymapLibrary::bundled()
+            .unwrap()
+            .resolve(LINUX_DEFAULT_KEYMAP)
+            .unwrap();
+        install_keymap(&keymap, cx);
+        workspace::init(cx);
+    });
+}
+
+fn tool_windows() -> Vec<ToolWindowDescriptor> {
+    vec![
+        ToolWindowDescriptor::new(
+            "Project",
+            "Project",
+            icons::toolwindows::PROJECT,
+            ToolWindowAnchor::Left,
+            PlaceholderToolWindow::factory("Project"),
+        )
+        .default_visible(true),
+        ToolWindowDescriptor::new(
+            "Run",
+            "Run",
+            icons::toolwindows::RUN,
+            ToolWindowAnchor::Bottom,
+            PlaceholderToolWindow::factory("Run"),
+        ),
+        ToolWindowDescriptor::new(
+            "Terminal",
+            "Terminal",
+            icons::toolwindows::PROBLEMS,
+            ToolWindowAnchor::Bottom,
+            PlaceholderToolWindow::factory("Terminal"),
+        ),
+    ]
+}
+
+async fn open(
+    cx: &mut TestAppContext,
+    store: Option<LayoutStore>,
+) -> (AnyWindowHandle, Entity<Workspace>) {
+    let (handle, workspace) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1280.), px(800.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| {
+                    cx.new(|cx| {
+                        let mut workspace = Workspace::new(
+                            ProjectInfo::new("intelicraft", "/tmp/intelicraft-test").branch("main"),
+                            store.clone(),
+                            window,
+                            cx,
+                        );
+                        for descriptor in tool_windows() {
+                            workspace.register_tool_window(descriptor, window, cx);
+                        }
+                        workspace
+                    })
+                },
+            )
+        })
+        .await
+        .expect("open test window");
+    (handle, workspace)
+}
+
+fn placeholder(title: &str, cx: &mut gpui_kit::App) -> Rc<dyn EditorItem> {
+    let title = title.to_owned();
+    Rc::new(cx.new(|cx| {
+        PlaceholderEditor::new(title.clone(), cx)
+            .icon(icons::file_types::TEXT)
+            .path(["intelicraft", "src", title.as_str()])
+    }))
+}
+
+#[gpui_kit::test]
+async fn stripe_click_toggles_the_tool_window(cx: &mut TestAppContext) {
+    setup(cx);
+    let (handle, workspace) = open(cx, None).await;
+    let visible = |cx: &mut TestAppContext, id: &str| {
+        cx.read(|cx| workspace.read(cx).tool_windows().read(cx).is_visible(id))
+    };
+    assert!(visible(cx, "Project"));
+    assert!(!visible(cx, "Run"));
+
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        window.click("stripe-Run", cx);
+    });
+    assert!(visible(cx, "Run"));
+
+    // One tool window per side: Terminal replaces Run.
+    win(cx, handle, |window, cx| window.click("stripe-Terminal", cx));
+    assert!(visible(cx, "Terminal"));
+    assert!(!visible(cx, "Run"));
+
+    win(cx, handle, |window, cx| window.click("stripe-Project", cx));
+    assert!(!visible(cx, "Project"));
+}
+
+#[gpui_kit::test]
+async fn alt_1_activates_then_hides_project(cx: &mut TestAppContext) {
+    setup(cx);
+    let (handle, workspace) = open(cx, None).await;
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        window.click("stripe-Project", cx);
+    });
+    let visible = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            workspace
+                .read(cx)
+                .tool_windows()
+                .read(cx)
+                .is_visible("Project")
+        })
+    };
+    assert!(!visible(cx));
+
+    win(cx, handle, |window, cx| window.press("alt-1", cx));
+    assert!(visible(cx));
+    ws(cx, handle, &workspace, |workspace, window, cx| {
+        let manager = workspace.tool_windows().read(cx);
+        assert!(manager.is_active("Project", window, cx));
+    });
+
+    win(cx, handle, |window, cx| window.press("alt-1", cx));
+    assert!(!visible(cx));
+}
+
+#[gpui_kit::test]
+async fn escape_in_a_tool_window_focuses_the_editor(cx: &mut TestAppContext) {
+    setup(cx);
+    let (handle, workspace) = open(cx, None).await;
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        window.press("alt-4", cx);
+    });
+    ws(cx, handle, &workspace, |workspace, window, cx| {
+        assert!(
+            workspace
+                .tool_windows()
+                .read(cx)
+                .is_active("Run", window, cx)
+        );
+        assert!(!workspace.is_editor_area_focused(window, cx));
+    });
+    win(cx, handle, |window, cx| window.press("escape", cx));
+    ws(cx, handle, &workspace, |workspace, window, cx| {
+        assert!(workspace.is_editor_area_focused(window, cx));
+        // Escape moves focus only; the tool window stays open.
+        assert!(workspace.tool_windows().read(cx).is_visible("Run"));
+    });
+}
+
+#[gpui_kit::test]
+async fn editor_tabs_open_close_and_activate(cx: &mut TestAppContext) {
+    setup(cx);
+    let (handle, workspace) = open(cx, None).await;
+    let (first, second) = ws(cx, handle, &workspace, |workspace, window, cx| {
+        let first = workspace.open_item(placeholder("lib.rs", cx), window, cx);
+        let second = workspace.open_item(placeholder("main.rs", cx), window, cx);
+        (first, second)
+    });
+    cx.read(|cx| {
+        let workspace = workspace.read(cx);
+        assert_eq!(workspace.items(cx).len(), 2);
+        assert_eq!(workspace.active_tab(), Some(second));
+        assert_eq!(workspace.editor_group_count(cx), 1);
+    });
+
+    // Clicking a tab activates it.
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        window.click(("editor-tab", first.as_u64()), cx);
+    });
+
+    cx.read(|cx| assert_eq!(workspace.read(cx).active_tab(), Some(first)));
+    let title = cx.read(|cx| workspace.read(cx).active_item(cx).unwrap().tab_title(cx));
+    assert_eq!(title.as_ref(), "lib.rs");
+
+    // Closing through the keymap closes the active tab.
+    win(cx, handle, |window, cx| window.press("ctrl-f4", cx));
+    cx.read(|cx| {
+        let workspace = workspace.read(cx);
+        let items = workspace.items(cx);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].0, second);
+        assert_eq!(workspace.active_tab(), Some(second));
+    });
+
+    ws(cx, handle, &workspace, |workspace, window, cx| {
+        workspace.close_tab(second, window, cx);
+        assert!(workspace.items(cx).is_empty());
+        assert!(workspace.is_editor_area_focused(window, cx));
+    });
+}
+
+#[gpui_kit::test]
+async fn split_right_creates_a_second_group(cx: &mut TestAppContext) {
+    setup(cx);
+    let (handle, workspace) = open(cx, None).await;
+    ws(cx, handle, &workspace, |workspace, window, cx| {
+        workspace.open_item(placeholder("lib.rs", cx), window, cx);
+    });
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        window.dispatch_action(Box::new(actions::RunAction::new("SplitVertically")), cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let workspace = workspace.read(cx);
+        assert_eq!(workspace.editor_group_count(cx), 2);
+        // The split duplicated the tab.
+        assert_eq!(workspace.items(cx).len(), 2);
+    });
+}
+
+#[gpui_kit::test]
+async fn layout_round_trips_through_the_store(cx: &mut TestAppContext) {
+    setup(cx);
+    let path = std::env::temp_dir().join(format!(
+        "intelicraft-workspace-test-{}.toml",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let store = LayoutStore::at(&path);
+
+    let (handle, workspace) = open(cx, Some(store.clone())).await;
+    ws(cx, handle, &workspace, |workspace, window, cx| {
+        workspace.open_item(placeholder("lib.rs", cx), window, cx);
+        workspace.open_item(placeholder("main.rs", cx), window, cx);
+        let manager = workspace.tool_windows().clone();
+        manager.update(cx, |manager, cx| {
+            manager.hide("Project", window, cx);
+            manager.show("Run", window, cx);
+            manager.set_weight(ToolWindowAnchor::Bottom, 0.4, cx);
+        });
+        workspace.save_layout(cx).unwrap();
+    });
+
+    let (handle, workspace) = open(cx, Some(store)).await;
+    ws(cx, handle, &workspace, |workspace, _, cx| {
+        let manager = workspace.tool_windows().read(cx);
+        assert!(!manager.is_visible("Project"));
+        assert!(manager.is_visible("Run"));
+        assert!((manager.weight(ToolWindowAnchor::Bottom) - 0.4).abs() < 1e-4);
+        let titles: Vec<_> = workspace
+            .items(cx)
+            .iter()
+            .map(|(_, item)| item.tab_title(cx).to_string())
+            .collect();
+        assert_eq!(titles, ["lib.rs", "main.rs"]);
+    });
+    let _ = std::fs::remove_file(&path);
+}
+
+#[gpui_kit::test]
+async fn double_shift_dispatches_search_everywhere(cx: &mut TestAppContext) {
+    setup(cx);
+    let ran = Rc::new(RefCell::new(0));
+    cx.update(|cx| {
+        let ran = ran.clone();
+        ActionRegistry::global_mut(cx).on_run("SearchEverywhere", move |_, _| {
+            *ran.borrow_mut() += 1;
+        });
+    });
+    let (handle, _) = open(cx, None).await;
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        for modifiers in [
+            Modifiers::shift(),
+            Modifiers::none(),
+            Modifiers::shift(),
+            Modifiers::none(),
+        ] {
+            window.change_modifiers(modifiers, cx);
+        }
+    });
+    assert_eq!(*ran.borrow(), 1);
+
+    // A single press does nothing.
+    win(cx, handle, |window, cx| {
+        window.press("a", cx);
+        window.change_modifiers(Modifiers::shift(), cx);
+        window.change_modifiers(Modifiers::none(), cx);
+    });
+    assert_eq!(*ran.borrow(), 1);
+}
+
+#[gpui_kit::test]
+async fn search_everywhere_stub_opens_and_closes(cx: &mut TestAppContext) {
+    setup(cx);
+    let (handle, workspace) = open(cx, None).await;
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        window.click("search-everywhere", cx);
+    });
+    cx.read(|cx| assert!(workspace.read(cx).is_search_everywhere_open()));
+    win(cx, handle, |window, cx| window.press("escape", cx));
+    cx.read(|cx| assert!(!workspace.read(cx).is_search_everywhere_open()));
+}
+
+#[gpui_kit::test]
+async fn theme_toggle_switches_islands_dark_and_light(cx: &mut TestAppContext) {
+    setup(cx);
+    let (handle, _) = open(cx, None).await;
+    assert!(cx.read(|cx| cx.ij_theme().is_dark()));
+    win(cx, handle, |window, cx| {
+        window.dispatch_action(
+            Box::new(actions::RunAction::new("QuickChangeLookAndFeel")),
+            cx,
+        );
+    });
+    assert!(cx.read(|cx| !cx.ij_theme().is_dark()));
+    win(cx, handle, |window, cx| {
+        window.dispatch_action(
+            Box::new(actions::RunAction::new("QuickChangeLookAndFeel")),
+            cx,
+        );
+    });
+    assert!(cx.read(|cx| cx.ij_theme().is_dark()));
+}
+
+#[gpui_kit::test]
+async fn main_menu_opens_from_the_hamburger(cx: &mut TestAppContext) {
+    setup(cx);
+    let (handle, workspace) = open(cx, None).await;
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        window.click("main-menu", cx);
+    });
+    cx.read(|cx| assert!(workspace.read(cx).is_main_menu_open()));
+    cx.read(|cx| {
+        let registry = ActionRegistry::global(cx);
+        for group in workspace::main_menu_groups() {
+            for id in workspace::main_menu_actions(group) {
+                assert!(registry.spec(id.as_str()).is_some(), "{id} has no spec");
+            }
+        }
+    });
+}
+
+fn win<R>(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    f: impl FnOnce(&mut Window, &mut gpui_kit::App) -> R,
+) -> R {
+    cx.update_window(handle, |_, window, cx| f(window, cx))
+        .unwrap()
+}
+
+fn ws<R>(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    workspace: &Entity<Workspace>,
+    f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
+) -> R {
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| f(workspace, window, cx))
+    })
+    .unwrap()
+}

@@ -20,3 +20,5 @@ anyhow.workspace = true
 actions = { path = "../actions" }
 ij-assets = { path = "../ij-assets" }
 ij-theme = { path = "../ij-theme" }
+ij-ui = { path = "../ij-ui" }
+workspace = { path = "../workspace" }
