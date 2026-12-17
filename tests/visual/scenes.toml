@@ -56,10 +56,18 @@ themes = ["dark", "light"]
 
 [[scene]]
 name = "app"
+# IntelliJ's product logo (blanked in the references; Intelicraft shows its
+# own mark there).
+mask = ["0,0,42,42"]
 size = "1280x800"
 themes = ["dark", "light"]
 
 [[scene]]
 name = "editor-popups"
 size = "1000x700"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "code-views"
+size = "1280x800"
 themes = ["dark", "light"]

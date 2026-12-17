@@ -21,3 +21,7 @@ Project Authors, both licensed under the SIL Open Font License, Version 1.1
 Intelicraft is an independent project. It is not affiliated with, endorsed
 by, or sponsored by JetBrains s.r.o. IntelliJ and JetBrains are trademarks of
 JetBrains s.r.o.
+
+tests/visual/reference/ and tests/visual/ij-look/ hold screenshots of IntelliJ
+IDEA Community (Apache-2.0) with the product logo removed, used only as visual
+references for automated comparison.
