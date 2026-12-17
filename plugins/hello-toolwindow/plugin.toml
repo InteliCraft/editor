@@ -1,0 +1,8 @@
+id = "hello-toolwindow"
+name = "Hello Tool Window"
+version = "0.1.0"
+description = "Sample plugin: an action, a notification and a tool window with a counter."
+authors = ["Intelicraft contributors"]
+license = "MIT OR Apache-2.0"
+component = "plugin.wasm"
+api = "0.1"

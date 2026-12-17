@@ -1,0 +1,818 @@
+//! End-to-end tests against real components: the sample plugins in
+//! `/plugins`, built for `wasm32-wasip2` on first use.
+//!
+//! When that target is not installed the tests print how to install it and
+//! pass without running.
+
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    rc::Rc,
+    sync::OnceLock,
+    time::Duration,
+};
+
+use actions::ActionRegistry;
+use futures::{FutureExt as _, StreamExt as _, channel::mpsc::UnboundedReceiver};
+use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use plugin_host::{
+    InMemoryEditorHost, NotificationKind, PluginError, PluginEvent, PluginHostConfig,
+    PluginManager, PluginStatus, RecordingLanguageHost, SandboxLimits, ToolWindowAnchor, UiEvent,
+    UiKind,
+};
+use serde_json::json;
+
+const WASM_TARGET: &str = "wasm32-wasip2";
+/// Real-time limit on waiting for one event from a plugin thread.
+const EVENT_TIMEOUT: Duration = Duration::from_secs(120);
+
+fn plugins_workspace() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")
+}
+
+/// Builds the sample plugins once and returns the directory holding their
+/// components, or `None` when the wasm target is not installed.
+fn built_components() -> Option<&'static Path> {
+    static BUILT: OnceLock<Option<PathBuf>> = OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let libdir = Command::new("rustc")
+                .args(["--print", "target-libdir", "--target", WASM_TARGET])
+                .output()
+                .ok()
+                .map(|output| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()));
+            if !libdir.is_some_and(|dir| dir.is_dir()) {
+                eprintln!(
+                    "SKIPPED: the {WASM_TARGET} target is not installed; \
+                     run `rustup target add {WASM_TARGET}` to run the plugin tests"
+                );
+                return None;
+            }
+            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+            let status = Command::new(cargo)
+                .args([
+                    "build",
+                    "--release",
+                    "--target",
+                    WASM_TARGET,
+                    "--manifest-path",
+                ])
+                .arg(plugins_workspace().join("Cargo.toml"))
+                // Flags meant for the host build must not leak into the wasm one.
+                .env_remove("RUSTFLAGS")
+                .env_remove("CARGO_ENCODED_RUSTFLAGS")
+                .env_remove("CARGO_TARGET_DIR")
+                .env_remove("CARGO_BUILD_TARGET")
+                .status()
+                .expect("cannot run cargo");
+            assert!(status.success(), "building the sample plugins failed");
+            Some(
+                plugins_workspace()
+                    .join("target")
+                    .join(WASM_TARGET)
+                    .join("release"),
+            )
+        })
+        .as_deref()
+}
+
+/// Lays out `<plugins_dir>/<name>/{plugin.toml, plugin.wasm}` from a sample
+/// plugin, passing its manifest through `edit_manifest`.
+fn install(
+    name: &str,
+    plugins_dir: &Path,
+    edit_manifest: impl FnOnce(String) -> String,
+) -> Option<PathBuf> {
+    let components = built_components()?;
+    let package = plugins_dir.join(name);
+    std::fs::create_dir_all(&package).unwrap();
+    let manifest =
+        std::fs::read_to_string(plugins_workspace().join(name).join("plugin.toml")).unwrap();
+    std::fs::write(package.join("plugin.toml"), edit_manifest(manifest)).unwrap();
+    std::fs::copy(
+        components.join(format!("{}.wasm", name.replace('-', "_"))),
+        package.join("plugin.wasm"),
+    )
+    .unwrap();
+    Some(package)
+}
+
+struct Harness {
+    manager: Entity<PluginManager>,
+    events: UnboundedReceiver<PluginEvent>,
+    editor: Rc<InMemoryEditorHost>,
+    language: Rc<RecordingLanguageHost>,
+    plugins_dir: PathBuf,
+    _tmp: tempfile::TempDir,
+}
+
+impl Harness {
+    /// Installs the named sample plugins and discovers them; `None` when the
+    /// wasm target is missing.
+    fn new(
+        plugins: &[&str],
+        configure: impl FnOnce(PluginHostConfig) -> PluginHostConfig,
+        cx: &mut TestAppContext,
+    ) -> Option<Self> {
+        // Plugin threads are real threads: the test must be allowed to wait
+        // for them instead of treating an idle executor as a deadlock.
+        cx.executor().allow_parking();
+        // `<tmp>/project/hello.txt` is granted; `<tmp>/secret.txt` is outside.
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let project = base.join("project");
+        let plugins_dir = base.join("plugins");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(project.join("hello.txt"), "hello from the project").unwrap();
+        std::fs::write(base.join("secret.txt"), "secret").unwrap();
+        for name in plugins {
+            install(name, &plugins_dir, |manifest| manifest)?;
+        }
+
+        let config = configure(
+            PluginHostConfig::new()
+                .with_plugins_dir(&plugins_dir)
+                .with_project_root(&project),
+        );
+        let editor = Rc::new(InMemoryEditorHost::new());
+        let language = Rc::new(RecordingLanguageHost::new());
+        cx.update(actions::init);
+        let manager = cx.new(|cx| {
+            let mut manager = PluginManager::new(config, cx);
+            manager.set_editor_host(editor.clone());
+            manager.set_language_host(language.clone());
+            manager.discover(cx);
+            manager
+        });
+        let events = cx.events(&manager);
+        Some(Self {
+            manager,
+            events,
+            editor,
+            language,
+            plugins_dir,
+            _tmp: tmp,
+        })
+    }
+
+    /// Waits for the first event `pick` accepts, discarding earlier ones.
+    async fn wait_for<T>(
+        &mut self,
+        what: &str,
+        mut pick: impl FnMut(&PluginEvent) -> Option<T>,
+    ) -> T {
+        let (expired, mut timeout) = futures::channel::oneshot::channel::<()>();
+        std::thread::spawn(move || {
+            std::thread::sleep(EVENT_TIMEOUT);
+            let _ = expired.send(());
+        });
+        loop {
+            let event = futures::select_biased! {
+                event = self.events.next().fuse() => event.expect("the manager was dropped"),
+                _ = (&mut timeout).fuse() => panic!("timed out waiting for {what}"),
+            };
+            if let Some(found) = pick(&event) {
+                return found;
+            }
+        }
+    }
+
+    async fn wait_for_status(
+        &mut self,
+        plugin: &str,
+        wanted: impl Fn(&PluginStatus) -> bool,
+    ) -> PluginStatus {
+        self.wait_for(&format!("a status of {plugin}"), |event| match event {
+            PluginEvent::StatusChanged { plugin_id, status } if plugin_id == plugin => {
+                if wanted(status) {
+                    return Some(status.clone());
+                }
+                if let PluginStatus::Failed(reason) = status {
+                    panic!("{plugin} failed unexpectedly: {reason}");
+                }
+                None
+            }
+            _ => None,
+        })
+        .await
+    }
+
+    async fn enable(&mut self, plugin: &str, cx: &mut TestAppContext) {
+        self.manager
+            .update(cx, |manager, cx| manager.enable(plugin, cx))
+            .unwrap();
+        self.wait_for_status(plugin, |status| *status == PluginStatus::Active)
+            .await;
+    }
+
+    /// Enables a plugin that is expected to end up failed; returns why.
+    async fn enable_failing(&mut self, plugin: &str, cx: &mut TestAppContext) -> String {
+        self.manager
+            .update(cx, |manager, cx| manager.enable(plugin, cx))
+            .unwrap();
+        self.failure(plugin).await
+    }
+
+    async fn failure(&mut self, plugin: &str) -> String {
+        match self
+            .wait_for_status(plugin, |status| matches!(status, PluginStatus::Failed(_)))
+            .await
+        {
+            PluginStatus::Failed(reason) => reason.to_string(),
+            other => unreachable!("{other:?}"),
+        }
+    }
+
+    /// Runs a probe action and returns the outcome the probe reports.
+    async fn probe(&mut self, action: &str, cx: &mut TestAppContext) -> String {
+        let sent = self.manager.read_with(cx, |manager, _| {
+            manager.run_plugin_action("test-probe", action)
+        });
+        assert!(sent, "the probe is not running");
+        self.notification(action).await
+    }
+
+    /// The body of the next notification titled `title`.
+    async fn notification(&mut self, title: &str) -> String {
+        self.wait_for(
+            &format!("the notification `{title}`"),
+            |event| match event {
+                PluginEvent::NotificationRequested { notification, .. }
+                    if notification.title() == title =>
+                {
+                    Some(notification.body().to_string())
+                }
+                _ => None,
+            },
+        )
+        .await
+    }
+
+    fn status(&self, plugin: &str, cx: &mut TestAppContext) -> PluginStatus {
+        self.manager.read_with(cx, |manager, _| {
+            manager.plugin(plugin).unwrap().status().clone()
+        })
+    }
+}
+
+fn text_of(content: &plugin_host::UiNode, node: &str) -> String {
+    match content
+        .find(node)
+        .unwrap_or_else(|| panic!("no node `{node}`"))
+        .kind()
+    {
+        UiKind::Text { text, .. } => text.to_string(),
+        other => panic!("`{node}` is not text: {other:?}"),
+    }
+}
+
+#[gpui_kit::test]
+async fn hello_toolwindow_registers_runs_and_updates(cx: &mut TestAppContext) {
+    let Some(mut h) = Harness::new(&["hello-toolwindow"], |config| config, cx) else {
+        return;
+    };
+    h.manager.read_with(cx, |manager, _| {
+        let info = manager.plugin("hello-toolwindow").unwrap();
+        assert_eq!(info.status(), &PluginStatus::Disabled);
+        assert_eq!(info.manifest().name(), "Hello Tool Window");
+        assert!(manager.discovery_errors().is_empty());
+    });
+    assert!(cx.update(|cx| {
+        ActionRegistry::global(cx)
+            .spec("hello-toolwindow.greet")
+            .is_none()
+    }));
+
+    h.enable("hello-toolwindow", cx).await;
+
+    // Activation registered the action, the tool window and the widget.
+    cx.update(|cx| {
+        let registry = ActionRegistry::global(cx);
+        let spec = registry
+            .spec("hello-toolwindow.greet")
+            .expect("action registered");
+        assert_eq!(spec.text(), "Hello: Greet");
+        assert!(registry.has_handler("hello-toolwindow.greet"));
+    });
+    h.manager.read_with(cx, |manager, _| {
+        assert_eq!(
+            manager
+                .action_owner("hello-toolwindow.greet")
+                .map(|id| id.as_ref()),
+            Some("hello-toolwindow")
+        );
+        let tool_window = manager.tool_window("hello-toolwindow", "hello").unwrap();
+        assert_eq!(tool_window.title(), "Hello");
+        assert_eq!(tool_window.anchor(), ToolWindowAnchor::Right);
+        assert_eq!(tool_window.key(), "hello-toolwindow/hello");
+        let content = tool_window
+            .content()
+            .expect("content set during activation");
+        assert_eq!(text_of(content, "count"), "Clicked 0 times");
+        assert!(matches!(
+            content.find("increment").unwrap().kind(),
+            UiKind::Button { label, primary: true, enabled: true, .. } if label == "Increment"
+        ));
+        let widget = manager.status_widgets().next().unwrap();
+        assert_eq!(widget.text(), "Hello: 0");
+        assert_eq!(
+            widget.action_id().map(|id| id.as_ref()),
+            Some("hello-toolwindow.greet")
+        );
+    });
+
+    // Running the action through the registry, as a key binding or Find
+    // Action would, reaches the plugin and comes back as a notification.
+    let window = cx.add_empty_window();
+    assert!(window.update(|window, cx| actions::run_action("hello-toolwindow.greet", window, cx)));
+    let notification = h
+        .wait_for("the greeting", |event| match event {
+            PluginEvent::NotificationRequested {
+                plugin_id,
+                notification,
+            } => {
+                assert_eq!(plugin_id, "hello-toolwindow");
+                Some(notification.clone())
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(notification.kind(), NotificationKind::Information);
+    assert_eq!(notification.title(), "Hello");
+    assert_eq!(notification.body(), "Greetings! The counter is at 0.");
+    assert_eq!(notification.actions()[0].label(), "Greet again");
+    assert_eq!(
+        notification.actions()[0].action_id(),
+        "hello-toolwindow.greet"
+    );
+
+    // UI events update the tool window content.
+    for expected in ["Clicked 1 times", "Clicked 2 times"] {
+        let sent = h.manager.read_with(cx, |manager, _| {
+            manager.dispatch_ui_event("hello-toolwindow", "hello", "increment", UiEvent::Clicked)
+        });
+        assert!(sent);
+        let content = h
+            .wait_for("new tool window content", |event| match event {
+                PluginEvent::ToolWindowContentChanged {
+                    tool_window_id,
+                    content,
+                    ..
+                } => {
+                    assert_eq!(tool_window_id, "hello");
+                    Some(content.clone())
+                }
+                _ => None,
+            })
+            .await;
+        assert_eq!(text_of(&content, "count"), expected);
+    }
+    h.wait_for("the widget update", |event| match event {
+        PluginEvent::StatusWidgetChanged { widget } if widget.text() == "Hello: 2" => Some(()),
+        _ => None,
+    })
+    .await;
+    h.manager.read_with(cx, |manager, _| {
+        let content = manager
+            .tool_window("hello-toolwindow", "hello")
+            .unwrap()
+            .content()
+            .unwrap();
+        assert_eq!(text_of(content, "count"), "Clicked 2 times");
+    });
+
+    // Disabling removes every contribution.
+    h.manager
+        .update(cx, |manager, cx| manager.disable("hello-toolwindow", cx))
+        .unwrap();
+    h.wait_for("the tool window removal", |event| {
+        matches!(event, PluginEvent::ToolWindowUnregistered { .. }).then_some(())
+    })
+    .await;
+    assert_eq!(h.status("hello-toolwindow", cx), PluginStatus::Disabled);
+    cx.update(|cx| {
+        let registry = ActionRegistry::global(cx);
+        assert!(registry.spec("hello-toolwindow.greet").is_none());
+        assert!(!registry.has_handler("hello-toolwindow.greet"));
+    });
+    h.manager.read_with(cx, |manager, _| {
+        assert_eq!(manager.tool_windows().count(), 0);
+        assert_eq!(manager.status_widgets().count(), 0);
+        assert!(!manager.run_plugin_action("hello-toolwindow", "hello-toolwindow.greet"));
+    });
+
+    // And it can be enabled again, starting from a fresh instance.
+    h.enable("hello-toolwindow", cx).await;
+    h.manager.read_with(cx, |manager, _| {
+        let content = manager
+            .tool_window("hello-toolwindow", "hello")
+            .unwrap()
+            .content()
+            .unwrap();
+        assert_eq!(text_of(content, "count"), "Clicked 0 times");
+    });
+}
+
+#[gpui_kit::test]
+async fn lang_rust_registers_rust_analyzer(cx: &mut TestAppContext) {
+    let Some(mut h) = Harness::new(&["lang-rust"], |config| config, cx) else {
+        return;
+    };
+    h.enable("lang-rust", cx).await;
+
+    let servers = h.language.lsp_servers();
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0].plugin_id(), "lang-rust");
+    assert_eq!(servers[0].id(), "rust-analyzer");
+    assert_eq!(servers[0].language_id(), "rust");
+    assert_eq!(servers[0].command(), "rust-analyzer");
+    assert_eq!(servers[0].file_globs(), ["*.rs"]);
+    assert!(servers[0].args().is_empty());
+    h.manager.read_with(cx, |manager, _| {
+        assert_eq!(manager.lsp_servers().count(), 1)
+    });
+
+    h.manager
+        .update(cx, |manager, cx| manager.unload("lang-rust", cx))
+        .unwrap();
+    assert!(h.language.lsp_servers().is_empty());
+    h.manager.read_with(cx, |manager, _| {
+        assert!(manager.plugin("lang-rust").is_none());
+        assert_eq!(manager.lsp_servers().count(), 0);
+    });
+}
+
+#[gpui_kit::test]
+async fn capabilities_confine_the_filesystem_process_and_editor(cx: &mut TestAppContext) {
+    let Some(mut h) = Harness::new(&["test-probe"], |config| config, cx) else {
+        return;
+    };
+    h.manager
+        .update(cx, |manager, cx| manager.enable("test-probe", cx))
+        .unwrap();
+    // Standard output is captured into the log, not inherited.
+    h.wait_for("the captured stdout line", |event| match event {
+        PluginEvent::Log { message, level, .. } if message == "probe activated" => {
+            assert_eq!(*level, plugin_host::LogLevel::Info);
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    h.wait_for_status("test-probe", |status| *status == PluginStatus::Active)
+        .await;
+
+    // The granted project root is readable, through the host API and WASI.
+    assert_eq!(
+        h.probe("probe.fs-inside", cx).await,
+        "ok: hello from the project"
+    );
+    assert_eq!(
+        h.probe("probe.wasi-inside", cx).await,
+        "ok: hello from the project"
+    );
+
+    // Anything else is not: an absolute path elsewhere, `..` out of the root.
+    let outside = h.probe("probe.fs-outside", cx).await;
+    assert!(outside.contains("CapabilityDenied"), "{outside}");
+    let escape = h.probe("probe.fs-escape", cx).await;
+    assert!(escape.contains("CapabilityDenied"), "{escape}");
+    let wasi = h.probe("probe.wasi-outside", cx).await;
+    assert!(wasi.starts_with("error: "), "{wasi}");
+
+    // No environment or arguments leak in.
+    assert_eq!(h.probe("probe.env", cx).await, "vars=0 args=0");
+
+    // `process` was neither requested nor granted.
+    let process = h.probe("probe.process", cx).await;
+    assert!(process.contains("CapabilityDenied"), "{process}");
+
+    // The manifest asks for `editor = "read"`: reading works, editing does not.
+    h.editor
+        .open_document("file:///project/main.rs", "fn main() {}");
+    assert_eq!(h.probe("probe.editor", cx).await, "ok: fn main() {}");
+    let write = h.probe("probe.editor-write", cx).await;
+    assert!(write.contains("CapabilityDenied"), "{write}");
+    assert_eq!(
+        h.editor.text("file:///project/main.rs").unwrap(),
+        "fn main() {}"
+    );
+
+    assert_eq!(h.status("test-probe", cx), PluginStatus::Active);
+}
+
+#[gpui_kit::test]
+async fn ungranted_roots_and_editor_are_denied(cx: &mut TestAppContext) {
+    // Same probe, but its manifest requests nothing.
+    let Some(mut h) = Harness::new(&[], |config| config, cx) else {
+        return;
+    };
+    install("test-probe", &h.plugins_dir, |manifest| {
+        manifest.split("[capabilities]").next().unwrap().to_owned()
+    })
+    .unwrap();
+    h.manager.update(cx, |manager, cx| manager.discover(cx));
+    h.enable("test-probe", cx).await;
+
+    let inside = h.probe("probe.fs-inside", cx).await;
+    assert!(inside.contains("CapabilityDenied"), "{inside}");
+    let wasi = h.probe("probe.wasi-inside", cx).await;
+    assert!(wasi.starts_with("error: "), "{wasi}");
+    h.editor
+        .open_document("file:///project/main.rs", "fn main() {}");
+    let editor = h.probe("probe.editor", cx).await;
+    assert!(editor.contains("CapabilityDenied"), "{editor}");
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+async fn process_needs_both_the_request_and_the_grant(cx: &mut TestAppContext) {
+    let requesting =
+        |manifest: String| manifest.replace("[capabilities]", "[capabilities]\nprocess = true");
+
+    // Requested but not granted by the user.
+    let Some(mut h) = Harness::new(&[], |config| config, cx) else {
+        return;
+    };
+    install("test-probe", &h.plugins_dir, requesting).unwrap();
+    h.manager.update(cx, |manager, cx| manager.discover(cx));
+    h.enable("test-probe", cx).await;
+    let denied = h.probe("probe.process", cx).await;
+    assert!(denied.contains("CapabilityDenied"), "{denied}");
+
+    // Granting takes effect on the next activation.
+    h.manager
+        .update(cx, |manager, cx| {
+            manager.set_process_granted("test-probe", true);
+            manager.reload("test-probe", cx)
+        })
+        .unwrap();
+    h.wait_for_status("test-probe", |status| *status == PluginStatus::Active)
+        .await;
+    assert_eq!(h.probe("probe.process", cx).await, "ok: hi\n");
+}
+
+#[gpui_kit::test]
+async fn a_runaway_call_is_interrupted_and_the_plugin_disabled(cx: &mut TestAppContext) {
+    let limits = SandboxLimits::default().with_call_timeout(Duration::from_millis(300));
+    let Some(mut h) = Harness::new(
+        &["test-probe", "hello-toolwindow"],
+        |config| config.with_limits(limits),
+        cx,
+    ) else {
+        return;
+    };
+    h.enable("test-probe", cx).await;
+    h.enable("hello-toolwindow", cx).await;
+    assert!(cx.update(|cx| ActionRegistry::global(cx).spec("probe.spin").is_some()));
+
+    let started = std::time::Instant::now();
+    assert!(h.manager.read_with(cx, |manager, _| {
+        manager.run_plugin_action("test-probe", "probe.spin")
+    }));
+    let reason = h.failure("test-probe").await;
+    assert!(
+        reason.contains("on-action") && reason.contains("interrupted"),
+        "{reason}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "the deadline did not fire promptly"
+    );
+
+    // The plugin is disabled and its contributions are gone...
+    assert!(matches!(
+        h.status("test-probe", cx),
+        PluginStatus::Failed(_)
+    ));
+    cx.update(|cx| {
+        let registry = ActionRegistry::global(cx);
+        assert!(registry.spec("probe.spin").is_none());
+        assert!(!registry.has_handler("probe.spin"));
+    });
+    assert!(!h.manager.read_with(cx, |manager, _| {
+        manager.run_plugin_action("test-probe", "probe.spin")
+    }));
+
+    // ...while the IDE and other plugins carry on.
+    assert_eq!(h.status("hello-toolwindow", cx), PluginStatus::Active);
+    h.manager.read_with(cx, |manager, _| {
+        assert!(manager.dispatch_ui_event(
+            "hello-toolwindow",
+            "hello",
+            "increment",
+            UiEvent::Clicked
+        ));
+    });
+    h.wait_for("content from the healthy plugin", |event| {
+        matches!(event, PluginEvent::ToolWindowContentChanged { .. }).then_some(())
+    })
+    .await;
+
+    // The failed plugin can be started again.
+    h.enable("test-probe", cx).await;
+    assert_eq!(h.probe("probe.env", cx).await, "vars=0 args=0");
+}
+
+#[gpui_kit::test]
+async fn traps_and_memory_exhaustion_disable_the_plugin(cx: &mut TestAppContext) {
+    let limits = SandboxLimits::default().with_max_memory_bytes(48 << 20);
+    let Some(mut h) = Harness::new(&["test-probe"], |config| config.with_limits(limits), cx) else {
+        return;
+    };
+
+    h.enable("test-probe", cx).await;
+    assert!(h.manager.read_with(cx, |manager, _| {
+        manager.run_plugin_action("test-probe", "probe.panic")
+    }));
+    let reason = h.failure("test-probe").await;
+    assert!(
+        reason.contains("on-action") && reason.contains("trapped"),
+        "{reason}"
+    );
+
+    // Allocating past the memory cap fails inside the sandbox.
+    h.enable("test-probe", cx).await;
+    assert!(h.manager.read_with(cx, |manager, _| {
+        manager.run_plugin_action("test-probe", "probe.memory")
+    }));
+    let reason = h.failure("test-probe").await;
+    assert!(reason.contains("trapped"), "{reason}");
+    assert!(cx.update(|cx| ActionRegistry::global(cx).spec("probe.memory").is_none()));
+}
+
+#[gpui_kit::test]
+async fn settings_round_trip_and_activation_errors(cx: &mut TestAppContext) {
+    let Some(mut h) = Harness::new(&["test-probe"], |config| config, cx) else {
+        return;
+    };
+    h.enable("test-probe", cx).await;
+
+    // The plugin writes its own settings; the host sees them.
+    assert_eq!(h.probe("probe.settings", cx).await, "ok: 1");
+    assert_eq!(h.probe("probe.settings", cx).await, "ok: 2");
+    h.manager.read_with(cx, |manager, _| {
+        assert_eq!(manager.setting("test-probe", "count"), Some(json!(2)));
+        assert_eq!(manager.setting_keys("test-probe"), ["count"]);
+    });
+
+    // The host changes a setting; the plugin is told.
+    h.manager
+        .update(cx, |manager, cx| {
+            manager.set_setting("test-probe", "count", Some(json!(40)), cx)
+        })
+        .unwrap();
+    assert_eq!(h.notification("settings-changed").await, "count=40");
+    assert_eq!(h.probe("probe.settings", cx).await, "ok: 41");
+    h.manager
+        .update(cx, |manager, cx| {
+            manager.set_setting("test-probe", "count", None, cx)
+        })
+        .unwrap();
+    assert_eq!(h.notification("settings-changed").await, "count=<removed>");
+
+    // An `activate` that returns an error leaves the plugin failed, with the
+    // plugin's message, and registers nothing.
+    h.manager.update(cx, |manager, cx| {
+        manager.disable("test-probe", cx).unwrap();
+        manager
+            .set_setting("test-probe", "fail-activation", Some(json!(true)), cx)
+            .unwrap();
+    });
+    let reason = h.enable_failing("test-probe", cx).await;
+    assert_eq!(reason, "activation failed: activation refused by setting");
+    assert!(cx.update(|cx| ActionRegistry::global(cx).spec("probe.spin").is_none()));
+}
+
+#[gpui_kit::test]
+async fn an_action_id_taken_by_the_ide_fails_activation(cx: &mut TestAppContext) {
+    let Some(mut h) = Harness::new(&["hello-toolwindow"], |config| config, cx) else {
+        return;
+    };
+    cx.update(|cx| {
+        ActionRegistry::global_mut(cx).register(actions::ActionSpec::new(
+            "hello-toolwindow.greet",
+            "Built-in",
+        ));
+    });
+    let reason = h.enable_failing("hello-toolwindow", cx).await;
+    assert!(reason.contains("already taken"), "{reason}");
+    // The IDE's own action is untouched.
+    cx.update(|cx| {
+        let registry = ActionRegistry::global(cx);
+        assert_eq!(
+            registry.spec("hello-toolwindow.greet").unwrap().text(),
+            "Built-in"
+        );
+    });
+}
+
+#[gpui_kit::test]
+async fn discovery_reports_broken_packages(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let tmp = tempfile::tempdir().unwrap();
+    let plugins_dir = tmp.path().join("plugins");
+    let package = |name: &str, manifest: &str, with_component: bool| {
+        let dir = plugins_dir.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("plugin.toml"), manifest).unwrap();
+        if with_component {
+            std::fs::write(dir.join("plugin.wasm"), b"not a component").unwrap();
+        }
+    };
+    let manifest = |id: &str| {
+        format!(
+            "id = \"{id}\"\nname = \"N\"\nversion = \"1.0.0\"\ncomponent = \"plugin.wasm\"\napi = \"0.1\"\n"
+        )
+    };
+    package("a-good", &manifest("good"), true);
+    package("b-duplicate", &manifest("good"), true);
+    package(
+        "c-network",
+        &format!("{}[capabilities]\nnetwork = true\n", manifest("net")),
+        true,
+    );
+    package("d-no-component", &manifest("empty"), false);
+    package(
+        "e-future-api",
+        &manifest("future").replace("0.1", "9.0"),
+        true,
+    );
+    std::fs::create_dir_all(plugins_dir.join("not-a-plugin")).unwrap();
+
+    cx.update(actions::init);
+    let manager = cx.new(|cx| {
+        let mut manager =
+            PluginManager::new(PluginHostConfig::new().with_plugins_dir(&plugins_dir), cx);
+        manager.discover(cx);
+        manager
+    });
+    let mut events = cx.events(&manager);
+
+    manager.read_with(cx, |manager, _| {
+        let ids: Vec<_> = manager
+            .plugins()
+            .map(|plugin| plugin.id().to_owned())
+            .collect();
+        assert_eq!(ids, ["good"]);
+        let errors: Vec<_> = manager
+            .discovery_errors()
+            .iter()
+            .map(|error| {
+                let dir = error
+                    .dir()
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .to_owned();
+                (dir, error.error().to_string())
+            })
+            .collect();
+        assert_eq!(errors.len(), 4, "{errors:?}");
+        assert!(
+            errors[0].0 == "b-duplicate" && errors[0].1.contains("already provided"),
+            "{errors:?}"
+        );
+        assert!(
+            errors[1].0 == "c-network" && errors[1].1.contains("network"),
+            "{errors:?}"
+        );
+        assert!(
+            errors[2].0 == "d-no-component" && errors[2].1.contains("does not exist"),
+            "{errors:?}"
+        );
+        assert!(
+            errors[3].0 == "e-future-api" && errors[3].1.contains("API 9.0.0"),
+            "{errors:?}"
+        );
+    });
+
+    manager.update(cx, |manager, cx| {
+        assert_eq!(
+            manager.enable("missing", cx),
+            Err(PluginError::UnknownPlugin("missing".into()))
+        );
+        assert_eq!(
+            manager.disable("missing", cx),
+            Err(PluginError::UnknownPlugin("missing".into()))
+        );
+        // A file that is not a component fails on the plugin thread, not here.
+        manager.enable("good", cx).unwrap();
+        assert_eq!(
+            manager.plugin("good").unwrap().status(),
+            &PluginStatus::Loading
+        );
+    });
+    let reason = loop {
+        match events.next().await.unwrap() {
+            PluginEvent::StatusChanged {
+                status: PluginStatus::Failed(reason),
+                ..
+            } => break reason,
+            _ => continue,
+        }
+    };
+    assert!(reason.contains("cannot load the component"), "{reason}");
+}

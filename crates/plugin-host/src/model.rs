@@ -1,0 +1,590 @@
+//! Host-side records of what plugins contribute. They mirror the WIT records
+//! in `/wit/types.wit` and are what [`PluginEvent`](crate::PluginEvent)s
+//! carry to the workspace.
+
+use std::{fmt, path::Path, path::PathBuf, sync::Arc};
+
+use gpui_kit::SharedString;
+
+use crate::ui::UiNode;
+
+/// Why a host call failed. Mirrors the WIT `host-error` variant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostError {
+    /// The plugin was not granted the capability the call needs.
+    CapabilityDenied(String),
+    /// The document, file, action or widget does not exist.
+    NotFound(String),
+    /// An argument was malformed.
+    InvalidArgument(String),
+    /// The host tried and failed.
+    Failed(String),
+}
+
+impl fmt::Display for HostError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CapabilityDenied(message) => write!(f, "capability denied: {message}"),
+            Self::NotFound(message) => write!(f, "not found: {message}"),
+            Self::InvalidArgument(message) => write!(f, "invalid argument: {message}"),
+            Self::Failed(message) => write!(f, "failed: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for HostError {}
+
+/// Severity of a plugin log line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LogLevel {
+    /// Finest detail.
+    Trace,
+    /// Debugging detail.
+    Debug,
+    /// Normal operation. Captured standard output is logged at this level.
+    Info,
+    /// Something unexpected. Captured standard error is logged at this level.
+    Warn,
+    /// A failure.
+    Error,
+}
+
+/// A zero-based position; `column` counts UTF-16 code units.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TextPosition {
+    line: u32,
+    column: u32,
+}
+
+impl TextPosition {
+    /// A position from a zero-based line and UTF-16 column.
+    pub fn new(line: u32, column: u32) -> Self {
+        Self { line, column }
+    }
+
+    /// Zero-based line.
+    pub fn line(&self) -> u32 {
+        self.line
+    }
+
+    /// Zero-based UTF-16 column.
+    pub fn column(&self) -> u32 {
+        self.column
+    }
+}
+
+/// A half-open range of text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextRange {
+    start: TextPosition,
+    end: TextPosition,
+}
+
+impl TextRange {
+    /// The range from `start` (included) to `end` (excluded).
+    pub fn new(start: TextPosition, end: TextPosition) -> Self {
+        Self { start, end }
+    }
+
+    /// First position in the range.
+    pub fn start(&self) -> TextPosition {
+        self.start
+    }
+
+    /// First position after the range.
+    pub fn end(&self) -> TextPosition {
+        self.end
+    }
+}
+
+/// Replaces a range with new text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextEdit {
+    range: TextRange,
+    new_text: String,
+}
+
+impl TextEdit {
+    /// Replaces `range` with `new_text`.
+    pub fn new(range: TextRange, new_text: impl Into<String>) -> Self {
+        Self {
+            range,
+            new_text: new_text.into(),
+        }
+    }
+
+    /// The replaced range, in pre-edit coordinates.
+    pub fn range(&self) -> TextRange {
+        self.range
+    }
+
+    /// The replacement.
+    pub fn new_text(&self) -> &str {
+        &self.new_text
+    }
+}
+
+/// Severity of a balloon notification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationKind {
+    /// Neutral information.
+    Information,
+    /// A warning.
+    Warning,
+    /// An error.
+    Error,
+}
+
+/// A link in a notification; activating it runs an action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotificationAction {
+    label: SharedString,
+    action_id: SharedString,
+}
+
+impl NotificationAction {
+    /// A link labelled `label` that runs `action_id`.
+    pub fn new(label: impl Into<SharedString>, action_id: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            action_id: action_id.into(),
+        }
+    }
+
+    /// The link text.
+    pub fn label(&self) -> &SharedString {
+        &self.label
+    }
+
+    /// The action to run with [`actions::run_action`].
+    pub fn action_id(&self) -> &SharedString {
+        &self.action_id
+    }
+}
+
+/// A balloon notification requested by a plugin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notification {
+    kind: NotificationKind,
+    title: SharedString,
+    body: SharedString,
+    actions: Vec<NotificationAction>,
+}
+
+impl Notification {
+    /// A notification without actions.
+    pub fn new(
+        kind: NotificationKind,
+        title: impl Into<SharedString>,
+        body: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            kind,
+            title: title.into(),
+            body: body.into(),
+            actions: Vec::new(),
+        }
+    }
+
+    /// Adds a link.
+    pub fn with_action(mut self, action: NotificationAction) -> Self {
+        self.actions.push(action);
+        self
+    }
+
+    /// Severity.
+    pub fn kind(&self) -> NotificationKind {
+        self.kind
+    }
+
+    /// Title line.
+    pub fn title(&self) -> &SharedString {
+        &self.title
+    }
+
+    /// Plain text body.
+    pub fn body(&self) -> &SharedString {
+        &self.body
+    }
+
+    /// Links, in display order.
+    pub fn actions(&self) -> &[NotificationAction] {
+        &self.actions
+    }
+}
+
+/// The stripe a tool window button sits on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ToolWindowAnchor {
+    /// Left stripe.
+    Left,
+    /// Right stripe.
+    Right,
+    /// Bottom stripe.
+    Bottom,
+}
+
+/// A tool window contributed by a plugin, with its latest content.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolWindow {
+    plugin_id: SharedString,
+    id: SharedString,
+    title: SharedString,
+    icon: SharedString,
+    anchor: ToolWindowAnchor,
+    content: Option<Arc<UiNode>>,
+}
+
+impl ToolWindow {
+    /// A tool window without content yet.
+    pub fn new(
+        plugin_id: impl Into<SharedString>,
+        id: impl Into<SharedString>,
+        title: impl Into<SharedString>,
+        icon: impl Into<SharedString>,
+        anchor: ToolWindowAnchor,
+    ) -> Self {
+        Self {
+            plugin_id: plugin_id.into(),
+            id: id.into(),
+            title: title.into(),
+            icon: icon.into(),
+            anchor,
+            content: None,
+        }
+    }
+
+    /// Sets the content tree.
+    pub fn with_content(mut self, content: Arc<UiNode>) -> Self {
+        self.content = Some(content);
+        self
+    }
+
+    pub(crate) fn set_content(&mut self, content: Arc<UiNode>) {
+        self.content = Some(content);
+    }
+
+    /// The contributing plugin.
+    pub fn plugin_id(&self) -> &SharedString {
+        &self.plugin_id
+    }
+
+    /// Id, unique within the plugin. Pair it with [`plugin_id`](Self::plugin_id)
+    /// (or use [`key`](Self::key)) for a globally unique identity.
+    pub fn id(&self) -> &SharedString {
+        &self.id
+    }
+
+    /// `"<plugin id>/<tool window id>"`: globally unique and stable, suitable
+    /// for an `ElementId` or a layout key.
+    pub fn key(&self) -> SharedString {
+        format!("{}/{}", self.plugin_id, self.id).into()
+    }
+
+    /// Header title.
+    pub fn title(&self) -> &SharedString {
+        &self.title
+    }
+
+    /// Stripe icon key, an IntelliJ expui icon path.
+    pub fn icon(&self) -> &SharedString {
+        &self.icon
+    }
+
+    /// The stripe it sits on.
+    pub fn anchor(&self) -> ToolWindowAnchor {
+        self.anchor
+    }
+
+    /// The latest content tree, if the plugin has set one.
+    pub fn content(&self) -> Option<&Arc<UiNode>> {
+        self.content.as_ref()
+    }
+}
+
+/// A status bar widget contributed by a plugin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusWidget {
+    plugin_id: SharedString,
+    id: SharedString,
+    text: SharedString,
+    icon: Option<SharedString>,
+    tooltip: Option<SharedString>,
+    action_id: Option<SharedString>,
+}
+
+impl StatusWidget {
+    /// A text-only widget.
+    pub fn new(
+        plugin_id: impl Into<SharedString>,
+        id: impl Into<SharedString>,
+        text: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            plugin_id: plugin_id.into(),
+            id: id.into(),
+            text: text.into(),
+            icon: None,
+            tooltip: None,
+            action_id: None,
+        }
+    }
+
+    /// Sets the icon key.
+    pub fn with_icon(mut self, icon: Option<SharedString>) -> Self {
+        self.icon = icon;
+        self
+    }
+
+    /// Sets the tooltip.
+    pub fn with_tooltip(mut self, tooltip: Option<SharedString>) -> Self {
+        self.tooltip = tooltip;
+        self
+    }
+
+    /// Sets the action run on click.
+    pub fn with_action_id(mut self, action_id: Option<SharedString>) -> Self {
+        self.action_id = action_id;
+        self
+    }
+
+    /// The contributing plugin.
+    pub fn plugin_id(&self) -> &SharedString {
+        &self.plugin_id
+    }
+
+    /// Id, unique within the plugin.
+    pub fn id(&self) -> &SharedString {
+        &self.id
+    }
+
+    /// `"<plugin id>/<widget id>"`: globally unique and stable.
+    pub fn key(&self) -> SharedString {
+        format!("{}/{}", self.plugin_id, self.id).into()
+    }
+
+    /// Widget text.
+    pub fn text(&self) -> &SharedString {
+        &self.text
+    }
+
+    /// Icon key, if any.
+    pub fn icon(&self) -> Option<&SharedString> {
+        self.icon.as_ref()
+    }
+
+    /// Tooltip, if any.
+    pub fn tooltip(&self) -> Option<&SharedString> {
+        self.tooltip.as_ref()
+    }
+
+    /// Action to run with [`actions::run_action`] when clicked, if any.
+    pub fn action_id(&self) -> Option<&SharedString> {
+        self.action_id.as_ref()
+    }
+}
+
+/// How to start a language server, contributed by a plugin.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LspServerConfig {
+    plugin_id: SharedString,
+    id: SharedString,
+    language_id: SharedString,
+    file_globs: Vec<SharedString>,
+    command: SharedString,
+    args: Vec<SharedString>,
+    initialization_options: Option<serde_json::Value>,
+}
+
+impl LspServerConfig {
+    /// A server without globs, arguments or options.
+    pub fn new(
+        plugin_id: impl Into<SharedString>,
+        id: impl Into<SharedString>,
+        language_id: impl Into<SharedString>,
+        command: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            plugin_id: plugin_id.into(),
+            id: id.into(),
+            language_id: language_id.into(),
+            file_globs: Vec::new(),
+            command: command.into(),
+            args: Vec::new(),
+            initialization_options: None,
+        }
+    }
+
+    /// Sets the file globs the server handles.
+    pub fn with_file_globs(mut self, globs: Vec<SharedString>) -> Self {
+        self.file_globs = globs;
+        self
+    }
+
+    /// Sets the command-line arguments.
+    pub fn with_args(mut self, args: Vec<SharedString>) -> Self {
+        self.args = args;
+        self
+    }
+
+    /// Sets the LSP `initializationOptions`.
+    pub fn with_initialization_options(mut self, options: Option<serde_json::Value>) -> Self {
+        self.initialization_options = options;
+        self
+    }
+
+    /// The contributing plugin.
+    pub fn plugin_id(&self) -> &SharedString {
+        &self.plugin_id
+    }
+
+    /// Server id, unique within the plugin, for example `rust-analyzer`.
+    pub fn id(&self) -> &SharedString {
+        &self.id
+    }
+
+    /// Language id, for example `rust`.
+    pub fn language_id(&self) -> &SharedString {
+        &self.language_id
+    }
+
+    /// Globs of the files the server handles, for example `*.rs`.
+    pub fn file_globs(&self) -> &[SharedString] {
+        &self.file_globs
+    }
+
+    /// Executable, to be looked up on `PATH`.
+    pub fn command(&self) -> &SharedString {
+        &self.command
+    }
+
+    /// Command-line arguments.
+    pub fn args(&self) -> &[SharedString] {
+        &self.args
+    }
+
+    /// LSP `initializationOptions`, if any.
+    pub fn initialization_options(&self) -> Option<&serde_json::Value> {
+        self.initialization_options.as_ref()
+    }
+}
+
+/// A tree-sitter grammar shipped in a plugin package. Paths are absolute and
+/// were checked to lie inside the package.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Grammar {
+    plugin_id: SharedString,
+    language_id: SharedString,
+    file_globs: Vec<SharedString>,
+    grammar_path: PathBuf,
+    highlights_path: Option<PathBuf>,
+}
+
+impl Grammar {
+    /// A grammar for `language_id` at `grammar_path`.
+    pub fn new(
+        plugin_id: impl Into<SharedString>,
+        language_id: impl Into<SharedString>,
+        file_globs: Vec<SharedString>,
+        grammar_path: PathBuf,
+        highlights_path: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            plugin_id: plugin_id.into(),
+            language_id: language_id.into(),
+            file_globs,
+            grammar_path,
+            highlights_path,
+        }
+    }
+
+    /// The contributing plugin.
+    pub fn plugin_id(&self) -> &SharedString {
+        &self.plugin_id
+    }
+
+    /// Language id.
+    pub fn language_id(&self) -> &SharedString {
+        &self.language_id
+    }
+
+    /// Globs of the files the grammar parses.
+    pub fn file_globs(&self) -> &[SharedString] {
+        &self.file_globs
+    }
+
+    /// Absolute path of the grammar `.wasm`.
+    pub fn grammar_path(&self) -> &Path {
+        &self.grammar_path
+    }
+
+    /// Absolute path of the highlights query, if any.
+    pub fn highlights_path(&self) -> Option<&Path> {
+        self.highlights_path.as_deref()
+    }
+}
+
+/// Maps one highlight capture to an IntelliJ `TextAttributesKey` name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SchemeMapping {
+    capture: SharedString,
+    attributes_key: SharedString,
+}
+
+impl SchemeMapping {
+    /// Maps `capture` (without `@`) to `attributes_key`.
+    pub fn new(capture: impl Into<SharedString>, attributes_key: impl Into<SharedString>) -> Self {
+        Self {
+            capture: capture.into(),
+            attributes_key: attributes_key.into(),
+        }
+    }
+
+    /// Tree-sitter capture name without `@`.
+    pub fn capture(&self) -> &SharedString {
+        &self.capture
+    }
+
+    /// `TextAttributesKey` name, for example `DEFAULT_KEYWORD`.
+    pub fn attributes_key(&self) -> &SharedString {
+        &self.attributes_key
+    }
+}
+
+/// Color scheme contribution for one language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColorSchemeFragment {
+    plugin_id: SharedString,
+    language_id: SharedString,
+    mappings: Vec<SchemeMapping>,
+}
+
+impl ColorSchemeFragment {
+    /// A fragment for `language_id`.
+    pub fn new(
+        plugin_id: impl Into<SharedString>,
+        language_id: impl Into<SharedString>,
+        mappings: Vec<SchemeMapping>,
+    ) -> Self {
+        Self {
+            plugin_id: plugin_id.into(),
+            language_id: language_id.into(),
+            mappings,
+        }
+    }
+
+    /// The contributing plugin.
+    pub fn plugin_id(&self) -> &SharedString {
+        &self.plugin_id
+    }
+
+    /// Language id.
+    pub fn language_id(&self) -> &SharedString {
+        &self.language_id
+    }
+
+    /// Capture mappings, in declaration order.
+    pub fn mappings(&self) -> &[SchemeMapping] {
+        &self.mappings
+    }
+}

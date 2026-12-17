@@ -1,0 +1,137 @@
+package intelicraft:plugin@0.1.0;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+/// Writes to the IDE log, tagged with the plugin id. Standard output and
+/// standard error of the plugin are captured to the same log.
+interface host-log {
+    use types.{log-level};
+
+    log: func(level: log-level, message: string);
+}
+
+/// Contributes actions. Registered actions appear in Find Action, can be
+/// bound in the keymap, and call the plugin's `on-action` export when run.
+interface actions {
+    use types.{action-spec, host-error};
+
+    /// Registers an action. Fails with `invalid-argument` when the id is
+    /// empty or already taken by the IDE or another plugin.
+    register: func(spec: action-spec) -> result<_, host-error>;
+
+    /// Removes an action this plugin registered.
+    unregister: func(id: string) -> result<_, host-error>;
+
+    /// Asks the IDE to run any action by id, as if the user had invoked it.
+    /// The action runs later, on the UI thread.
+    run: func(id: string);
+}
+
+/// Balloon notifications.
+interface notifications {
+    use types.{notification};
+
+    show: func(notification: notification);
+}
+
+/// Tool windows whose content is a declarative `ui-tree`. The host renders
+/// the tree with native IDE components and reports user input through the
+/// `on-ui-event` export; the plugin answers by sending a new tree.
+interface tool-windows {
+    use types.{tool-window-spec, ui-tree, host-error};
+
+    register: func(spec: tool-window-spec) -> result<_, host-error>;
+
+    /// Replaces the content of a registered tool window. Node state (focus,
+    /// scroll offset, text being edited) is kept for nodes whose id survives.
+    set-content: func(id: string, content: ui-tree) -> result<_, host-error>;
+
+    unregister: func(id: string) -> result<_, host-error>;
+}
+
+/// Status bar widgets.
+interface status-bar {
+    use types.{status-widget, host-error};
+
+    register: func(widget: status-widget) -> result<_, host-error>;
+
+    /// Replaces a registered widget's text, icon, tooltip and action.
+    update: func(widget: status-widget) -> result<_, host-error>;
+
+    unregister: func(id: string) -> result<_, host-error>;
+}
+
+/// Access to open documents. Reading needs the `editor = "read"` capability,
+/// `apply-edits` and `open-file` need `editor = "write"`.
+interface editor {
+    use types.{uri, position, range, text-edit, host-error};
+
+    /// The document in the focused editor tab, if any.
+    active-document: func() -> result<option<uri>, host-error>;
+
+    /// The whole text of an open document.
+    read-text: func(document: uri) -> result<string, host-error>;
+
+    /// The text inside `range` of an open document.
+    read-range: func(document: uri, range: range) -> result<string, host-error>;
+
+    /// The selections of the editor showing `document`. A caret without a
+    /// selection is an empty range.
+    selections: func(document: uri) -> result<list<range>, host-error>;
+
+    /// Applies edits as one undoable change. Ranges refer to the text before
+    /// the call and must not overlap.
+    apply-edits: func(document: uri, edits: list<text-edit>) -> result<_, host-error>;
+
+    /// Opens a file in an editor tab and moves the caret to `position`.
+    open-file: func(document: uri, position: option<position>) -> result<_, host-error>;
+}
+
+/// Reads files inside the granted roots (see `capabilities.fs-roots`). Paths
+/// are absolute host paths; symlinks are resolved before the check, so a link
+/// pointing outside a root is denied.
+interface fs {
+    use types.{dir-entry, host-error};
+
+    read: func(path: string) -> result<list<u8>, host-error>;
+    read-text: func(path: string) -> result<string, host-error>;
+    %list: func(path: string) -> result<list<dir-entry>, host-error>;
+}
+
+/// Language contributions.
+interface language {
+    use types.{lsp-server-config, grammar-spec, color-scheme-fragment, host-error};
+
+    /// Registers a language server. The IDE, not the plugin, starts and owns
+    /// the server process, so this needs no `process` capability.
+    register-lsp-server: func(config: lsp-server-config) -> result<_, host-error>;
+
+    /// Registers a tree-sitter grammar from the plugin package.
+    register-grammar: func(grammar: grammar-spec) -> result<_, host-error>;
+
+    /// Maps highlight captures of a language to color scheme keys.
+    register-color-scheme: func(fragment: color-scheme-fragment) -> result<_, host-error>;
+}
+
+/// Plugin-scoped persistent key/value settings. Values are JSON.
+interface settings {
+    use types.{json, host-error};
+
+    get: func(key: string) -> option<json>;
+
+    /// Stores a value. Fails with `invalid-argument` when it is not JSON.
+    set: func(key: string, value: json) -> result<_, host-error>;
+
+    remove: func(key: string);
+
+    /// Every key that has a value, sorted.
+    keys: func() -> list<string>;
+}
+
+/// Runs external processes. Needs the `process` capability, which is off by
+/// default and granted per plugin by the user.
+interface process {
+    use types.{process-spec, process-output, host-error};
+
+    /// Runs a process to completion and returns its output.
+    spawn: func(spec: process-spec) -> result<process-output, host-error>;
+}

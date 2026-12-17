@@ -1,0 +1,36 @@
+[package]
+name = "plugin-host"
+description = "Wasmtime component host for Intelicraft WebAssembly plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+actions = { path = "../actions" }
+gpui-kit.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+async-channel = "2"
+dirs = "6"
+indexmap = "2"
+log = "0.4"
+semver = "1"
+tokio = { version = "1", default-features = false }
+toml = "1"
+wasmtime = { version = "51", default-features = false, features = [
+    "anyhow",
+    "component-model",
+    "cranelift",
+    "parallel-compilation",
+    "runtime",
+    "std",
+] }
+wasmtime-wasi = { version = "51", default-features = false, features = ["p2"] }
+wasmtime-wasi-io = "51"
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+futures = "0.3"
+tempfile = "3"

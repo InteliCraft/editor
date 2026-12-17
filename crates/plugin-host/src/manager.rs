@@ -1,0 +1,1089 @@
+//! [`PluginManager`]: the UI-thread owner of every plugin.
+
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
+
+use actions::{ActionId, ActionRegistry};
+use gpui_kit::{Context, EventEmitter, SharedString, Task};
+use indexmap::IndexMap;
+
+use crate::{
+    hosts::{EditorHost, LanguageHost, NoEditorHost, NoLanguageHost},
+    manifest::{FsAccess, FsRootKind, MANIFEST_FILE_NAME, ManifestError, PluginManifest},
+    model::{
+        ColorSchemeFragment, Grammar, HostError, LogLevel, LspServerConfig, Notification,
+        StatusWidget, ToolWindow,
+    },
+    runtime::{
+        Command, Effect, Envelope, GrantedRoot, InstanceHandle, InstanceSpec, Message,
+        PluginEngine, Request, SandboxLimits, Sink, spawn_instance,
+    },
+    settings::SettingsStore,
+    ui::{UiEvent, UiNode},
+};
+
+/// How many messages from plugin threads may wait for the UI thread before
+/// the sending plugins block.
+const INBOX_CAPACITY: usize = 1024;
+
+/// Where plugins live and what they may be granted.
+#[derive(Clone, Debug, Default)]
+pub struct PluginHostConfig {
+    plugins_dir: Option<PathBuf>,
+    dev_dirs: Vec<PathBuf>,
+    data_dir: Option<PathBuf>,
+    settings_dir: Option<PathBuf>,
+    project_root: Option<PathBuf>,
+    limits: SandboxLimits,
+    process_grants: HashSet<String>,
+}
+
+impl PluginHostConfig {
+    /// A configuration that touches nothing on disk: no plugin directory, no
+    /// data directory, in-memory settings. Suits tests.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The per-user configuration: plugins in
+    /// `<data dir>/intelicraft/plugins/<id>/`, plugin data in
+    /// `<data dir>/intelicraft/plugin-data/<id>/` and settings in
+    /// `<data dir>/intelicraft/plugin-settings/<id>.json`.
+    pub fn for_user() -> Self {
+        let base = dirs::data_dir().map(|dir| dir.join("intelicraft"));
+        Self {
+            plugins_dir: base.as_ref().map(|base| base.join("plugins")),
+            data_dir: base.as_ref().map(|base| base.join("plugin-data")),
+            settings_dir: base.as_ref().map(|base| base.join("plugin-settings")),
+            ..Self::default()
+        }
+    }
+
+    /// Sets the directory whose subdirectories are plugin packages.
+    pub fn with_plugins_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.plugins_dir = Some(dir.into());
+        self
+    }
+
+    /// Adds one plugin package directory outside the plugins directory, for
+    /// plugin development.
+    pub fn with_dev_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.dev_dirs.push(dir.into());
+        self
+    }
+
+    /// Sets the parent of the per-plugin data directories.
+    pub fn with_data_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.data_dir = Some(dir.into());
+        self
+    }
+
+    /// Sets where plugin settings are persisted.
+    pub fn with_settings_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.settings_dir = Some(dir.into());
+        self
+    }
+
+    /// Sets the project root granted to plugins that request it.
+    pub fn with_project_root(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.project_root = Some(dir.into());
+        self
+    }
+
+    /// Sets the sandbox limits.
+    pub fn with_limits(mut self, limits: SandboxLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Grants the `process` capability to one plugin. It still has to
+    /// request it in its manifest.
+    pub fn with_process_granted(mut self, plugin_id: impl Into<String>) -> Self {
+        self.process_grants.insert(plugin_id.into());
+        self
+    }
+
+    /// The directory whose subdirectories are plugin packages.
+    pub fn plugins_dir(&self) -> Option<&Path> {
+        self.plugins_dir.as_deref()
+    }
+
+    /// The sandbox limits.
+    pub fn limits(&self) -> &SandboxLimits {
+        &self.limits
+    }
+}
+
+/// Where a plugin is in its lifecycle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PluginStatus {
+    /// Known but not running.
+    Disabled,
+    /// Being compiled, instantiated and activated on its thread.
+    Loading,
+    /// Running.
+    Active,
+    /// Stopped by the host: activation failed, it trapped, or it overran a
+    /// call deadline. The message is fit to show to the user. Enable it
+    /// again to retry.
+    Failed(SharedString),
+}
+
+/// One row of the Settings > Plugins page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginInfo {
+    manifest: Arc<PluginManifest>,
+    dir: PathBuf,
+    status: PluginStatus,
+}
+
+impl PluginInfo {
+    /// The plugin's id.
+    pub fn id(&self) -> &str {
+        self.manifest.id()
+    }
+
+    /// The validated manifest: name, version, description, requested
+    /// capabilities.
+    pub fn manifest(&self) -> &PluginManifest {
+        &self.manifest
+    }
+
+    /// The package directory.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Lifecycle state.
+    pub fn status(&self) -> &PluginStatus {
+        &self.status
+    }
+
+    /// Whether the plugin is running or starting.
+    pub fn is_enabled(&self) -> bool {
+        matches!(self.status, PluginStatus::Loading | PluginStatus::Active)
+    }
+}
+
+/// A directory that looked like a plugin but could not be registered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscoveryError {
+    dir: PathBuf,
+    error: PluginError,
+}
+
+impl DiscoveryError {
+    /// The offending package directory.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// What is wrong with it.
+    pub fn error(&self) -> &PluginError {
+        &self.error
+    }
+}
+
+/// Why a [`PluginManager`] operation failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PluginError {
+    /// The manifest is missing or invalid.
+    Manifest(ManifestError),
+    /// No plugin with this id is known.
+    UnknownPlugin(String),
+    /// Another package directory already provides this id.
+    DuplicateId {
+        /// The contested id.
+        id: String,
+        /// The directory that registered it first.
+        existing: PathBuf,
+    },
+    /// The plugin is running; disable it first.
+    StillEnabled(String),
+    /// The runtime could not start the plugin.
+    Runtime(String),
+}
+
+impl std::fmt::Display for PluginError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Manifest(error) => error.fmt(f),
+            Self::UnknownPlugin(id) => write!(f, "no plugin has the id `{id}`"),
+            Self::DuplicateId { id, existing } => write!(
+                f,
+                "the plugin id `{id}` is already provided by {}",
+                existing.display()
+            ),
+            Self::StillEnabled(id) => write!(f, "the plugin `{id}` is enabled; disable it first"),
+            Self::Runtime(message) => write!(f, "cannot start the plugin: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for PluginError {}
+
+impl From<ManifestError> for PluginError {
+    fn from(error: ManifestError) -> Self {
+        Self::Manifest(error)
+    }
+}
+
+/// What [`PluginManager`] emits. The workspace subscribes and renders tool
+/// windows, status widgets and notifications; `lang-lsp` and the editor pick
+/// up the language contributions.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum PluginEvent {
+    /// The list of known plugins changed (discovery, unload).
+    PluginsChanged,
+    /// A plugin moved to another [`PluginStatus`].
+    StatusChanged {
+        /// The plugin.
+        plugin_id: SharedString,
+        /// Its new status.
+        status: PluginStatus,
+    },
+    /// A plugin action was added to the [`ActionRegistry`].
+    ActionRegistered {
+        /// The contributing plugin.
+        plugin_id: SharedString,
+        /// The action's id in the registry.
+        action_id: ActionId,
+    },
+    /// A plugin action was removed from the [`ActionRegistry`].
+    ActionUnregistered {
+        /// The contributing plugin.
+        plugin_id: SharedString,
+        /// The removed id.
+        action_id: ActionId,
+    },
+    /// A plugin registered a tool window; it has no content yet.
+    ToolWindowRegistered {
+        /// The tool window.
+        tool_window: ToolWindow,
+    },
+    /// A plugin replaced a tool window's content.
+    ToolWindowContentChanged {
+        /// The contributing plugin.
+        plugin_id: SharedString,
+        /// The tool window's id within the plugin.
+        tool_window_id: SharedString,
+        /// The new tree.
+        content: Arc<UiNode>,
+    },
+    /// A tool window went away (unregistered, or its plugin stopped).
+    ToolWindowUnregistered {
+        /// The contributing plugin.
+        plugin_id: SharedString,
+        /// The tool window's id within the plugin.
+        tool_window_id: SharedString,
+    },
+    /// A status bar widget was added or updated.
+    StatusWidgetChanged {
+        /// The widget's new state.
+        widget: StatusWidget,
+    },
+    /// A status bar widget went away.
+    StatusWidgetRemoved {
+        /// The contributing plugin.
+        plugin_id: SharedString,
+        /// The widget's id within the plugin.
+        widget_id: SharedString,
+    },
+    /// A plugin asks for a balloon notification.
+    NotificationRequested {
+        /// The requesting plugin.
+        plugin_id: SharedString,
+        /// What to show.
+        notification: Notification,
+    },
+    /// A plugin registered a language server.
+    LspServerRegistered {
+        /// How to start it.
+        config: LspServerConfig,
+    },
+    /// A plugin registered a tree-sitter grammar.
+    GrammarRegistered {
+        /// The grammar.
+        grammar: Grammar,
+    },
+    /// A plugin registered a color scheme fragment.
+    ColorSchemeRegistered {
+        /// The fragment.
+        fragment: ColorSchemeFragment,
+    },
+    /// A plugin stopped; drop all its language contributions.
+    LanguageContributionsRemoved {
+        /// The stopped plugin.
+        plugin_id: SharedString,
+    },
+    /// A plugin changed one of its own settings.
+    SettingChanged {
+        /// The plugin.
+        plugin_id: SharedString,
+        /// The changed key.
+        key: SharedString,
+    },
+    /// A plugin logged a line (also forwarded to the `log` crate).
+    Log {
+        /// The plugin.
+        plugin_id: SharedString,
+        /// Severity.
+        level: LogLevel,
+        /// The line.
+        message: SharedString,
+    },
+}
+
+struct PluginEntry {
+    info: PluginInfo,
+    /// Identifies the current activation; messages from older ones are stale.
+    generation: u64,
+    handle: Option<InstanceHandle>,
+    settings: Arc<SettingsStore>,
+    actions: Vec<ActionId>,
+    tool_windows: IndexMap<SharedString, ToolWindow>,
+    status_widgets: IndexMap<SharedString, StatusWidget>,
+    lsp_servers: Vec<LspServerConfig>,
+    grammars: Vec<Grammar>,
+    color_schemes: Vec<ColorSchemeFragment>,
+}
+
+/// Discovers, runs and supervises plugins, and holds everything they
+/// contribute.
+///
+/// Create it once with `cx.new(|cx| PluginManager::new(config, cx))` after
+/// `actions::init`. Each enabled plugin runs on its own thread; this entity
+/// receives what plugins ask for, applies it on the UI thread and emits a
+/// [`PluginEvent`]. Nothing here blocks on a plugin.
+pub struct PluginManager {
+    config: PluginHostConfig,
+    engine: Option<PluginEngine>,
+    editor: Rc<dyn EditorHost>,
+    language: Rc<dyn LanguageHost>,
+    plugins: IndexMap<SharedString, PluginEntry>,
+    discovery_errors: Vec<DiscoveryError>,
+    sink: Sink,
+    next_generation: u64,
+    _pump: Task<()>,
+}
+
+impl EventEmitter<PluginEvent> for PluginManager {}
+
+impl PluginManager {
+    /// A manager with no plugins. Call [`discover`](Self::discover) next.
+    pub fn new(config: PluginHostConfig, cx: &mut Context<Self>) -> Self {
+        cx.default_global::<ActionRegistry>();
+        let (outbox, inbox) = async_channel::bounded::<Envelope>(INBOX_CAPACITY);
+        // Plugin threads block here when the UI thread falls behind, which
+        // bounds the queue; the error case is the manager having been dropped.
+        let sink: Sink = Arc::new(move |envelope| {
+            let _ = outbox.send_blocking(envelope);
+        });
+        let pump = cx.spawn(async move |this, cx| {
+            while let Ok(envelope) = inbox.recv().await {
+                let alive = this.update(cx, |this, cx| this.handle_envelope(envelope, cx));
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            config,
+            engine: None,
+            editor: Rc::new(NoEditorHost),
+            language: Rc::new(NoLanguageHost),
+            plugins: IndexMap::new(),
+            discovery_errors: Vec::new(),
+            sink,
+            next_generation: 1,
+            _pump: pump,
+        }
+    }
+
+    /// Installs the application's editor bridge.
+    pub fn set_editor_host(&mut self, editor: Rc<dyn EditorHost>) {
+        self.editor = editor;
+    }
+
+    /// Installs the application's language bridge.
+    pub fn set_language_host(&mut self, language: Rc<dyn LanguageHost>) {
+        self.language = language;
+    }
+
+    /// Sets the project root granted to plugins enabled from now on.
+    pub fn set_project_root(&mut self, root: Option<PathBuf>) {
+        self.config.project_root = root;
+    }
+
+    /// Grants or revokes the `process` capability for one plugin. Takes
+    /// effect the next time the plugin is enabled.
+    pub fn set_process_granted(&mut self, plugin_id: &str, granted: bool) {
+        if granted {
+            self.config.process_grants.insert(plugin_id.to_owned());
+        } else {
+            self.config.process_grants.remove(plugin_id);
+        }
+    }
+
+    /// The configuration in effect.
+    pub fn config(&self) -> &PluginHostConfig {
+        &self.config
+    }
+
+    /// Scans the plugins directory and the dev directories for packages.
+    /// New plugins are added as [`PluginStatus::Disabled`]; manifests of
+    /// plugins that are not running are refreshed. Broken packages are
+    /// listed by [`discovery_errors`](Self::discovery_errors).
+    pub fn discover(&mut self, cx: &mut Context<Self>) {
+        let mut dirs = self.config.dev_dirs.clone();
+        if let Some(plugins_dir) = &self.config.plugins_dir
+            && let Ok(entries) = std::fs::read_dir(plugins_dir)
+        {
+            let mut found: Vec<PathBuf> = entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.join(MANIFEST_FILE_NAME).is_file())
+                .collect();
+            found.sort();
+            dirs.extend(found);
+        }
+
+        self.discovery_errors.clear();
+        for dir in dirs {
+            if let Err(error) = self.register_dir(&dir) {
+                log::warn!("skipping plugin package {}: {error}", dir.display());
+                self.discovery_errors.push(DiscoveryError { dir, error });
+            }
+        }
+        cx.emit(PluginEvent::PluginsChanged);
+        cx.notify();
+    }
+
+    /// Registers one package directory, returning the plugin's id.
+    pub fn add_plugin_dir(
+        &mut self,
+        dir: &Path,
+        cx: &mut Context<Self>,
+    ) -> Result<SharedString, PluginError> {
+        let id = self.register_dir(dir)?;
+        cx.emit(PluginEvent::PluginsChanged);
+        cx.notify();
+        Ok(id)
+    }
+
+    fn register_dir(&mut self, dir: &Path) -> Result<SharedString, PluginError> {
+        let manifest = PluginManifest::load(dir)?;
+        let id = SharedString::from(manifest.id().to_owned());
+        if let Some(entry) = self.plugins.get_mut(&id) {
+            if entry.info.dir != dir {
+                return Err(PluginError::DuplicateId {
+                    id: id.to_string(),
+                    existing: entry.info.dir.clone(),
+                });
+            }
+            if !entry.info.is_enabled() {
+                entry.info.manifest = Arc::new(manifest);
+            }
+            return Ok(id);
+        }
+        let settings_path = self
+            .config
+            .settings_dir
+            .as_ref()
+            .map(|settings_dir| settings_dir.join(format!("{id}.json")));
+        self.plugins.insert(
+            id.clone(),
+            PluginEntry {
+                info: PluginInfo {
+                    manifest: Arc::new(manifest),
+                    dir: dir.to_path_buf(),
+                    status: PluginStatus::Disabled,
+                },
+                generation: 0,
+                handle: None,
+                settings: Arc::new(SettingsStore::open(settings_path)),
+                actions: Vec::new(),
+                tool_windows: IndexMap::new(),
+                status_widgets: IndexMap::new(),
+                lsp_servers: Vec::new(),
+                grammars: Vec::new(),
+                color_schemes: Vec::new(),
+            },
+        );
+        Ok(id)
+    }
+
+    /// Starts a plugin. Returns at once: the plugin is
+    /// [`PluginStatus::Loading`] until its thread reports back, then
+    /// `Active` or `Failed` (watch [`PluginEvent::StatusChanged`]).
+    pub fn enable(&mut self, plugin_id: &str, cx: &mut Context<Self>) -> Result<(), PluginError> {
+        let entry = self
+            .plugins
+            .get(plugin_id)
+            .ok_or_else(|| PluginError::UnknownPlugin(plugin_id.to_owned()))?;
+        if entry.info.is_enabled() {
+            return Ok(());
+        }
+        let generation = self.next_generation;
+        self.next_generation += 1;
+
+        let started = self.instance_spec(entry, generation).and_then(|spec| {
+            if self.engine.is_none() {
+                let engine = PluginEngine::new().map_err(|error| format!("{error:#}"))?;
+                self.engine = Some(engine);
+            }
+            let engine = self.engine.as_ref().expect("engine was just created");
+            spawn_instance(engine, spec, self.sink.clone()).map_err(|error| error.to_string())
+        });
+
+        let entry = self.plugins.get_mut(plugin_id).expect("looked up above");
+        entry.generation = generation;
+        let (status, result) = match started {
+            Ok(handle) => {
+                entry.handle = Some(handle);
+                (PluginStatus::Loading, Ok(()))
+            }
+            Err(message) => (
+                PluginStatus::Failed(message.clone().into()),
+                Err(PluginError::Runtime(message)),
+            ),
+        };
+        self.set_status(plugin_id, status, cx);
+        result
+    }
+
+    /// Starts every plugin that is not running.
+    pub fn enable_all(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<SharedString> = self.plugins.keys().cloned().collect();
+        for id in ids {
+            if let Err(error) = self.enable(&id, cx) {
+                log::error!("cannot enable plugin {id}: {error}");
+            }
+        }
+    }
+
+    /// Stops a plugin and removes everything it contributed. Its
+    /// `deactivate` export runs on the plugin thread; this does not wait.
+    pub fn disable(&mut self, plugin_id: &str, cx: &mut Context<Self>) -> Result<(), PluginError> {
+        if !self.plugins.contains_key(plugin_id) {
+            return Err(PluginError::UnknownPlugin(plugin_id.to_owned()));
+        }
+        self.stop(plugin_id, PluginStatus::Disabled, cx);
+        Ok(())
+    }
+
+    /// Disables a plugin and forgets it. The package stays on disk.
+    pub fn unload(&mut self, plugin_id: &str, cx: &mut Context<Self>) -> Result<(), PluginError> {
+        self.disable(plugin_id, cx)?;
+        self.plugins.shift_remove(plugin_id);
+        cx.emit(PluginEvent::PluginsChanged);
+        cx.notify();
+        Ok(())
+    }
+
+    /// Disables a plugin, re-reads its manifest and component, and enables
+    /// it again. For plugin development.
+    pub fn reload(&mut self, plugin_id: &str, cx: &mut Context<Self>) -> Result<(), PluginError> {
+        self.disable(plugin_id, cx)?;
+        let entry = self.plugins.get_mut(plugin_id).expect("disable found it");
+        match PluginManifest::load(&entry.info.dir) {
+            Ok(manifest) if manifest.id() == plugin_id => entry.info.manifest = Arc::new(manifest),
+            Ok(manifest) => {
+                let error = ManifestError::InvalidId(manifest.id().to_owned());
+                return Err(self.fail(plugin_id, error.into(), cx));
+            }
+            Err(error) => return Err(self.fail(plugin_id, error.into(), cx)),
+        }
+        self.enable(plugin_id, cx)
+    }
+
+    fn fail(&mut self, plugin_id: &str, error: PluginError, cx: &mut Context<Self>) -> PluginError {
+        self.set_status(
+            plugin_id,
+            PluginStatus::Failed(error.to_string().into()),
+            cx,
+        );
+        error
+    }
+
+    /// Every known plugin, in discovery order.
+    pub fn plugins(&self) -> impl Iterator<Item = &PluginInfo> {
+        self.plugins.values().map(|entry| &entry.info)
+    }
+
+    /// One plugin by id.
+    pub fn plugin(&self, plugin_id: &str) -> Option<&PluginInfo> {
+        self.plugins.get(plugin_id).map(|entry| &entry.info)
+    }
+
+    /// Packages the last [`discover`](Self::discover) could not register.
+    pub fn discovery_errors(&self) -> &[DiscoveryError] {
+        &self.discovery_errors
+    }
+
+    /// Every tool window contributed by running plugins.
+    pub fn tool_windows(&self) -> impl Iterator<Item = &ToolWindow> {
+        self.plugins
+            .values()
+            .flat_map(|entry| entry.tool_windows.values())
+    }
+
+    /// One tool window by plugin and id.
+    pub fn tool_window(&self, plugin_id: &str, tool_window_id: &str) -> Option<&ToolWindow> {
+        self.plugins
+            .get(plugin_id)?
+            .tool_windows
+            .get(tool_window_id)
+    }
+
+    /// Every status bar widget contributed by running plugins.
+    pub fn status_widgets(&self) -> impl Iterator<Item = &StatusWidget> {
+        self.plugins
+            .values()
+            .flat_map(|entry| entry.status_widgets.values())
+    }
+
+    /// Every language server contributed by running plugins.
+    pub fn lsp_servers(&self) -> impl Iterator<Item = &LspServerConfig> {
+        self.plugins.values().flat_map(|entry| &entry.lsp_servers)
+    }
+
+    /// Every grammar contributed by running plugins.
+    pub fn grammars(&self) -> impl Iterator<Item = &Grammar> {
+        self.plugins.values().flat_map(|entry| &entry.grammars)
+    }
+
+    /// Every color scheme fragment contributed by running plugins.
+    pub fn color_schemes(&self) -> impl Iterator<Item = &ColorSchemeFragment> {
+        self.plugins.values().flat_map(|entry| &entry.color_schemes)
+    }
+
+    /// The plugin that registered an action, if a plugin did.
+    pub fn action_owner(&self, action_id: &str) -> Option<&SharedString> {
+        self.plugins.iter().find_map(|(id, entry)| {
+            entry
+                .actions
+                .iter()
+                .any(|action| action.as_str() == action_id)
+                .then_some(id)
+        })
+    }
+
+    /// Reports user input on a tool window node to its plugin. Call this
+    /// from the rendered content's listeners. Returns `false` when the
+    /// plugin is not running.
+    pub fn dispatch_ui_event(
+        &self,
+        plugin_id: &str,
+        tool_window_id: &str,
+        node_id: &str,
+        event: UiEvent,
+    ) -> bool {
+        self.send(
+            plugin_id,
+            Command::UiEvent {
+                tool_window_id: tool_window_id.to_owned(),
+                node_id: node_id.to_owned(),
+                event,
+            },
+        )
+    }
+
+    /// Calls a plugin's `on-action`. The [`ActionRegistry`] handlers of
+    /// plugin actions end up here. Returns `false` when the plugin is not
+    /// running.
+    pub fn run_plugin_action(&self, plugin_id: &str, action_id: &str) -> bool {
+        self.send(plugin_id, Command::Action(action_id.to_owned()))
+    }
+
+    fn send(&self, plugin_id: &str, command: Command) -> bool {
+        self.plugins
+            .get(plugin_id)
+            .and_then(|entry| entry.handle.as_ref())
+            .is_some_and(|handle| handle.send(command))
+    }
+
+    /// One setting of a plugin.
+    pub fn setting(&self, plugin_id: &str, key: &str) -> Option<serde_json::Value> {
+        self.plugins.get(plugin_id)?.settings.get(key)
+    }
+
+    /// The keys of a plugin's settings, sorted.
+    pub fn setting_keys(&self, plugin_id: &str) -> Vec<String> {
+        self.plugins
+            .get(plugin_id)
+            .map(|entry| entry.settings.keys())
+            .unwrap_or_default()
+    }
+
+    /// Changes (`Some`) or removes (`None`) a setting of a plugin, and tells
+    /// the plugin through `on-settings-changed` if it is running.
+    pub fn set_setting(
+        &mut self,
+        plugin_id: &str,
+        key: &str,
+        value: Option<serde_json::Value>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), PluginError> {
+        let entry = self
+            .plugins
+            .get(plugin_id)
+            .ok_or_else(|| PluginError::UnknownPlugin(plugin_id.to_owned()))?;
+        let json = value.as_ref().map(|value| value.to_string());
+        let changed = match value {
+            Some(value) => entry.settings.set(key, value),
+            None => entry.settings.remove(key),
+        };
+        if changed {
+            if let Some(handle) = &entry.handle {
+                handle.send(Command::SettingsChanged {
+                    key: key.to_owned(),
+                    value: json,
+                });
+            }
+            cx.emit(PluginEvent::SettingChanged {
+                plugin_id: entry.info.id().to_owned().into(),
+                key: key.to_owned().into(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Decides what the plugin is granted and where its files are.
+    fn instance_spec(&self, entry: &PluginEntry, generation: u64) -> Result<InstanceSpec, String> {
+        let manifest = &entry.info.manifest;
+        let requested = manifest.capabilities();
+        let mount = |kind, access, path: &Path| {
+            GrantedRoot::new(kind, access, path)
+                .map_err(|error| format!("cannot open {}: {error}", path.display()))
+        };
+
+        // The package itself is always readable: grammars and queries live there.
+        let package = mount(FsRootKind::Plugin, FsAccess::Read, &entry.info.dir)?;
+        let package_dir = package.host_path.clone();
+        let mut roots = vec![package];
+        for request in requested.fs() {
+            match request.root() {
+                FsRootKind::Project => {
+                    if let Some(project_root) = &self.config.project_root {
+                        roots.push(mount(FsRootKind::Project, request.access(), project_root)?);
+                    }
+                }
+                FsRootKind::Data => {
+                    if let Some(data_dir) = &self.config.data_dir {
+                        let dir = data_dir.join(manifest.id());
+                        std::fs::create_dir_all(&dir)
+                            .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+                        roots.push(mount(FsRootKind::Data, request.access(), &dir)?);
+                    }
+                }
+                FsRootKind::Plugin => {}
+            }
+        }
+
+        Ok(InstanceSpec {
+            plugin_id: manifest.id().to_owned().into(),
+            version: manifest.version().to_string(),
+            generation,
+            component_path: package_dir.join(manifest.component()),
+            package_dir,
+            roots,
+            editor: requested.editor(),
+            process: requested.wants_process()
+                && self.config.process_grants.contains(manifest.id()),
+            process_cwd: self.config.project_root.clone(),
+            settings: entry.settings.clone(),
+            limits: self.config.limits.clone(),
+        })
+    }
+
+    fn set_status(&mut self, plugin_id: &str, status: PluginStatus, cx: &mut Context<Self>) {
+        let Some(entry) = self.plugins.get_mut(plugin_id) else {
+            return;
+        };
+        if entry.info.status == status {
+            return;
+        }
+        entry.info.status = status.clone();
+        cx.emit(PluginEvent::StatusChanged {
+            plugin_id: entry.info.id().to_owned().into(),
+            status,
+        });
+        cx.notify();
+    }
+
+    /// Ends the current activation: drops the thread handle, retires the
+    /// generation so late messages are ignored, and removes contributions.
+    fn stop(&mut self, plugin_id: &str, status: PluginStatus, cx: &mut Context<Self>) {
+        let Some((_, id, entry)) = self.plugins.get_full_mut(plugin_id) else {
+            return;
+        };
+        let plugin_id = id.clone();
+        entry.handle = None;
+        entry.generation = 0;
+
+        for action_id in std::mem::take(&mut entry.actions) {
+            ActionRegistry::global_mut(cx).unregister(action_id.as_str());
+            cx.emit(PluginEvent::ActionUnregistered {
+                plugin_id: plugin_id.clone(),
+                action_id,
+            });
+        }
+        for (tool_window_id, _) in std::mem::take(&mut entry.tool_windows) {
+            cx.emit(PluginEvent::ToolWindowUnregistered {
+                plugin_id: plugin_id.clone(),
+                tool_window_id,
+            });
+        }
+        for (widget_id, _) in std::mem::take(&mut entry.status_widgets) {
+            cx.emit(PluginEvent::StatusWidgetRemoved {
+                plugin_id: plugin_id.clone(),
+                widget_id,
+            });
+        }
+        let had_language = !entry.lsp_servers.is_empty()
+            || !entry.grammars.is_empty()
+            || !entry.color_schemes.is_empty();
+        entry.lsp_servers.clear();
+        entry.grammars.clear();
+        entry.color_schemes.clear();
+        if had_language {
+            self.language.clone().contributions_removed(&plugin_id, cx);
+            cx.emit(PluginEvent::LanguageContributionsRemoved {
+                plugin_id: plugin_id.clone(),
+            });
+        }
+        self.set_status(&plugin_id, status, cx);
+        cx.notify();
+    }
+
+    fn handle_envelope(&mut self, envelope: Envelope, cx: &mut Context<Self>) {
+        let Envelope {
+            plugin_id,
+            generation,
+            message,
+        } = envelope;
+        // A message from an activation that was since disabled or reloaded.
+        // Dropping a request drops its reply channel, which unblocks the
+        // plugin thread with an error.
+        if self
+            .plugins
+            .get(&plugin_id)
+            .is_none_or(|entry| entry.generation != generation)
+        {
+            return;
+        }
+        match message {
+            Message::Activated => self.set_status(&plugin_id, PluginStatus::Active, cx),
+            Message::Stopped(None) => self.stop(&plugin_id, PluginStatus::Disabled, cx),
+            Message::Stopped(Some(reason)) => {
+                log::error!("plugin {plugin_id} was disabled: {reason}");
+                self.stop(&plugin_id, PluginStatus::Failed(reason.into()), cx);
+            }
+            Message::Effect(effect) => self.apply_effect(plugin_id, effect, cx),
+            Message::Request(request) => self.answer(plugin_id, request, cx),
+        }
+    }
+
+    fn apply_effect(&mut self, plugin_id: SharedString, effect: Effect, cx: &mut Context<Self>) {
+        let Some(entry) = self.plugins.get_mut(&plugin_id) else {
+            return;
+        };
+        match effect {
+            Effect::Log(level, message) => {
+                let log_level = match level {
+                    LogLevel::Trace => log::Level::Trace,
+                    LogLevel::Debug => log::Level::Debug,
+                    LogLevel::Info => log::Level::Info,
+                    LogLevel::Warn => log::Level::Warn,
+                    LogLevel::Error => log::Level::Error,
+                };
+                log::log!(target: "plugin", log_level, "[{plugin_id}] {message}");
+                cx.emit(PluginEvent::Log {
+                    plugin_id,
+                    level,
+                    message: message.into(),
+                });
+            }
+            Effect::ActionUnregistered(id) => {
+                entry.actions.retain(|action| action.as_str() != id);
+                ActionRegistry::global_mut(cx).unregister(&id);
+                cx.emit(PluginEvent::ActionUnregistered {
+                    plugin_id,
+                    action_id: ActionId::from(id),
+                });
+            }
+            Effect::RunAction(id) => self.run_action_for_plugin(&id, cx),
+            Effect::Notify(notification) => cx.emit(PluginEvent::NotificationRequested {
+                plugin_id,
+                notification,
+            }),
+            Effect::ToolWindowRegistered(tool_window) => {
+                entry
+                    .tool_windows
+                    .insert(tool_window.id().clone(), tool_window.clone());
+                cx.emit(PluginEvent::ToolWindowRegistered { tool_window });
+                cx.notify();
+            }
+            Effect::ToolWindowContent { id, content } => {
+                if let Some(tool_window) = entry.tool_windows.get_mut(id.as_str()) {
+                    tool_window.set_content(content.clone());
+                    cx.emit(PluginEvent::ToolWindowContentChanged {
+                        plugin_id,
+                        tool_window_id: id.into(),
+                        content,
+                    });
+                    cx.notify();
+                }
+            }
+            Effect::ToolWindowUnregistered(id) => {
+                if entry.tool_windows.shift_remove(id.as_str()).is_some() {
+                    cx.emit(PluginEvent::ToolWindowUnregistered {
+                        plugin_id,
+                        tool_window_id: id.into(),
+                    });
+                    cx.notify();
+                }
+            }
+            Effect::StatusWidgetSet(widget) => {
+                entry
+                    .status_widgets
+                    .insert(widget.id().clone(), widget.clone());
+                cx.emit(PluginEvent::StatusWidgetChanged { widget });
+                cx.notify();
+            }
+            Effect::StatusWidgetRemoved(id) => {
+                if entry.status_widgets.shift_remove(id.as_str()).is_some() {
+                    cx.emit(PluginEvent::StatusWidgetRemoved {
+                        plugin_id,
+                        widget_id: id.into(),
+                    });
+                    cx.notify();
+                }
+            }
+            Effect::LspServer(config) => {
+                entry.lsp_servers.push(config.clone());
+                self.language.clone().lsp_server_registered(&config, cx);
+                cx.emit(PluginEvent::LspServerRegistered { config });
+            }
+            Effect::Grammar(grammar) => {
+                entry.grammars.push(grammar.clone());
+                self.language.clone().grammar_registered(&grammar, cx);
+                cx.emit(PluginEvent::GrammarRegistered { grammar });
+            }
+            Effect::ColorScheme(fragment) => {
+                entry.color_schemes.push(fragment.clone());
+                self.language.clone().color_scheme_registered(&fragment, cx);
+                cx.emit(PluginEvent::ColorSchemeRegistered { fragment });
+            }
+            Effect::SettingChanged(key) => cx.emit(PluginEvent::SettingChanged {
+                plugin_id,
+                key: key.into(),
+            }),
+        }
+    }
+
+    /// A plugin asked to run an action by id.
+    fn run_action_for_plugin(&mut self, action_id: &str, cx: &mut Context<Self>) {
+        // Plugin actions need no window; route them directly.
+        if let Some(owner) = self.action_owner(action_id).cloned() {
+            self.run_plugin_action(&owner, action_id);
+            return;
+        }
+        // IDE actions run in a window, and after this update: their handlers
+        // may want to read this entity.
+        let action_id = action_id.to_owned();
+        cx.defer(move |cx| {
+            let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
+                log::warn!("a plugin asked to run `{action_id}`, but no window is open");
+                return;
+            };
+            let ran = window.update(cx, |_, window, cx| {
+                actions::run_action(&action_id, window, cx)
+            });
+            if !matches!(ran, Ok(true)) {
+                log::warn!("a plugin asked to run the unknown action `{action_id}`");
+            }
+        });
+    }
+
+    fn answer(&mut self, plugin_id: SharedString, request: Request, cx: &mut Context<Self>) {
+        let editor = self.editor.clone();
+        // A failed send means the plugin thread gave up waiting; nothing to do.
+        match request {
+            Request::RegisterAction { spec, reply } => {
+                let _ = reply.send(self.register_action(plugin_id, spec, cx));
+            }
+            Request::ActiveDocument { reply } => {
+                let _ = reply.send(Ok(editor.active_document(cx)));
+            }
+            Request::ReadText {
+                document,
+                range,
+                reply,
+            } => {
+                let _ = reply.send(match range {
+                    Some(range) => editor.read_range(&document, range, cx),
+                    None => editor.read_text(&document, cx),
+                });
+            }
+            Request::Selections { document, reply } => {
+                let _ = reply.send(editor.selections(&document, cx));
+            }
+            Request::ApplyEdits {
+                document,
+                edits,
+                reply,
+            } => {
+                let _ = reply.send(editor.apply_edits(&document, &edits, cx));
+            }
+            Request::OpenFile {
+                document,
+                position,
+                reply,
+            } => {
+                let _ = reply.send(editor.open_file(&document, position, cx));
+            }
+        }
+    }
+
+    fn register_action(
+        &mut self,
+        plugin_id: SharedString,
+        spec: actions::ActionSpec,
+        cx: &mut Context<Self>,
+    ) -> Result<(), HostError> {
+        let action_id = spec.id().clone();
+        let registry = ActionRegistry::global(cx);
+        if registry.spec(action_id.as_str()).is_some() || registry.has_handler(action_id.as_str()) {
+            return Err(HostError::InvalidArgument(format!(
+                "the action id `{action_id}` is already taken"
+            )));
+        }
+        let manager = cx.weak_entity();
+        let handler_plugin = plugin_id.clone();
+        let handler_action = action_id.clone();
+        let registry = ActionRegistry::global_mut(cx);
+        registry.register(spec);
+        registry.on_run(action_id.clone(), move |_window, cx| {
+            if let Some(manager) = manager.upgrade() {
+                manager
+                    .read(cx)
+                    .run_plugin_action(&handler_plugin, handler_action.as_str());
+            }
+        });
+        if let Some(entry) = self.plugins.get_mut(&plugin_id) {
+            entry.actions.push(action_id.clone());
+        }
+        cx.emit(PluginEvent::ActionRegistered {
+            plugin_id,
+            action_id,
+        });
+        Ok(())
+    }
+}

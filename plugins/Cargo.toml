@@ -1,0 +1,23 @@
+# Sample and test plugins. This is its own workspace, separate from the IDE's:
+# its members build for wasm32-wasip2 only.
+#
+#   cargo build --manifest-path plugins/hello-toolwindow/Cargo.toml --target wasm32-wasip2 --release
+#
+# The component lands in plugins/target/wasm32-wasip2/release/<name>.wasm.
+[workspace]
+resolver = "3"
+members = ["hello-toolwindow", "lang-rust", "test-probe"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+plugin-sdk = { path = "../crates/plugin-sdk" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

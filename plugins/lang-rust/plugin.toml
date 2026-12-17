@@ -1,0 +1,8 @@
+id = "lang-rust"
+name = "Rust"
+version = "0.1.0"
+description = "Rust language support through rust-analyzer."
+authors = ["Intelicraft contributors"]
+license = "MIT OR Apache-2.0"
+component = "plugin.wasm"
+api = "0.1"

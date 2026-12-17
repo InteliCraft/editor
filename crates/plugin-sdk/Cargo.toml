@@ -1,0 +1,10 @@
+[package]
+name = "plugin-sdk"
+description = "Guest-side SDK for writing Intelicraft WebAssembly plugins in Rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+wit-bindgen = "0.64"

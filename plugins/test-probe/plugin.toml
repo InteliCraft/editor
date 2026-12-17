@@ -1,0 +1,15 @@
+id = "test-probe"
+name = "Test Probe"
+version = "0.1.0"
+description = "Misbehaves on request; used by the plugin-host sandbox tests."
+authors = ["Intelicraft contributors"]
+license = "MIT OR Apache-2.0"
+component = "plugin.wasm"
+api = "0.1"
+
+[capabilities]
+editor = "read"
+
+[[capabilities.fs]]
+root = "project"
+access = "read"
