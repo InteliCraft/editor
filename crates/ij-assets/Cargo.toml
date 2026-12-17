@@ -1,0 +1,17 @@
+[package]
+name = "ij-assets"
+description = "IntelliJ New UI icons, fonts and asset source for Intelicraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+anyhow.workspace = true
+rust-embed = { version = "8.14", features = ["debug-embed", "include-exclude"] }
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+ttf-parser = "0.25"
