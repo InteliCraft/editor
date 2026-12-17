@@ -25,3 +25,8 @@ JetBrains s.r.o.
 tests/visual/reference/ and tests/visual/ij-look/ hold screenshots of IntelliJ
 IDEA Community (Apache-2.0) with the product logo removed, used only as visual
 references for automated comparison.
+
+The terminal links libghostty-vt from Ghostty (https://ghostty.org),
+Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors, MIT licence,
+built from the pinned libghostty-vt 1.0.1 source release through the
+ghostty-vt / ghostty-vt-sys crates (Apache-2.0).

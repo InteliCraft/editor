@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+[env]
+# Zig for building libghostty-vt (the terminal); installed by
+# `cargo xtask setup-zig`. See docs/terminal.md.
+ZIG = { value = ".cache/zig/zig", relative = true }
