@@ -1,0 +1,23 @@
+[package]
+name = "ij-theme"
+description = "IntelliJ theme and editor color scheme loader, typed design tokens, and GPUI Kit projection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ij_theme"
+path = "src/lib.rs"
+
+[dependencies]
+gpui-kit.workspace = true
+anyhow.workspace = true
+# `preserve_order` keeps the theme `ui` object in file order. IntelliJ applies
+# `*` wildcard keys in map order, so the order is part of the semantics.
+serde_json = { workspace = true, features = ["preserve_order"] }
+quick-xml = "0.41"
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

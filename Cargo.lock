@@ -163,6 +163,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "actions"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui-kit",
+ "indexmap",
+ "quick-xml",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "addr2line"
 version = "0.27.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3660,6 +3673,26 @@ dependencies = [
  "same-file",
  "walkdir",
  "winapi-util",
+]
+
+[[package]]
+name = "ij-assets"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui-kit",
+ "rust-embed",
+ "ttf-parser",
+]
+
+[[package]]
+name = "ij-theme"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui-kit",
+ "quick-xml",
+ "serde_json",
 ]
 
 [[package]]
