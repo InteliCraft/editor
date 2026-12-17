@@ -1,0 +1,34 @@
+//! The Intelicraft code editor: IntelliJ IDEA's editor look and behavior on
+//! the gpui-base editing engine.
+//!
+//! - [`FileEditor`] is the view a workspace tab hosts: it loads and saves a
+//!   file, tracks the dirty state, and emits [`FileEditorEvent`]s for the tab
+//!   marker, the status bar and the breadcrumbs.
+//! - Highlighting is driven by the active IntelliJ editor color scheme:
+//!   tree-sitter captures and LSP semantic token types map to IntelliJ's
+//!   `DefaultLanguageHighlighterColors` keys ([`highlight`]).
+//! - Call [`init`] once at startup, after `ij_theme::init`.
+
+mod document;
+mod file_editor;
+mod grammar;
+mod gutter;
+pub mod highlight;
+mod inspection;
+mod languages;
+mod style;
+mod syntax;
+
+pub use document::{LineSeparator, TextDocument};
+pub use file_editor::{FileEditor, FileEditorEvent, LoadState};
+pub use gutter::Breakpoints;
+pub use inspection::{InspectionWidget, ProblemCounts};
+pub use languages::{PLAIN_TEXT, builtin_languages, grammar_for, language_for_path};
+pub use style::{EditorLook, EditorMetrics, LineNumbers, SeverityLook};
+pub use syntax::{Breadcrumb, BreadcrumbKind};
+
+/// Registers the built-in languages and the editor's grammar refinements.
+/// Call once, after `gpui_kit::init`.
+pub fn init(cx: &mut gpui_kit::App) {
+    languages::register_builtin_languages(cx);
+}

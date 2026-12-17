@@ -1,0 +1,302 @@
+//! GPUI tests of `FileEditor`: typing, dirty tracking, caret events, file
+//! loading and saving, language detection, and gutter clicks.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use editor::{FileEditor, FileEditorEvent, LineSeparator, LoadState};
+use gpui_kit::base::input::{GutterColumn, InputHitArea};
+use gpui_kit::{Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext, point, px};
+
+fn setup(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        ij_theme::init(cx);
+        editor::init(cx);
+    });
+}
+
+/// A unique scratch directory under the system temp dir.
+fn scratch_dir(name: &str) -> PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("intelicraft-editor-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn record(
+    editor: &Entity<FileEditor>,
+    cx: &mut VisualTestContext,
+) -> Rc<RefCell<Vec<FileEditorEvent>>> {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(editor, move |_, event: &FileEditorEvent, _| {
+            sink.borrow_mut().push(event.clone());
+        })
+        .detach();
+    });
+    events
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn typing_marks_the_editor_dirty_and_moves_the_caret(cx: &mut TestAppContext) {
+    setup(cx);
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        FileEditor::from_text(Some("src/main.rs".into()), "fn main() {}\n", window, cx)
+    });
+    let events = record(&editor, cx);
+    draw(cx);
+    cx.update(|window, cx| {
+        let focus = editor.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    assert!(!editor.read_with(cx, |editor, _| editor.is_dirty()));
+
+    cx.simulate_input("let");
+    cx.run_until_parked();
+
+    assert!(editor.read_with(cx, |editor, _| editor.is_dirty()));
+    let events = events.borrow();
+    assert!(events.contains(&FileEditorEvent::DirtyChanged { dirty: true }));
+    assert!(events.contains(&FileEditorEvent::CaretMoved { line: 1, column: 4 }));
+    // Typing the dirty marker on only once.
+    let dirty_events = events
+        .iter()
+        .filter(|event| matches!(event, FileEditorEvent::DirtyChanged { .. }))
+        .count();
+    assert_eq!(dirty_events, 1);
+}
+
+#[gpui_kit::test]
+fn editing_back_to_the_saved_text_clears_the_dirty_marker(cx: &mut TestAppContext) {
+    setup(cx);
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        FileEditor::from_text(Some("notes.md".into()), "# Notes\n", window, cx)
+    });
+    let events = record(&editor, cx);
+    let state = editor.read_with(cx, |editor, _| editor.editor_state().clone());
+    cx.update(|window, cx| {
+        state.update(cx, |state, cx| {
+            state.set_selected_range(0..0, cx);
+            state.insert("x", window, cx);
+        });
+    });
+    assert!(editor.read_with(cx, |editor, _| editor.is_dirty()));
+    cx.update(|window, cx| {
+        state.update(cx, |state, cx| {
+            state.set_selected_range(0..1, cx);
+            state.replace("", window, cx);
+        });
+    });
+    assert!(!editor.read_with(cx, |editor, _| editor.is_dirty()));
+    let dirty: Vec<_> = events
+        .borrow()
+        .iter()
+        .filter(|event| matches!(event, FileEditorEvent::DirtyChanged { .. }))
+        .cloned()
+        .collect();
+    assert_eq!(
+        dirty,
+        [
+            FileEditorEvent::DirtyChanged { dirty: true },
+            FileEditorEvent::DirtyChanged { dirty: false },
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn opens_and_saves_a_crlf_file(cx: &mut TestAppContext) {
+    setup(cx);
+    let dir = scratch_dir("crlf");
+    let path = dir.join("Cargo.toml");
+    std::fs::write(&path, "[package]\r\nname = \"demo\"\r\n").unwrap();
+
+    let open_path = path.clone();
+    let (editor, cx) =
+        cx.add_window_view(move |window, cx| FileEditor::open(open_path, window, cx));
+    let events = record(&editor, cx);
+    cx.run_until_parked();
+
+    editor.read_with(cx, |editor, cx| {
+        assert_eq!(editor.load_state(), &LoadState::Loaded);
+        assert_eq!(editor.line_separator(), LineSeparator::CrLf);
+        assert_eq!(editor.language().map(|l| l.id().as_str()), Some("toml"));
+        assert_eq!(
+            editor.editor_state().read(cx).text().to_string(),
+            "[package]\nname = \"demo\"\n"
+        );
+    });
+
+    let state = editor.read_with(cx, |editor, _| editor.editor_state().clone());
+    cx.update(|window, cx| {
+        state.update(cx, |state, cx| {
+            let end = state.text().len();
+            state.set_selected_range(end..end, cx);
+            state.insert("version = \"1.0.0\"\n", window, cx);
+        });
+    });
+    assert!(editor.read_with(cx, |editor, _| editor.is_dirty()));
+
+    let save = editor.update(cx, |editor, cx| editor.save(cx));
+    cx.run_until_parked();
+    let saved = std::fs::read(&path).unwrap();
+    assert_eq!(
+        saved,
+        b"[package]\r\nname = \"demo\"\r\nversion = \"1.0.0\"\r\n"
+    );
+    drop(save);
+    assert!(!editor.read_with(cx, |editor, _| editor.is_dirty()));
+    let events = events.borrow();
+    assert!(events.contains(&FileEditorEvent::Saved));
+    assert!(events.contains(&FileEditorEvent::DirtyChanged { dirty: false }));
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[gpui_kit::test]
+fn a_missing_file_fails_to_load(cx: &mut TestAppContext) {
+    setup(cx);
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        FileEditor::open(Path::new("/nonexistent/intelicraft/x.rs"), window, cx)
+    });
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| {
+        assert!(matches!(editor.load_state(), LoadState::Failed(_)));
+    });
+}
+
+#[gpui_kit::test]
+fn detects_languages_from_paths(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(|cx| {
+        let id = |path: &str| {
+            editor::language_for_path(Path::new(path), cx).map(|language| language.id().clone())
+        };
+        assert_eq!(id("src/main.rs").unwrap().as_str(), "rust");
+        assert_eq!(id("Cargo.lock").unwrap().as_str(), "toml");
+        assert_eq!(id("app.tsx").unwrap().as_str(), "tsx");
+        assert_eq!(id("script.py").unwrap().as_str(), "python");
+        assert_eq!(id("Main.java").unwrap().as_str(), "java");
+        assert_eq!(id("pom.xml").unwrap().as_str(), "xml");
+        assert!(id("README").is_none());
+
+        let rust = editor::language_for_path(Path::new("lib.rs"), cx);
+        assert_eq!(editor::grammar_for(rust.as_ref()), "rust");
+        let xml = editor::language_for_path(Path::new("pom.xml"), cx);
+        assert_eq!(editor::grammar_for(xml.as_ref()), editor::PLAIN_TEXT);
+    });
+}
+
+#[gpui_kit::test]
+fn clicking_the_line_numbers_toggles_a_breakpoint(cx: &mut TestAppContext) {
+    setup(cx);
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        FileEditor::from_text(
+            Some("src/lib.rs".into()),
+            "fn one() {}\nfn two() {}\nfn three() {}\n",
+            window,
+            cx,
+        )
+    });
+    draw(cx);
+    let state = editor.read_with(cx, |editor, _| editor.editor_state().clone());
+
+    // Find a point over the line numbers of the second row.
+    let target = cx.update(|_, cx| {
+        let state = state.read(cx);
+        let row = state.row_bounds(1).expect("row 1 is laid out");
+        let y = row.center().y;
+        let left = state.input_bounds().left() - px(200.);
+        (0..400)
+            .map(|dx| point(left + px(dx as f32), y))
+            .find(|position| {
+                state.hit_test(*position).is_some_and(|hit| {
+                    matches!(
+                        hit.area,
+                        InputHitArea::Gutter {
+                            column: Some(GutterColumn::LineNumbers),
+                            ..
+                        }
+                    )
+                })
+            })
+    });
+    let target = target.expect("the line numbers are hit-testable");
+
+    cx.simulate_click(target, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        editor.read_with(cx, |editor, cx| editor.breakpoint_rows(cx)),
+        vec![1]
+    );
+    // The caret stayed on the first row.
+    assert_eq!(editor.read_with(cx, |editor, _| editor.caret()), (1, 1));
+
+    draw(cx);
+    cx.simulate_click(target, Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        editor
+            .read_with(cx, |editor, cx| editor.breakpoint_rows(cx))
+            .is_empty()
+    );
+}
+
+#[gpui_kit::test]
+fn diagnostics_drive_the_problem_counts(cx: &mut TestAppContext) {
+    use gpui_kit::base::input::{Diagnostic, DiagnosticSeverity, Position};
+    setup(cx);
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        FileEditor::from_text(Some("src/lib.rs".into()), "fn a() { b }\n", window, cx)
+    });
+    let events = record(&editor, cx);
+    editor.update(cx, |editor, cx| {
+        editor.set_diagnostics(
+            [
+                Diagnostic::new(Position::new(0, 9)..Position::new(0, 10), "unresolved")
+                    .with_severity(DiagnosticSeverity::Error),
+                Diagnostic::new(Position::new(0, 3)..Position::new(0, 4), "unused")
+                    .with_severity(DiagnosticSeverity::Warning),
+            ],
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let counts = editor.read_with(cx, |editor, _| editor.problems());
+    assert_eq!((counts.errors(), counts.warnings()), (1, 1));
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|event| matches!(event, FileEditorEvent::ProblemsChanged { .. }))
+    );
+}
+
+#[gpui_kit::test]
+fn breadcrumbs_follow_the_caret(cx: &mut TestAppContext) {
+    setup(cx);
+    let text = "struct Store;\n\nimpl Store {\n    fn put(&self) {\n        let x = 1;\n    }\n}\n";
+    let (editor, cx) = cx.add_window_view(move |window, cx| {
+        FileEditor::from_text(Some("src/store.rs".into()), text, window, cx)
+    });
+    draw(cx);
+    let offset = text.find("let x").unwrap();
+    editor.update(cx, |editor, cx| editor.select(offset..offset, cx));
+    let labels: Vec<String> = editor.read_with(cx, |editor, cx| {
+        editor
+            .breadcrumbs(cx)
+            .iter()
+            .map(|crumb| crumb.label().to_string())
+            .collect()
+    });
+    assert_eq!(labels, ["impl Store", "put()"]);
+}

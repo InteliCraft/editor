@@ -1,0 +1,786 @@
+//! [`FileEditor`]: one file open in the IntelliJ-look code editor.
+
+use std::hash::{Hash as _, Hasher as _};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use anyhow::{Context as _, Result, anyhow};
+use gpui_kit::base::input::{
+    Diagnostic, DiagnosticSeverity, Editor, EditorState, FoldPlaceholderRenderer, GutterColumn,
+    InputEditsEvent, InputEvent, InputHitArea, LineDecorationCollection, OverviewRulerDecoration,
+    OverviewRulerDecorationCollection, OverviewRulerLane, RangeDecoration,
+    RangeDecorationCollection, RangeDecorationStyle, Rope, TabSize, TextDecoration,
+    TextDecorationCollection,
+};
+use gpui_kit::component::Theme;
+use gpui_kit::component::input::default_context_menu;
+use gpui_kit::component::native_menu::NativeMenu;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    App, AppContext as _, Bounds, Context, Edges, Entity, EventEmitter, FocusHandle, Focusable,
+    FontFeatures, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription, Task, Window,
+    canvas, div, fill, point, size,
+};
+use ij_assets::EDITOR_FONT_FAMILY;
+use ij_theme::{ActiveIjTheme as _, ij_px};
+use lang_api::{DocumentId, LanguageConfig, SharedLanguageService};
+use lang_lsp::EditorLspAttachment;
+
+use crate::document::{LineSeparator, TextDocument};
+use crate::gutter::{BreakpointProvider, BreakpointRows, Breakpoints};
+use crate::inspection::{InspectionWidget, ProblemCounts};
+use crate::languages;
+use crate::style::{EditorLook, EditorMetrics};
+use crate::syntax::{Breadcrumb, SyntaxTree};
+
+/// What a [`FileEditor`] reports to the views around it: the tab (dirty
+/// marker), the status bar (caret position, problems), the breadcrumbs.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum FileEditorEvent {
+    /// The file finished loading.
+    Loaded,
+    /// The file could not be read or decoded.
+    LoadFailed { message: SharedString },
+    /// The text started or stopped differing from the file on disk.
+    DirtyChanged { dirty: bool },
+    /// The text was written to disk.
+    Saved,
+    /// Writing the file failed.
+    SaveFailed { message: SharedString },
+    /// The caret moved, as the status bar shows it: one-based line and
+    /// column.
+    CaretMoved { line: usize, column: usize },
+    /// The problem counts changed.
+    ProblemsChanged { counts: ProblemCounts },
+    /// A breakpoint was added or removed.
+    BreakpointsChanged,
+}
+
+/// Whether the file's contents are available.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoadState {
+    /// Reading the file in the background.
+    Loading,
+    /// The text is in the editor.
+    Loaded,
+    /// The file could not be opened.
+    Failed(SharedString),
+}
+
+/// One file in the code editor.
+///
+/// The view owns the gpui-base [`EditorState`] and everything IntelliJ adds
+/// around it: scheme-driven highlighting, the gutter with line numbers, fold
+/// markers and breakpoints, diagnostics with the error stripe and the
+/// inspection widget, matched braces, and the right margin.
+pub struct FileEditor {
+    state: Entity<EditorState>,
+    syntax: SyntaxTree,
+    path: Option<PathBuf>,
+    language: Option<LanguageConfig>,
+    document: TextDocument,
+    saved_text: Rope,
+    dirty: bool,
+    load_state: LoadState,
+    caret: (usize, usize),
+    look: EditorLook,
+    breakpoints: Breakpoints,
+    breakpoint_rows: BreakpointRows,
+    problems: ProblemCounts,
+    diagnostics_signature: u64,
+    brace_decorations: TextDecorationCollection,
+    selection_mirror: RangeDecorationCollection,
+    selection: Vec<Range<usize>>,
+    diagnostic_decorations: TextDecorationCollection,
+    error_stripe: OverviewRulerDecorationCollection,
+    _breakpoint_decorations: LineDecorationCollection,
+    lsp: Option<EditorLspAttachment>,
+    _load: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<FileEditorEvent> for FileEditor {}
+
+impl FileEditor {
+    /// An editor for the file at `path`. The file loads in the background;
+    /// [`FileEditorEvent::Loaded`] or [`FileEditorEvent::LoadFailed`] follows.
+    pub fn open(path: impl Into<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let path = path.into();
+        let language = languages::language_for_path(&path, cx);
+        let mut this = Self::build(Some(path.clone()), language, window, cx);
+        this.load_state = LoadState::Loading;
+        this._load = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { TextDocument::read(&path) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| this.finish_load(result, window, cx));
+        }));
+        this
+    }
+
+    /// An editor for text that is already in memory. `path` names the file
+    /// it would be saved to and picks the language; `None` makes it an
+    /// unsaved buffer in plain text.
+    pub fn from_text(
+        path: Option<PathBuf>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let language = path
+            .as_deref()
+            .and_then(|path| languages::language_for_path(path, cx));
+        let mut this = Self::build(path, language, window, cx);
+        this.finish_load(Ok(TextDocument::new(text)), window, cx);
+        this
+    }
+
+    fn build(
+        path: Option<PathBuf>,
+        language: Option<LanguageConfig>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let syntax = SyntaxTree::default();
+        let grammar = languages::grammar_for(language.as_ref()).to_owned();
+        let tab_size = cx.ij_tokens().code_editor().tab_size().max(1) as usize;
+        let state = cx.new(|cx| {
+            let mut state = EditorState::new(window, cx)
+                .language(grammar)
+                .line_number(true)
+                .folding(true)
+                .indent_guides(true)
+                .soft_wrap(false)
+                .show_whitespaces(false)
+                .active_line_only_when_focused(false)
+                .tab_size(TabSize {
+                    tab_size,
+                    hard_tabs: false,
+                })
+                .gutter_order([
+                    GutterColumn::FoldIcons,
+                    GutterColumn::Icons,
+                    GutterColumn::Decorations,
+                    GutterColumn::LineNumbers,
+                ]);
+            state.set_highlighter_factory(syntax.factory(), cx);
+            state.on_context_menu(Rc::new(|_, capabilities, position, window, cx| {
+                default_context_menu(NativeMenu::new(), capabilities).show(position, window, cx);
+            }));
+            state
+        });
+
+        let look = EditorLook::resolve(cx);
+        install_fold_placeholder(&state, &look, &syntax, cx);
+        let breakpoint_rows = BreakpointRows::default();
+        let (
+            breakpoint_decorations,
+            brace_decorations,
+            diagnostic_decorations,
+            selection_mirror,
+            error_stripe,
+        ) = state.update(cx, |state, cx| {
+            (
+                state.create_line_decorations_collection(
+                    Rc::new(BreakpointProvider::new(breakpoint_rows.clone())),
+                    cx,
+                ),
+                state.create_decorations_collection(Vec::new(), cx),
+                state.create_decorations_collection(Vec::new(), cx),
+                state.create_range_decorations_collection(Vec::new(), cx),
+                state.create_overview_ruler_decorations_collection(Vec::new(), cx),
+            )
+        });
+
+        let subscriptions = vec![
+            cx.subscribe(&state, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.update_dirty(cx);
+                }
+            }),
+            cx.subscribe(&state, |this, _, event: &InputEditsEvent, cx| {
+                this.on_edits(event, cx);
+            }),
+            cx.observe(&state, |this, _, cx| this.on_state_changed(cx)),
+            cx.observe_global::<Theme>(|this, cx| this.sync_look(cx)),
+        ];
+
+        Self {
+            state,
+            syntax,
+            path,
+            language,
+            document: TextDocument::new(""),
+            saved_text: Rope::new(),
+            dirty: false,
+            load_state: LoadState::Loaded,
+            caret: (1, 1),
+            look,
+            breakpoints: Breakpoints::default(),
+            breakpoint_rows,
+            problems: ProblemCounts::default(),
+            diagnostics_signature: 0,
+            brace_decorations,
+            selection_mirror,
+            selection: Vec::new(),
+            diagnostic_decorations,
+            error_stripe,
+            _breakpoint_decorations: breakpoint_decorations,
+            lsp: None,
+            _load: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn finish_load(
+        &mut self,
+        result: Result<TextDocument>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(document) => {
+                let text = document.text().to_owned();
+                self.state
+                    .update(cx, |state, cx| state.set_value(text, window, cx));
+                self.saved_text = self.state.read(cx).text().clone();
+                self.document = document;
+                self.load_state = LoadState::Loaded;
+                self.update_dirty(cx);
+                cx.emit(FileEditorEvent::Loaded);
+            }
+            Err(error) => {
+                let message: SharedString = format!("{error:#}").into();
+                self.load_state = LoadState::Failed(message.clone());
+                cx.emit(FileEditorEvent::LoadFailed { message });
+            }
+        }
+        cx.notify();
+    }
+
+    /// The engine state: text, selections, folding, LSP providers.
+    pub fn editor_state(&self) -> &Entity<EditorState> {
+        &self.state
+    }
+
+    /// The file path, `None` for an unsaved buffer.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// The file name, as the editor tab shows it.
+    pub fn title(&self) -> SharedString {
+        self.path
+            .as_deref()
+            .and_then(Path::file_name)
+            .map(|name| name.to_string_lossy().into_owned().into())
+            .unwrap_or_else(|| "untitled".into())
+    }
+
+    /// The file's language, if a registered language claims it.
+    pub fn language(&self) -> Option<&LanguageConfig> {
+        self.language.as_ref()
+    }
+
+    /// Whether the file has finished loading.
+    pub fn load_state(&self) -> &LoadState {
+        &self.load_state
+    }
+
+    /// Whether the text differs from the file on disk.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// The line separator the file is saved with.
+    pub fn line_separator(&self) -> LineSeparator {
+        self.document.separator()
+    }
+
+    /// Changes the separator used on the next save, and marks the file
+    /// modified, as IntelliJ's status bar separator switch does.
+    pub fn set_line_separator(&mut self, separator: LineSeparator, cx: &mut Context<Self>) {
+        if self.document.separator() != separator {
+            self.document.set_separator(separator);
+            // The bytes on disk no longer match.
+            self.saved_text = Rope::new();
+            self.update_dirty(cx);
+        }
+    }
+
+    /// The caret, as the status bar shows it: one-based line and column.
+    pub fn caret(&self) -> (usize, usize) {
+        self.caret
+    }
+
+    /// The problem counts shown by the inspection widget.
+    pub fn problems(&self) -> ProblemCounts {
+        self.problems
+    }
+
+    /// The scopes around the caret, outermost first, for the breadcrumbs bar.
+    pub fn breadcrumbs(&self, cx: &App) -> Vec<Breadcrumb> {
+        self.syntax.breadcrumbs(self.state.read(cx).cursor())
+    }
+
+    /// The zero-based rows with a breakpoint.
+    pub fn breakpoint_rows(&self, cx: &App) -> Vec<usize> {
+        self.breakpoints.rows(self.state.read(cx).text())
+    }
+
+    /// Adds or removes the breakpoint on a zero-based row.
+    pub fn toggle_breakpoint(&mut self, row: usize, cx: &mut Context<Self>) {
+        let text = self.state.read(cx).text().clone();
+        self.breakpoints.toggle(row, &text);
+        self.sync_breakpoints(&text, cx);
+        cx.emit(FileEditorEvent::BreakpointsChanged);
+    }
+
+    fn sync_breakpoints(&mut self, text: &Rope, cx: &mut Context<Self>) {
+        self.breakpoint_rows.set(self.breakpoints.rows(text));
+        self.state.update(cx, |_, cx| cx.notify());
+    }
+
+    /// Replaces the selection (byte offsets; the caret goes to its end).
+    pub fn select(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, cx| state.set_selected_range(range, cx));
+        // Also reached through the state observer; doing it now covers a
+        // caller still constructing this view, whose observers are not live.
+        self.on_state_changed(cx);
+    }
+
+    /// Folds the fold region starting on a zero-based row once the file is
+    /// parsed.
+    pub fn fold_rows(&mut self, rows: impl IntoIterator<Item = usize>, cx: &mut Context<Self>) {
+        let rows: Vec<usize> = rows.into_iter().collect();
+        self.state
+            .update(cx, |state, cx| state.set_initial_folded_lines(rows, cx));
+    }
+
+    /// Replaces the diagnostics, as a language service would publish them.
+    pub fn set_diagnostics(
+        &mut self,
+        diagnostics: impl IntoIterator<Item = Diagnostic>,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.update(cx, |state, cx| {
+            let text = state.text().clone();
+            if let Some(set) = state.diagnostics_mut() {
+                set.reset(&text);
+                set.extend(diagnostics);
+            }
+            cx.notify();
+        });
+        // The state observer would catch this on the next effect cycle;
+        // syncing now keeps the counts current for the caller.
+        self.diagnostics_signature = diagnostics_signature(self.state.read(cx));
+        self.sync_diagnostics(cx);
+    }
+
+    /// Writes the text to the file. Resolves once the write finished.
+    pub fn save(&mut self, cx: &mut Context<Self>) -> Task<Result<()>> {
+        let Some(path) = self.path.clone() else {
+            return Task::ready(Err(anyhow!("the buffer has no file")));
+        };
+        let text = self.state.read(cx).text().clone();
+        let document = self.document.with_text(text.to_string());
+        cx.spawn(async move |this, cx| {
+            let to_write = document.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { to_write.write(&path) })
+                .await;
+            this.update(cx, |this, cx| this.finish_save(text, document, result, cx))
+                .context("the editor closed during the save")?
+        })
+    }
+
+    fn finish_save(
+        &mut self,
+        text: Rope,
+        document: TextDocument,
+        result: Result<()>,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        match result {
+            Ok(()) => {
+                self.saved_text = text;
+                if let Some(lsp) = &self.lsp
+                    && let Err(error) = lsp.did_save(Some(document.text()))
+                {
+                    log_debug(&error);
+                }
+                self.document = document;
+                self.update_dirty(cx);
+                cx.emit(FileEditorEvent::Saved);
+                Ok(())
+            }
+            Err(error) => {
+                cx.emit(FileEditorEvent::SaveFailed {
+                    message: format!("{error:#}").into(),
+                });
+                Err(error)
+            }
+        }
+    }
+
+    /// Connects a language service (an LSP server, a plugin): completion,
+    /// hover, definitions, code actions, semantic tokens, inlay hints and
+    /// diagnostics, through `lang_lsp`'s editor bridge. Replaces an earlier
+    /// attachment.
+    pub fn attach_language_service(
+        &mut self,
+        service: SharedLanguageService,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let path = self
+            .path
+            .as_deref()
+            .context("a language service needs a file path")?;
+        let language = self
+            .language
+            .as_ref()
+            .context("the file has no language")?
+            .id()
+            .clone();
+        let document = DocumentId::from_path(path)?;
+        self.lsp = None;
+        self.lsp = Some(lang_lsp::attach_to_editor(
+            &self.state,
+            service,
+            document,
+            language,
+            cx,
+        )?);
+        Ok(())
+    }
+
+    fn update_dirty(&mut self, cx: &mut Context<Self>) {
+        let dirty = *self.state.read(cx).text() != self.saved_text;
+        if dirty != self.dirty {
+            self.dirty = dirty;
+            cx.emit(FileEditorEvent::DirtyChanged { dirty });
+            cx.notify();
+        }
+    }
+
+    fn on_edits(&mut self, event: &InputEditsEvent, cx: &mut Context<Self>) {
+        if self.breakpoints.is_empty() {
+            return;
+        }
+        let before = self.breakpoints.clone();
+        for (edit, text) in event.edits() {
+            self.breakpoints.apply_edit(edit, text);
+        }
+        if let Some((_, text)) = event.edits().last() {
+            let text = text.clone();
+            self.sync_breakpoints(&text, cx);
+            if self.breakpoints != before {
+                cx.emit(FileEditorEvent::BreakpointsChanged);
+            }
+        }
+    }
+
+    fn on_state_changed(&mut self, cx: &mut Context<Self>) {
+        let (caret, offset, signature, selection) = {
+            let state = self.state.read(cx);
+            let position = state.cursor_position();
+            let caret = (position.line as usize + 1, position.character as usize + 1);
+            let selection: Vec<Range<usize>> = state
+                .selections()
+                .into_iter()
+                .map(|(range, _)| range)
+                .filter(|range| !range.is_empty())
+                .collect();
+            (
+                caret,
+                state.cursor(),
+                diagnostics_signature(state),
+                selection,
+            )
+        };
+        if selection != self.selection {
+            self.selection = selection;
+            self.sync_selection_mirror(cx);
+        }
+        if caret != self.caret {
+            self.caret = caret;
+            self.update_matched_braces(offset, cx);
+            cx.emit(FileEditorEvent::CaretMoved {
+                line: caret.0,
+                column: caret.1,
+            });
+        }
+        if signature != self.diagnostics_signature {
+            self.diagnostics_signature = signature;
+            self.sync_diagnostics(cx);
+        }
+    }
+
+    /// IntelliJ keeps the selection visible in an editor without focus; the
+    /// engine paints it only while focused, so the editor mirrors it as a
+    /// fill below the engine's own selection, in the same scheme color.
+    fn sync_selection_mirror(&mut self, cx: &mut Context<Self>) {
+        let color = self.look.editor_style().selection;
+        let fills = self
+            .selection
+            .iter()
+            .map(|range| {
+                RangeDecoration::new(range.clone())
+                    .with_style(RangeDecorationStyle::Fill)
+                    .with_color(color)
+            })
+            .collect();
+        self.selection_mirror.set(fills, cx);
+    }
+
+    fn update_matched_braces(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let style = self.look.matched_brace();
+        let decorations = self
+            .syntax
+            .matching_brackets(offset)
+            .map(|(first, second)| {
+                vec![
+                    TextDecoration::new(first, style),
+                    TextDecoration::new(second, style),
+                ]
+            })
+            .unwrap_or_default();
+        self.brace_decorations.set(decorations, cx);
+    }
+
+    /// Derives the problem counts, the scheme's extra diagnostic styles and
+    /// the error stripe from the engine's diagnostics.
+    fn sync_diagnostics(&mut self, cx: &mut Context<Self>) {
+        let entries: Vec<(Range<usize>, DiagnosticSeverity)> = self
+            .state
+            .read(cx)
+            .diagnostics()
+            .map(|set| {
+                set.iter()
+                    .map(|entry| (entry.range.clone(), entry.severity))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let count = |severity| entries.iter().filter(|(_, s)| *s == severity).count();
+        let counts = ProblemCounts::new(
+            count(DiagnosticSeverity::Error),
+            count(DiagnosticSeverity::Warning),
+            count(DiagnosticSeverity::Info),
+        );
+        let extras = entries
+            .iter()
+            .filter_map(|(range, severity)| {
+                let look = self.look.severity(*severity);
+                look.has_extra()
+                    .then(|| TextDecoration::new(range.clone(), look.extra()))
+            })
+            .collect();
+        let stripe = entries
+            .iter()
+            .filter_map(|(range, severity)| {
+                self.look.severity(*severity).stripe().map(|color| {
+                    OverviewRulerDecoration::new(range.clone())
+                        .with_lane(OverviewRulerLane::Full)
+                        .with_color(color)
+                })
+            })
+            .collect();
+        self.diagnostic_decorations.set(extras, cx);
+        self.error_stripe.set(stripe, cx);
+        if counts != self.problems {
+            self.problems = counts;
+            cx.emit(FileEditorEvent::ProblemsChanged { counts });
+            cx.notify();
+        }
+    }
+
+    fn sync_look(&mut self, cx: &mut Context<Self>) {
+        if self.look.is_current(cx) {
+            return;
+        }
+        self.look = EditorLook::resolve(cx);
+        install_fold_placeholder(&self.state, &self.look, &self.syntax, cx);
+        let offset = self.state.read(cx).cursor();
+        self.update_matched_braces(offset, cx);
+        self.sync_selection_mirror(cx);
+        self.sync_diagnostics(cx);
+        cx.notify();
+    }
+
+    fn on_gutter_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button != MouseButton::Left || event.click_count != 1 {
+            return;
+        }
+        let Some(hit) = self.state.read(cx).hit_test(event.position) else {
+            return;
+        };
+        let InputHitArea::Gutter {
+            column: Some(GutterColumn::LineNumbers | GutterColumn::Icons),
+            ..
+        } = hit.area
+        else {
+            return;
+        };
+        let Some(row) = hit.row.filter(|_| !hit.spacer) else {
+            return;
+        };
+        // New UI: a click on the line numbers or the icon column toggles a
+        // breakpoint and leaves the caret where it is.
+        cx.stop_propagation();
+        self.toggle_breakpoint(row, cx);
+    }
+
+    fn render_right_margin(&self, metrics: EditorMetrics, cx: &App) -> Option<impl IntoElement> {
+        let color = self.look.right_margin()?;
+        let columns = cx.ij_tokens().code_editor().right_margin_columns().max(0) as usize;
+        let state = self.state.downgrade();
+        let width = ij_px(1, cx);
+        Some(
+            canvas(
+                |_, _, _| {},
+                move |bounds: Bounds<Pixels>, _, window, cx| {
+                    let Some(state) = state.upgrade() else {
+                        return;
+                    };
+                    let state = state.read(cx);
+                    let Some(text_bounds) = state.text_bounds() else {
+                        return;
+                    };
+                    let gutter = state.line_number_width();
+                    let text_system = window.text_system();
+                    let font_id = text_system.resolve_font(&EditorMetrics::font());
+                    let advance = text_system.layout_width(font_id, metrics.font_size(), 'm');
+                    // Column 0 is the text origin; the gutter covers anything
+                    // scrolled under it.
+                    let x = text_bounds.origin.x + gutter + advance * columns;
+                    if x <= state.input_bounds().origin.x + gutter || x >= bounds.right() {
+                        return;
+                    }
+                    window.paint_quad(fill(
+                        Bounds::new(point(x, bounds.top()), size(width, bounds.size.height)),
+                        color,
+                    ));
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+    }
+
+    fn render_inspection_widget(&self, cx: &App) -> impl IntoElement {
+        let tokens = cx.ij_tokens();
+        let inset = ij_px(tokens.code_editor().inspection_widget_inset(), cx);
+        let scrollbar = ij_px(tokens.scrollbar().hovered_thickness(), cx);
+        div()
+            .absolute()
+            .top(inset)
+            .right(inset + scrollbar)
+            .child(InspectionWidget::new(self.problems))
+    }
+}
+
+/// IntelliJ's folded text: `{...}` in `FOLDED_TEXT_ATTRIBUTES` after the
+/// fold's first line. The opening bracket stays on the line; the placeholder
+/// draws the dots and the hidden closing text.
+fn install_fold_placeholder(
+    state: &Entity<EditorState>,
+    look: &EditorLook,
+    syntax: &SyntaxTree,
+    cx: &mut App,
+) {
+    let style = look.folded_text();
+    let foreground = style.color.unwrap_or(look.foreground());
+    let background = style.background_color;
+    let closers = syntax.fold_closers();
+    let renderer: FoldPlaceholderRenderer = Rc::new(move |row| {
+        let closer = closers.borrow().get(&row).cloned();
+        div()
+            .flex()
+            .child(
+                div()
+                    .when_some(background, |this, background| this.bg(background))
+                    .text_color(foreground)
+                    .rounded_sm()
+                    .child("..."),
+            )
+            .children(closer)
+            .into_any_element()
+    });
+    state.update(cx, |state, cx| {
+        state.set_fold_placeholder_renderer(Some(renderer), cx);
+    });
+}
+
+fn log_debug(error: &anyhow::Error) {
+    // The editor has no log dependency; a failed didSave only delays the
+    // server's view of the file until the next change.
+    let _ = error;
+}
+
+fn diagnostics_signature(state: &EditorState) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    if let Some(set) = state.diagnostics() {
+        for entry in set.iter() {
+            entry.range.hash(&mut hasher);
+            (entry.severity as u8).hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+impl Focusable for FileEditor {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.state.focus_handle(cx)
+    }
+}
+
+impl Render for FileEditor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let metrics = EditorMetrics::resolve(cx);
+        let line_height = metrics.line_height(window);
+        let style = self.look.editor_style();
+        let outer_margin = metrics.gutter_outer_margin();
+        self.state.update(cx, |state, _| {
+            state.set_editor_style(style);
+            state.set_editor_paddings(Edges {
+                left: outer_margin,
+                ..Edges::default()
+            });
+        });
+        div()
+            .id("file-editor")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .bg(self.look.background())
+            .text_color(self.look.foreground())
+            .font_family(EDITOR_FONT_FAMILY)
+            // IntelliJ draws JetBrains Mono without ligatures by default
+            // (`FontPreferences.useLigatures`, false).
+            .font_features(FontFeatures::disable_ligatures())
+            .text_size(metrics.font_size())
+            .line_height(line_height)
+            .capture_any_mouse_down(cx.listener(Self::on_gutter_mouse_down))
+            .child(
+                Editor::new(&self.state)
+                    .with_line_number_renderer(self.look.line_numbers(&metrics)),
+            )
+            .children(self.render_right_margin(metrics, cx))
+            .when(self.load_state == LoadState::Loaded, |this| {
+                this.child(self.render_inspection_widget(cx))
+            })
+    }
+}

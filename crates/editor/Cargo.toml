@@ -1,0 +1,39 @@
+[package]
+name = "editor"
+description = "The Intelicraft code editor: IntelliJ editor look on the gpui-base editing engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui-kit = { workspace = true, features = [
+    "tree-sitter",
+    "tree-sitter-bash",
+    "tree-sitter-c",
+    "tree-sitter-cpp",
+    "tree-sitter-go",
+    "tree-sitter-html",
+    "tree-sitter-java",
+    "tree-sitter-javascript",
+    "tree-sitter-kotlin",
+    "tree-sitter-markdown",
+    "tree-sitter-python",
+    "tree-sitter-rust",
+    "tree-sitter-toml",
+    "tree-sitter-tsx",
+    "tree-sitter-typescript",
+    "tree-sitter-yaml",
+] }
+anyhow.workspace = true
+ij-assets = { path = "../ij-assets" }
+ij-theme = { path = "../ij-theme" }
+lang-api = { path = "../lang-api" }
+lang-lsp = { path = "../lang-lsp" }
+# The grammar crate gpui-component parses with; the editor walks its trees
+# for folding, breadcrumbs and matched braces.
+tree-sitter = "0.27.2"
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
