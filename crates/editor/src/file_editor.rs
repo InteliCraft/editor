@@ -50,6 +50,17 @@ use crate::popup::{
 use crate::style::{EditorLook, EditorMetrics, LineNumberLane, center_scroll_top};
 use crate::syntax::{Breadcrumb, SyntaxTree};
 
+mod format;
+mod insight;
+mod parameter_info;
+mod quick_definition;
+mod refactor_this;
+mod rename;
+
+pub use format::{SaveActions, set_save_actions};
+use insight::CodeInsight;
+pub use insight::RefactoringPreviewHost;
+
 /// What a [`FileEditor`] reports to the views around it: the tab (dirty
 /// marker), the status bar (caret position, problems), the breadcrumbs.
 #[derive(Clone, Debug, PartialEq)]
@@ -179,6 +190,12 @@ pub struct FileEditor {
     replaying_undos: usize,
     /// A navigation waiting for the file to load.
     pending_position: Option<lsp_types::Position>,
+    /// The window the editor is in, for work that finishes later (actions
+    /// on save).
+    window: gpui_kit::AnyWindowHandle,
+    /// Rename, Parameter Info, Quick Definition, Refactor This and the
+    /// error hint.
+    insight: CodeInsight,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -441,6 +458,8 @@ impl FileEditor {
             annotated,
             replaying_undos: 0,
             pending_position: None,
+            window: window.window_handle(),
+            insight: CodeInsight::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -777,7 +796,18 @@ impl FileEditor {
     }
 
     /// Writes the text to the file. Resolves once the write finished.
+    ///
+    /// The Actions on Save ([`SaveActions`]) run first: Reformat Code and
+    /// Optimize Imports, when the file's language service offers them.
     pub fn save(&mut self, cx: &mut Context<Self>) -> Task<Result<()>> {
+        if let Some(task) = self.save_with_actions(cx) {
+            return task;
+        }
+        self.write_to_disk(cx)
+    }
+
+    /// Writes the text to the file without the Actions on Save.
+    fn write_to_disk(&mut self, cx: &mut Context<Self>) -> Task<Result<()>> {
         let Some(path) = self.path.clone() else {
             return Task::ready(Err(anyhow!("the buffer has no file")));
         };
@@ -865,6 +895,7 @@ impl FileEditor {
 
     fn on_edits(&mut self, event: &InputEditsEvent, cx: &mut Context<Self>) {
         self.caret_blink.update(cx, |blink, cx| blink.restart(cx));
+        self.insight_on_edits(event, cx);
         if let Some((edit, text)) = event.edits().last()
             && let Some(path) = self.path.clone()
         {
@@ -1051,6 +1082,7 @@ impl FileEditor {
             self.diagnostics_signature = signature;
             self.sync_diagnostics(cx);
         }
+        self.insight_on_state_changed(cx);
     }
 
     /// Looks for code actions at the caret once it rests, as IntelliJ's
@@ -1118,6 +1150,7 @@ impl FileEditor {
                 self.state
                     .update(cx, |state, cx| state.show_hover(window, cx));
             }
+            id if insight::handles(id) => self.run_insight_action(id, window, cx),
             _ => cx.propagate(),
         }
     }
@@ -1724,6 +1757,7 @@ impl Render for FileEditor {
             .capture_any_mouse_down(cx.listener(Self::on_gutter_mouse_down))
             .capture_action(cx.listener(Self::on_indent_inline))
             .capture_action(cx.listener(Self::on_undo))
+            .map(|this| self.insight_key_handlers(this, cx))
             .on_action(cx.listener(Self::on_run_action))
             .child(Editor::new(&self.state).with_line_number_renderer(line_numbers))
             .children(self.render_indent_guides(metrics, cx))
@@ -1774,6 +1808,7 @@ impl Render for FileEditor {
             })
             .children(self.render_bulb(cx))
             .children(popups)
+            .children(self.render_insight(metrics, window, cx))
             .when(self.load_state == LoadState::Loaded, |this| {
                 this.child(self.render_inspection_widget(cx))
             })

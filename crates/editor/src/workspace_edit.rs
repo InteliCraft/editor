@@ -46,6 +46,16 @@ pub fn track_open_editor(editor: &Entity<FileEditor>, cx: &mut App) {
     registry.editors.push(editor.downgrade());
 }
 
+/// Whether the editor `id` is registered with [`track_open_editor`].
+pub(crate) fn is_tracked(id: gpui_kit::EntityId, cx: &App) -> bool {
+    cx.try_global::<OpenEditors>().is_some_and(|registry| {
+        registry
+            .editors
+            .iter()
+            .any(|editor| editor.entity_id() == id && editor.upgrade().is_some())
+    })
+}
+
 /// The editor `path` is open in, if any.
 pub fn open_editor(path: &Path, cx: &App) -> Option<Entity<FileEditor>> {
     cx.try_global::<OpenEditors>()?

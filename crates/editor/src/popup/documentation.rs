@@ -107,7 +107,7 @@ fn is_rule(line: &str) -> bool {
 }
 
 /// `code` highlighted with the scheme, as the editor highlights `language`.
-fn highlighted(language: &str, code: &str, look: &EditorLook) -> StyledText {
+pub(crate) fn highlighted(language: &str, code: &str, look: &EditorLook) -> StyledText {
     let text = Rope::from(code);
     let mut highlighter = SyntaxHighlighter::new(language);
     highlighter.update(None, &text, None);

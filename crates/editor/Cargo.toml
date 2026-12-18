@@ -33,6 +33,7 @@ ij-theme = { path = "../ij-theme" }
 ij-ui = { path = "../ij-ui" }
 lang-api = { path = "../lang-api" }
 lang-lsp = { path = "../lang-lsp" }
+project = { path = "../project" }
 lsp-types = { version = "0.97.0", features = ["proposed"] }
 log = "0.4"
 # The grammar crate gpui-component parses with; the editor walks its trees
@@ -42,3 +43,4 @@ tree-sitter = "0.27.2"
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 futures = "0.3"
+serde_json.workspace = true

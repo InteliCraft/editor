@@ -1978,6 +1978,8 @@ dependencies = [
  "lang-lsp",
  "log",
  "lsp-types",
+ "project",
+ "serde_json",
  "tree-sitter",
 ]
 

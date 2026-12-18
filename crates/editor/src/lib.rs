@@ -36,7 +36,10 @@ pub use annotations::{ANNOTATE_ACTION, AnnotationLine, AnnotationMenuBuilder, Gu
 pub use changes::{ChangeColors, ChangeKind, ChangeMarker};
 pub use debug::{BreakpointState, ExecutionPoint, InlineValue};
 pub use document::{LineSeparator, TextDocument};
-pub use file_editor::{FileEditor, FileEditorEvent, LoadState, ScrollType};
+pub use file_editor::{
+    FileEditor, FileEditorEvent, LoadState, RefactoringPreviewHost, SaveActions, ScrollType,
+    set_save_actions,
+};
 pub use goto_line::{GOTO_LINE_TITLE, open_goto_line, parse_coordinates};
 pub use gutter::Breakpoints;
 pub use inspection::{InspectionWidget, ProblemCounts};
