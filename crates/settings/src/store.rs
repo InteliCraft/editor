@@ -65,6 +65,27 @@ impl Default for EditorFontSettings {
     }
 }
 
+/// Tools > Actions on Save (`ActionsOnSaveConfigurable`): what a save
+/// does to the file first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ActionsOnSaveSettings {
+    /// "Reformat code".
+    pub reformat_code: bool,
+    /// "Optimize imports".
+    pub optimize_imports: bool,
+}
+
+impl Global for ActionsOnSaveSettings {}
+
+impl ActionsOnSaveSettings {
+    /// The settings in effect, the defaults before [`crate::init`].
+    pub fn get(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or_default()
+    }
+}
+
 /// Everything in `settings.toml`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -74,6 +95,8 @@ pub struct UserSettings {
     pub appearance: AppearanceSettings,
     /// `[editor]`.
     pub editor: EditorFontSettings,
+    /// `[actions_on_save]`.
+    pub actions_on_save: ActionsOnSaveSettings,
 }
 
 impl UserSettings {
@@ -99,6 +122,7 @@ impl UserSettings {
                     line_height: editor.line_height,
                 })
                 .unwrap_or_default(),
+            actions_on_save: ActionsOnSaveSettings::get(cx),
         }
     }
 
@@ -262,6 +286,9 @@ pub(crate) fn apply_to_app(settings: &UserSettings, cx: &mut App) {
     if cx.try_global::<EditorSettings>() != Some(&editor) {
         cx.set_global(editor);
     }
+    if cx.try_global::<ActionsOnSaveSettings>() != Some(&settings.actions_on_save) {
+        cx.set_global(settings.actions_on_save);
+    }
     cx.refresh_windows();
 }
 
@@ -279,6 +306,7 @@ mod tests {
         settings.appearance.theme = "Islands Light".into();
         settings.appearance.compact = true;
         settings.appearance.ui_font_size = 16.25;
+        settings.actions_on_save.reformat_code = true;
         settings.editor.font_size = 15.0;
         settings.editor.line_height = 1.4;
         let text = settings.to_toml();

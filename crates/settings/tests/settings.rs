@@ -261,3 +261,26 @@ async fn the_tree_follows_intellij_and_home_actions_open_pages(cx: &mut TestAppC
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+async fn actions_on_save_are_applied_and_saved(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    setup(cx, Some(path.clone()));
+    let handle = open_window(cx).await;
+    cx.update_window(handle, |_, window, cx| {
+        settings::open_settings(SettingsPage::ActionsOnSave, window, cx);
+        window.render_frame(cx);
+        window.click("settings-reformat-on-save", cx);
+        window.render_frame(cx);
+        window.click("settings-optimize-imports-on-save", cx);
+        window.render_frame(cx);
+        window.click("settings-apply", cx);
+    })
+    .unwrap();
+    let applied = cx.update(|cx| settings::ActionsOnSaveSettings::get(cx));
+    assert!(applied.reformat_code && applied.optimize_imports);
+    let store = SettingsStore::load(Some(path));
+    assert!(store.settings().actions_on_save.reformat_code);
+    assert!(store.settings().actions_on_save.optimize_imports);
+}

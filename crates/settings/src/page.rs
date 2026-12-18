@@ -73,6 +73,8 @@ pub enum SettingsPage {
     McpClients,
     /// Tools.
     Tools,
+    /// Tools > Actions on Save: reformat and optimize imports on save.
+    ActionsOnSave,
     /// Tools > External Tools.
     ExternalTools,
     /// Backup and Sync.
@@ -134,6 +136,7 @@ impl SettingsPage {
             Self::McpServer => "MCP Server",
             Self::McpClients => "Clients",
             Self::Tools => "Tools",
+            Self::ActionsOnSave => "Actions on Save",
             Self::ExternalTools => "External Tools",
             Self::BackupSync => "Backup and Sync",
             Self::AdvancedSettings => "Advanced Settings",
@@ -177,6 +180,7 @@ impl SettingsPage {
             Self::McpServer => "mcp-server",
             Self::McpClients => "mcp-clients",
             Self::Tools => "tools",
+            Self::ActionsOnSave => "actions-on-save",
             Self::ExternalTools => "external-tools",
             Self::BackupSync => "backup-sync",
             Self::AdvancedSettings => "advanced-settings",
@@ -207,7 +211,7 @@ impl SettingsPage {
             Self::BuildExecutionDeployment => &[Self::BuildTools, Self::Debugger],
             Self::LanguagesFrameworks => &[Self::LanguageServers, Self::NodeJs],
             Self::McpServer => &[Self::McpClients],
-            Self::Tools => &[Self::ExternalTools],
+            Self::Tools => &[Self::ActionsOnSave, Self::ExternalTools],
             _ => &[],
         }
     }
