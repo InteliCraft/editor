@@ -95,6 +95,19 @@ fn install(
         package.join("plugin.wasm"),
     )
     .unwrap();
+    // Files the package ships besides the component, such as a grammar.
+    let grammar = plugins_workspace().join(name).join("grammar");
+    if grammar.is_dir() {
+        std::fs::create_dir_all(package.join("grammar")).unwrap();
+        for entry in std::fs::read_dir(grammar).unwrap() {
+            let path = entry.unwrap().path();
+            std::fs::copy(
+                &path,
+                package.join("grammar").join(path.file_name().unwrap()),
+            )
+            .unwrap();
+        }
+    }
     Some(package)
 }
 
@@ -1118,4 +1131,32 @@ async fn menu_contributions_reach_the_action_groups(cx: &mut TestAppContext) {
         assert!(registry.group_additions(EDITOR_POPUP_MENU).is_empty());
         assert!(registry.group_additions(PROJECT_VIEW_POPUP_MENU).is_empty());
     });
+}
+
+#[gpui_kit::test]
+async fn lang_xml_registers_its_wasm_grammar(cx: &mut TestAppContext) {
+    let Some(mut h) = Harness::new(&["lang-xml"], |config| config, cx) else {
+        return;
+    };
+    h.enable("lang-xml", cx).await;
+    let grammars = h.language.grammars();
+    assert_eq!(grammars.len(), 1);
+    let grammar = &grammars[0];
+    assert_eq!(grammar.language_id(), "xml");
+    assert!(grammar.file_globs().iter().any(|glob| glob == "*.xml"));
+    // Paths are resolved inside the installed package.
+    let package = h.plugins_dir.join("lang-xml");
+    assert_eq!(
+        grammar.grammar_path(),
+        package.join("grammar/tree-sitter-xml.wasm")
+    );
+    assert_eq!(
+        grammar.highlights_path(),
+        Some(package.join("grammar/highlights.scm").as_path())
+    );
+    assert!(
+        std::fs::read(grammar.grammar_path())
+            .unwrap()
+            .starts_with(b"\0asm")
+    );
 }

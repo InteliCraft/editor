@@ -1,0 +1,8 @@
+id = "lang-xml"
+name = "XML"
+version = "0.1.0"
+description = "XML syntax highlighting from the tree-sitter-xml grammar, compiled to WebAssembly."
+authors = ["Intelicraft contributors"]
+license = "MIT OR Apache-2.0"
+component = "plugin.wasm"
+api = "0.2"

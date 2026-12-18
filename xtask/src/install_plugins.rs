@@ -1,10 +1,11 @@
 //! `cargo xtask install-plugins [--dest DIR] [NAME...]`: builds the sample
 //! plugins in `plugins/` for `wasm32-wasip2` and installs each as
-//! `<dest>/<id>/{plugin.toml, plugin.wasm}`.
+//! `<dest>/<id>/{plugin.toml, plugin.wasm}`, plus the package's other
+//! directories (such as `lang-xml/grammar/`).
 //!
 //! The default destination is the application's plugins directory,
-//! `<data dir>/intelicraft/plugins`. `test-probe` is a test fixture and is
-//! only installed when named.
+//! `<data dir>/intelicraft/plugins`. `test-probe` and `compat-v01` are test
+//! fixtures and are only installed when named.
 
 use std::{
     fs,
@@ -17,7 +18,7 @@ use serde::Deserialize;
 
 const TARGET: &str = "wasm32-wasip2";
 /// Packages that exist for tests and are skipped unless asked for by name.
-const FIXTURES: &[&str] = &["test-probe"];
+const FIXTURES: &[&str] = &["test-probe", "compat-v01"];
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -93,11 +94,32 @@ pub fn run(root: &Path, args: Vec<String>) -> Result<()> {
         fs::create_dir_all(&package)?;
         fs::copy(&manifest_path, package.join("plugin.toml"))?;
         fs::copy(&wasm, package.join("plugin.wasm"))?;
+        for entry in fs::read_dir(&dir)? {
+            let path = entry?.path();
+            if path.is_dir() && path.file_name().is_some_and(|name| name != "src") {
+                copy_dir(&path, &package.join(path.file_name().unwrap()))?;
+            }
+        }
         println!("installed {} → {}", manifest.id, package.display());
         installed += 1;
     }
     if installed == 0 {
         bail!("no plugin matched");
+    }
+    Ok(())
+}
+
+/// Copies the files of `from` into `to`, recursively.
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let path = entry?.path();
+        let target = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy_dir(&path, &target)?;
+        } else {
+            fs::copy(&path, &target)?;
+        }
     }
     Ok(())
 }

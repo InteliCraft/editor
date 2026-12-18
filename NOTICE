@@ -31,6 +31,12 @@ Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors, MIT licence,
 built from the pinned libghostty-vt 1.0.1 source release through the
 ghostty-vt / ghostty-vt-sys crates (Apache-2.0).
 
+The lang-xml sample plugin (plugins/lang-xml/grammar/) ships the
+tree-sitter-xml 0.7.0 grammar (https://github.com/tree-sitter-grammars/tree-sitter-xml),
+Copyright (c) 2024 ObserverOfTime and Amaan Qureshi, MIT licence
+(plugins/lang-xml/grammar/LICENSE): its parser compiled to WebAssembly and
+its unmodified highlights.scm query.
+
 Debugging uses external Debug Adapter Protocol servers that Intelicraft
 downloads on request and does not redistribute: CodeLLDB (MIT, with LLVM
 lldb under Apache-2.0 WITH LLVM-exception), vscode-js-debug (MIT) and the
