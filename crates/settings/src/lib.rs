@@ -8,8 +8,8 @@
 //!   applied at startup by [`init`].
 //! - [`EditorSettings`]: the editor font, a global the editor reads and
 //!   observes (`cx.observe_global::<EditorSettings>`).
-//! - [`PluginCatalog`]: the Plugins page's seam, implemented for
-//!   `Entity<plugin_host::PluginManager>`; see [`set_plugin_manager`].
+//! - [`PluginsPage`]: Settings › Plugins, over the plugin manager and the
+//!   marketplace; see [`set_plugin_manager`] and [`set_marketplace`].
 //!
 //! ```no_run
 //! # fn setup(cx: &mut gpui_kit::App) {
@@ -23,7 +23,9 @@ mod appearance;
 mod dialog;
 mod nodejs;
 mod page;
+mod plugin_dialogs;
 mod plugins;
+mod plugins_page;
 mod store;
 mod widgets;
 
@@ -41,7 +43,12 @@ use ij_ui::ActionButton;
 
 pub use dialog::{KEY_CONTEXT, SettingsDialog};
 pub use page::SettingsPage;
-pub use plugins::{PluginCatalog, PluginRow, PluginState, set_plugin_catalog, set_plugin_manager};
+pub use plugin_dialogs::{
+    PermissionDialog, RepositoryDialog, capability_lines, install_permission_prompts,
+    open_permission_dialog, open_repository_dialog,
+};
+pub use plugins::{set_marketplace, set_plugin_manager, update_count};
+pub use plugins_page::{PluginsHeader, PluginsPage, PluginsTab};
 pub use store::{
     ActionsOnSaveSettings, AppearanceSettings, EditorFontSettings, EditorSettings, SettingsStore,
     UserSettings, apply_settings,

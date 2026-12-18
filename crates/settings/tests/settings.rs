@@ -1,20 +1,13 @@
 //! UI integration tests of the Settings dialog.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use actions::{ActionRegistry, ActionSpec, KeymapLibrary, LINUX_DEFAULT_KEYMAP, install_keymap};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, IntoElement, Render,
-    SharedString, Styled as _, Subscription, TestAppContext, Window, WindowBounds, WindowOptions,
-    div, px, size,
+    AnyWindowHandle, AppContext as _, Bounds, Context, Entity, IntoElement, Render, Styled as _,
+    TestAppContext, Window, WindowBounds, WindowOptions, div, px, size,
 };
 use ij_theme::{ActiveIjTheme as _, IjThemeKind};
-use settings::{
-    EditorSettings, PluginCatalog, PluginRow, PluginState, SettingsDialog, SettingsPage,
-    SettingsStore,
-};
+use settings::{EditorSettings, SettingsDialog, SettingsPage, SettingsStore};
 
 struct Blank;
 
@@ -141,96 +134,6 @@ async fn keymap_page_lists_find_action(cx: &mut TestAppContext) {
         assert!(row.1.contains("Ctrl+Shift+A"), "{:?}", row.1);
         assert!(rows.len() > 100, "every keymap action is listed");
     });
-}
-
-#[derive(Default)]
-struct FakeCatalog {
-    enabled: RefCell<Vec<(String, bool)>>,
-    calls: RefCell<Vec<(String, bool)>>,
-}
-
-struct Shared(Rc<FakeCatalog>);
-
-impl PluginCatalog for Shared {
-    fn plugins(&self, _: &App) -> Vec<PluginRow> {
-        self.0
-            .enabled
-            .borrow()
-            .iter()
-            .map(|(id, on)| {
-                let state = if *on {
-                    PluginState::Active
-                } else {
-                    PluginState::Disabled
-                };
-                PluginRow::new(id.clone(), format!("Plugin {id}"), "1.0.0", state)
-            })
-            .collect()
-    }
-
-    fn set_enabled(&self, id: &str, enabled: bool, _: &mut App) -> Result<(), SharedString> {
-        self.0.calls.borrow_mut().push((id.to_owned(), enabled));
-        for entry in self.0.enabled.borrow_mut().iter_mut() {
-            if entry.0 == id {
-                entry.1 = enabled;
-            }
-        }
-        Ok(())
-    }
-
-    fn observe(&self, _: Box<dyn Fn(&mut App)>, _: &mut App) -> Option<Subscription> {
-        None
-    }
-}
-
-#[gpui_kit::test]
-async fn plugin_checkboxes_enable_and_disable(cx: &mut TestAppContext) {
-    setup(cx, None);
-    let catalog = Rc::new(FakeCatalog::default());
-    catalog.enabled.borrow_mut().push(("hello".into(), true));
-    cx.update(|cx| settings::set_plugin_catalog(Rc::new(Shared(catalog.clone())), cx));
-    let handle = open_window(cx).await;
-    cx.update_window(handle, |_, window, cx| {
-        settings::open_settings(SettingsPage::Plugins, window, cx);
-        window.render_frame(cx);
-        window.click("plugin-enabled-hello", cx);
-        window.render_frame(cx);
-        window.click("plugin-enabled-hello", cx);
-    })
-    .unwrap();
-    assert_eq!(
-        *catalog.calls.borrow(),
-        [("hello".to_owned(), false), ("hello".to_owned(), true)]
-    );
-}
-
-#[gpui_kit::test]
-async fn plugins_page_lists_a_real_manager(cx: &mut TestAppContext) {
-    setup(cx, None);
-    let dir = tempfile::tempdir().unwrap();
-    let manager = cx.update(|cx| {
-        cx.new(|cx| {
-            let mut manager = plugin_host::PluginManager::new(
-                plugin_host::PluginHostConfig::new().with_plugins_dir(dir.path()),
-                cx,
-            );
-            manager.discover(cx);
-            manager
-        })
-    });
-    cx.update(|cx| {
-        settings::set_plugin_manager(manager.clone(), cx);
-        let catalog: Rc<dyn PluginCatalog> = Rc::new(manager);
-        assert!(catalog.plugins(cx).is_empty());
-        assert!(catalog.set_enabled("missing", true, cx).is_err());
-    });
-    let handle = open_window(cx).await;
-    cx.update_window(handle, |_, window, cx| {
-        settings::open_settings(SettingsPage::Plugins, window, cx);
-        window.render_frame(cx);
-        assert!(window.try_find("settings-plugins").is_none(), "empty state");
-    })
-    .unwrap();
 }
 
 #[gpui_kit::test]
