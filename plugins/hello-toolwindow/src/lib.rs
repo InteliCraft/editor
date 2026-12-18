@@ -1,10 +1,14 @@
-//! Sample plugin: the action "Hello: Greet" shows a notification, and the
-//! "Hello" tool window holds a counter driven by UI events.
+//! Sample plugin: the action "Hello: Greet" (also in Tools) shows a
+//! notification, the "Hello" tool window holds a counter driven by UI
+//! events, and Settings › Tools › Hello Tool Window edits the greeting, the
+//! counter step and how the greeting reads.
 
 use plugin_sdk::{
     Plugin, PluginContext, UiEvent,
     actions::Action,
+    menus::Menu,
     notifications::Notification,
+    settings,
     status_bar::Widget,
     tool_windows::{self, Anchor},
     ui,
@@ -16,6 +20,38 @@ const STATUS: &str = "counter";
 
 struct Hello {
     count: u32,
+}
+
+/// The settings `plugin.toml` declares, read fresh each time: the IDE
+/// returns the declared default until the user changes a value.
+struct Options {
+    greeting: String,
+    shout: bool,
+    step: u32,
+    punctuation: String,
+}
+
+impl Options {
+    fn read() -> Self {
+        Self {
+            greeting: settings::get_string("greeting").unwrap_or_else(|| "Greetings".into()),
+            shout: settings::get_bool("shout").unwrap_or(false),
+            step: settings::get_number("step").map_or(1, |step| step as u32),
+            punctuation: settings::get_string("punctuation").unwrap_or_else(|| "!".into()),
+        }
+    }
+
+    fn greeting(&self, count: u32) -> String {
+        let greeting = format!(
+            "{}{} The counter is at {count}.",
+            self.greeting, self.punctuation
+        );
+        if self.shout {
+            greeting.to_uppercase()
+        } else {
+            greeting
+        }
+    }
 }
 
 impl Hello {
@@ -46,6 +82,7 @@ impl Plugin for Hello {
     fn activate(_context: &PluginContext) -> Result<Self, String> {
         Action::new(GREET, "Hello: Greet")
             .description("Shows a greeting from a WebAssembly plugin")
+            .menu(Menu::ToolsMenu)
             .register()?;
         tool_windows::register(
             TOOL_WINDOW,
@@ -64,12 +101,9 @@ impl Plugin for Hello {
 
     fn on_action(&mut self, id: &str) {
         if id == GREET {
-            Notification::info(
-                "Hello",
-                format!("Greetings! The counter is at {}.", self.count),
-            )
-            .action("Greet again", GREET)
-            .show();
+            Notification::info("Hello", Options::read().greeting(self.count))
+                .action("Greet again", GREET)
+                .show();
         }
     }
 
@@ -78,11 +112,18 @@ impl Plugin for Hello {
             return;
         }
         match node_id {
-            "increment" => self.count += 1,
+            "increment" => self.count += Options::read().step,
             "reset" => self.count = 0,
             _ => return,
         }
         self.refresh();
+    }
+
+    fn on_settings_changed(&mut self, key: &str, value: Option<&str>) {
+        plugin_sdk::log::info(format!(
+            "setting {key} is now {}",
+            value.unwrap_or("its default")
+        ));
     }
 }
 

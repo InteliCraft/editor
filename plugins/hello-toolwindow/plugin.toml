@@ -1,8 +1,39 @@
 id = "hello-toolwindow"
 name = "Hello Tool Window"
-version = "0.1.0"
-description = "Sample plugin: an action, a notification and a tool window with a counter."
+version = "0.2.0"
+description = "Sample plugin: an action in the Tools menu, a notification, a tool window with a counter, and a settings page."
 authors = ["Intelicraft contributors"]
 license = "MIT OR Apache-2.0"
 component = "plugin.wasm"
-api = "0.1"
+api = "0.2"
+
+# Settings › Tools › Hello Tool Window.
+[settings.greeting]
+type = "string"
+label = "Greeting:"
+description = "The first words of the Hello: Greet notification."
+default = "Greetings"
+
+[settings.punctuation]
+type = "enum"
+label = "Ending:"
+options = [
+    { value = "!", label = "Exclamation mark" },
+    { value = ".", label = "Full stop" },
+    { value = "…", label = "Ellipsis" },
+]
+default = "!"
+
+[settings.shout]
+type = "bool"
+label = "Shout the greeting"
+description = "Show the notification in capital letters."
+default = false
+
+[settings.step]
+type = "number"
+label = "Increment by:"
+description = "How much the tool window's Increment button adds."
+min = 1
+max = 10
+default = 1

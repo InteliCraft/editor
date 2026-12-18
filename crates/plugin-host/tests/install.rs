@@ -4,7 +4,7 @@
 //! Most packages here carry a placeholder component: these tests are about
 //! the files and the saved state, and such a plugin fails to start, which
 //! is enough to tell "started" from "left disabled". The test that loads a
-//! real v0.1 component skips when the sample plugins cannot be built.
+//! real component skips when the sample plugins cannot be built.
 
 use std::{
     path::{Path, PathBuf},
@@ -411,7 +411,7 @@ fn an_update_that_asks_for_more_asks_again(cx: &mut TestAppContext) {
     assert!(outcome.permission().unwrap().capabilities().wants_process());
 }
 
-// The real thing: a v0.1 component installed from a zip runs at once, and
+// The real thing: a sample component installed from a zip runs at once, and
 // an update replaces it while the IDE keeps running.
 
 const WASM_TARGET: &str = "wasm32-wasip2";
@@ -455,7 +455,7 @@ fn built_hello_component() -> Option<&'static Path> {
 }
 
 #[gpui_kit::test]
-async fn a_v0_1_plugin_installs_and_updates_without_a_restart(cx: &mut TestAppContext) {
+async fn a_real_plugin_installs_and_updates_without_a_restart(cx: &mut TestAppContext) {
     let Some(component) = built_hello_component() else {
         return;
     };
@@ -467,7 +467,7 @@ async fn a_v0_1_plugin_installs_and_updates_without_a_restart(cx: &mut TestAppCo
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/hello-toolwindow/plugin.toml"),
     )
     .unwrap();
-    assert!(sample_manifest.contains("api = \"0.1\""));
+    assert!(sample_manifest.contains("api = \"0.2\""));
     let package = |version: &str| {
         let manifest = sample_manifest.replacen(
             &sample_manifest
