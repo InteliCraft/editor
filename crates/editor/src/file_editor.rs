@@ -37,7 +37,9 @@ use crate::debug::{
     BreakpointState, DebugMarks, ExecutionPoint, InlineValue, inline_values_overlay,
 };
 use crate::document::{LineSeparator, TextDocument};
-use crate::gutter::{BreakpointRows, Breakpoints, LineMarkerArea, gutter_marks, gutter_overlay};
+use crate::gutter::{
+    BreakpointRows, Breakpoints, GutterBackground, LineMarkerArea, gutter_marks, gutter_overlay,
+};
 use crate::indent_guides::{IndentGuideLook, indent_guides_overlay};
 use crate::inspection::{InspectionWidget, ProblemCounts};
 use crate::languages;
@@ -224,10 +226,15 @@ impl FileEditor {
                     tab_size,
                     hard_tabs: false,
                 })
+                // From the text outward, as the New UI lays the gutter out
+                // (`EditorGutterLayout.createNewUILayout`): the VCS change
+                // markers in the last area before the text
+                // (`LineStatusMarkerDrawUtil.getGutterArea`), the folding
+                // area, the line marker icons, then the line numbers.
                 .gutter_order([
+                    GutterColumn::Decorations,
                     GutterColumn::FoldIcons,
                     GutterColumn::Icons,
-                    GutterColumn::Decorations,
                     GutterColumn::LineNumbers,
                 ]);
             state.set_highlighter_factory(syntax.factory(), cx);
@@ -1535,6 +1542,16 @@ impl Render for FileEditor {
                 self.state.downgrade(),
                 marks,
                 self.line_number_lane.clone(),
+                GutterBackground {
+                    debug: self.debug.clone(),
+                    background: self.look.gutter_background(),
+                    caret_row: self.look.caret_row(),
+                    icon_gap: ij_px(
+                        cx.ij_tokens().code_editor().gutter_gap_after_line_numbers(),
+                        cx,
+                    ),
+                    end_inset: ij_px(cx.ij_tokens().code_editor().gutter_separator_inset(), cx),
+                },
             ))
             .children(
                 self.annotations

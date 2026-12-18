@@ -1257,8 +1257,9 @@ token_group! {
         /// The gap that ends the gutter after the extra free painters area:
         /// 1 (`areaGap(1)` in `createNewUILayout`).
         gutter_end_gap: i32,
-        /// The width of a VCS change bar in the gutter's left free painters
-        /// area: 3.
+        /// The width of a VCS change bar, in the New UI's last gutter area
+        /// before the text: the `gutter.vcs.changes.width` registry value, 4
+        /// (`LineStatusMarkerDrawUtil.getGutterArea`).
         gutter_change_marker_width: i32,
         /// How far before its column an indent guide is drawn: 2, half of the
         /// 4px tab gap (`EditorPainter.getIndentGuideShift`,
@@ -2653,7 +2654,7 @@ impl Source<'_> {
             gutter_gap_after_vcs_markers: self.int("Editor.Gutter.gapAfterVcsMarkersWidth", 4),
             gutter_line_number_min_width: 14,
             gutter_end_gap: 1,
-            gutter_change_marker_width: 3,
+            gutter_change_marker_width: 4,
             indent_guide_shift: 2,
             gutter_separator_inset: 3,
             breakpoint_color: self.pick(0xE55765, 0xDB5C5C),

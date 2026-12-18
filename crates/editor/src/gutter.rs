@@ -15,7 +15,7 @@ use gpui_kit::base::input::{
     EditorState, InputEdit, LineDecoration, LineDecorationProvider, Rope, RopeExt as _,
 };
 use gpui_kit::{
-    AnyElement, App, AvailableSpace, Bounds, ContentMask, IntoElement, Pixels, Styled as _,
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, Hsla, IntoElement, Pixels, Styled as _,
     WeakEntity, canvas, point,
 };
 use ij_assets::{IconKey, IjIcon};
@@ -195,18 +195,63 @@ pub(crate) fn gutter_marks(
 /// current-frame layout: [`EditorState::row_bounds`] for the row, the input
 /// bounds' left edge and the line-number lane for the column. Place it after
 /// the editor element.
+/// What the gutter overlay paints under its icons: the gutter's own
+/// background on the rows the debugger bands, as IntelliJ paints those
+/// bands across the text only (`LINES_IN_RANGE` highlighters do not reach
+/// the gutter), with the caret row's band on the caret's row.
+#[derive(Clone)]
+pub(crate) struct GutterBackground {
+    pub(crate) debug: DebugMarks,
+    pub(crate) background: Hsla,
+    pub(crate) caret_row: Option<Hsla>,
+    /// Between the line numbers and the line marker icons
+    /// (`Editor.Gutter.gapAfterLineNumbersWidth`).
+    pub(crate) icon_gap: Pixels,
+    /// Where the gutter ends, back from the text: the whitespace
+    /// separator's inset.
+    pub(crate) end_inset: Pixels,
+}
+
 pub(crate) fn gutter_overlay(
     state: WeakEntity<EditorState>,
     marks: Vec<GutterMark>,
     lane: LineNumberLane,
+    under: GutterBackground,
 ) -> impl IntoElement {
     canvas(
-        move |_, window, cx| {
+        move |bounds, window, cx| {
             let Some(state) = state.upgrade() else {
-                return (Bounds::default(), Vec::new());
+                return (Bounds::default(), Vec::new(), Vec::new());
             };
             let editor = state.read(cx);
             let input = editor.input_bounds();
+            let caret_row = editor.cursor_position().line as usize;
+            let gutter_end = editor
+                .text_origin_offset()
+                .map(|offset| input.origin.x + offset - under.end_inset);
+            let mut covers = Vec::new();
+            if let Some(gutter_end) = gutter_end {
+                for decoration in under.debug.line_decorations(0..usize::MAX, cx) {
+                    if decoration.background().is_none() {
+                        continue;
+                    }
+                    let Some(row) = editor.row_bounds(decoration.row()) else {
+                        continue;
+                    };
+                    // From the editor's own left edge: the band starts
+                    // there, before the input's padding.
+                    let bounds = Bounds::new(
+                        point(bounds.left(), row.top()),
+                        gpui_kit::size(gutter_end - bounds.left(), row.size.height),
+                    );
+                    covers.push((bounds, under.background));
+                    if decoration.row() == caret_row
+                        && let Some(color) = under.caret_row
+                    {
+                        covers.push((bounds, color));
+                    }
+                }
+            }
             let rows: Vec<_> = marks
                 .iter()
                 .filter_map(|mark| Some((*mark, editor.row_bounds(mark.row)?)))
@@ -219,15 +264,29 @@ pub(crate) fn gutter_overlay(
                 let x = match mark.lane {
                     // `iconX = lineNumberAreaOffset + lineNumberAreaWidth - iconWidth`.
                     GutterLane::LineNumbers => numbers_right - icon_size.width,
-                    GutterLane::Markers => numbers_right,
+                    // The icons area follows the gap after the line numbers
+                    // (`EditorGutterLayout.createNewUILayout`).
+                    GutterLane::Markers => numbers_right + under.icon_gap,
                 };
                 let y = row.top() + (row.size.height - icon_size.height) / 2.;
                 icon.prepaint_at(point(x, y), window, cx);
                 icons.push(icon);
             }
-            (input, icons)
+            (input, covers, icons)
         },
-        |_, (input, mut icons): (Bounds<Pixels>, Vec<AnyElement>), window, cx| {
+        |bounds,
+         (input, covers, mut icons): (
+            Bounds<Pixels>,
+            Vec<(Bounds<Pixels>, Hsla)>,
+            Vec<AnyElement>,
+        ),
+         window,
+         cx| {
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                for (cover, color) in covers {
+                    window.paint_quad(gpui_kit::fill(cover, color));
+                }
+            });
             window.with_content_mask(Some(ContentMask { bounds: input }), |window| {
                 for icon in &mut icons {
                     icon.paint(window, cx);

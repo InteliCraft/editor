@@ -254,6 +254,19 @@ impl EditorLook {
         self.background
     }
 
+    /// The gutter's background: `EDITOR_GUTTER_BACKGROUND`, else the
+    /// editor's.
+    pub(crate) fn gutter_background(&self) -> Hsla {
+        self.style
+            .editor_gutter_background
+            .unwrap_or(self.background)
+    }
+
+    /// `CARET_ROW_COLOR`, the caret row's band.
+    pub(crate) fn caret_row(&self) -> Option<Hsla> {
+        self.style.editor_active_line
+    }
+
     /// The default text color.
     pub fn foreground(&self) -> Hsla {
         self.foreground

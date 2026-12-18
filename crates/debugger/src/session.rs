@@ -1235,7 +1235,9 @@ impl DebugSession {
         let response = session.request::<Evaluate>(EvaluateArguments {
             expression: expression.to_owned(),
             frame_id: self.selected_frame().map(|frame| frame.id),
-            context: Some("repl".into()),
+            // An expression, as IntelliJ's Evaluate is, not a console line:
+            // in `repl` CodeLLDB reads LLDB commands.
+            context: Some("watch".into()),
         });
         cx.background_spawn(async move { response.await.map_err(|error| error_text(&error)) })
     }
