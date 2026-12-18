@@ -58,6 +58,7 @@
 mod hosts;
 mod manager;
 mod manifest;
+pub mod marketplace;
 mod model;
 mod package;
 mod runtime;
