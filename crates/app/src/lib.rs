@@ -386,6 +386,7 @@ fn active_place(window: &mut Window, cx: &mut App) -> Option<editor::Place> {
 /// Opens files for Go to Declaration, Back and the other jumps: a tab in
 /// the window's workspace, focused.
 fn install_navigation_host(cx: &mut App) {
+    editor::set_current_place_host(cx, active_place);
     editor::set_navigation_host(cx, |path, window, cx| {
         let workspace = Workspace::for_window(window, cx)?;
         if !path.is_file() {

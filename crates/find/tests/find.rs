@@ -558,3 +558,71 @@ async fn replace_in_files_changes_two_files_with_one_undo(cx: &mut TestAppContex
     assert_eq!(text(&main, cx), MAIN);
     assert_eq!(text(&lib, cx), LIB);
 }
+
+#[gpui_kit::test]
+async fn the_rename_preview_lists_the_changes_and_do_refactor_applies_them(
+    cx: &mut TestAppContext,
+) {
+    let fixture = open_project(cx).await;
+    let handle = fixture.handle;
+    let (main, lib) = win(cx, handle, |window, cx| {
+        let open = |path: &Path, window: &mut Window, cx: &mut App| {
+            editor::open_place(
+                &Place {
+                    path: path.to_path_buf(),
+                    position: Position::new(0, 0),
+                },
+                window,
+                cx,
+            )
+            .unwrap()
+        };
+        (
+            open(&fixture.main, window, cx),
+            open(&fixture.lib, window, cx),
+        )
+    });
+    draw(cx, handle);
+
+    let edit_at = |line: u32, character: u32| {
+        lsp_types::TextEdit::new(
+            Range::new(
+                Position::new(line, character),
+                Position::new(line, character + 6),
+            ),
+            "reply".into(),
+        )
+    };
+    let uri = |path: &Path| lang_api::path_to_uri(path).unwrap();
+    let edit = lsp_types::WorkspaceEdit::new(
+        [
+            (uri(&fixture.lib), vec![edit_at(0, 7)]),
+            (uri(&fixture.main), vec![edit_at(1, 12), edit_at(2, 12)]),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    win(cx, handle, |window, cx| {
+        find::show_refactoring_preview(edit, "Rename".into(), window, cx)
+    });
+    draw(cx, handle);
+    let tab = find_tab(&fixture, cx);
+    assert!(cx.read(|cx| tab.read(cx).is_refactoring_preview()));
+    // Nothing changes until Do Refactor.
+    assert_eq!(text(&main, cx), MAIN);
+
+    win(cx, handle, |window, cx| {
+        tab.update(cx, |tab, cx| tab.do_refactor(window, cx))
+    });
+    draw(cx, handle);
+    assert_eq!(
+        text(&main, cx),
+        "fn main() {\n    let a = reply();\n    let b = reply();\n}\n"
+    );
+    assert_eq!(text(&lib, cx), "pub fn reply() -> u32 {\n    42\n}\n");
+    let tabs = cx.read(|cx| {
+        let find = fixture.area.read(cx).find.clone();
+        find.read(cx).selected_tab(cx)
+    });
+    assert!(tabs.is_none(), "Do Refactor closed the preview tab");
+}

@@ -42,6 +42,23 @@ pub fn set_navigation_host(
     cx.set_global(NavigationHost(Rc::new(open)));
 }
 
+type CurrentPlace = Rc<dyn Fn(&mut Window, &mut App) -> Option<Place>>;
+
+/// The caret of the window's active editor, which a jump from a tool
+/// window (Find, Hierarchy) records for Back. Installed by the app.
+#[derive(Clone)]
+pub struct CurrentPlaceHost(CurrentPlace);
+
+impl Global for CurrentPlaceHost {}
+
+/// Install the lookup of the active editor's caret.
+pub fn set_current_place_host(
+    cx: &mut App,
+    current: impl Fn(&mut Window, &mut App) -> Option<Place> + 'static,
+) {
+    cx.set_global(CurrentPlaceHost(Rc::new(current)));
+}
+
 /// Back and Forward stacks and the last edit location.
 #[derive(Default)]
 pub struct NavigationHistory {
@@ -91,14 +108,18 @@ pub fn open_place(place: &Place, window: &mut Window, cx: &mut App) -> Option<En
     Some(editor)
 }
 
-/// Jump from `from` (the caret before the jump, when there is one) to
-/// `to`, recording `from` for Back.
+/// Jump from `from` (the caret before the jump; `None` for the active
+/// editor's caret) to `to`, recording `from` for Back.
 pub fn navigate(
     from: Option<Place>,
     to: &Place,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Entity<FileEditor>> {
+    let from = from.or_else(|| {
+        let host = cx.try_global::<CurrentPlaceHost>()?.clone();
+        (host.0)(window, cx)
+    });
     if let Some(from) = from.filter(|from| from != to) {
         cx.default_global::<NavigationHistory>().push(from);
     }

@@ -33,7 +33,8 @@ pub use tree::{Grouping, UsageNode, UsageTree};
 pub use usage::{Usage, usages_from_locations};
 pub use view::{FIND_TOOL_WINDOW, FindToolWindow, FindToolWindowEvent, UsageSource, UsageView};
 pub use windows::{
-    find_tool_window, find_usages, open_tab, set_find_tool_window, show_usages_in_find_window,
+    find_tool_window, find_usages, open_tab, set_find_tool_window, show_refactoring_preview,
+    show_usages_in_find_window,
 };
 
 /// Installs the usages host and the Find in Files actions.
@@ -42,6 +43,9 @@ pub fn init(cx: &mut App) {
         UsagesMode::Popup => show_usages_popup(query, window, cx),
         _ => find_usages(query, window, cx),
     });
+    cx.set_global(editor::RefactoringPreviewHost(std::rc::Rc::new(
+        windows::show_refactoring_preview,
+    )));
     popup::init(cx);
     let registry = ActionRegistry::global_mut(cx);
     registry.on_run("FindInPath", |window, cx| {

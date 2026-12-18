@@ -47,6 +47,8 @@ pub enum UsageSource {
 pub enum UsageViewEvent {
     /// The usages changed.
     Updated,
+    /// Do Refactor or Cancel of a refactoring preview: close the tab.
+    Close,
 }
 
 /// One tab of the Find tool window.
@@ -60,6 +62,8 @@ pub struct UsageView {
     searching: bool,
     _search: Task<()>,
     cancel: Arc<AtomicBool>,
+    /// A refactoring preview's edit and command name, applied by Do Refactor.
+    refactoring: Option<(lsp_types::WorkspaceEdit, SharedString)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -119,6 +123,7 @@ impl UsageView {
             searching: false,
             _search: Task::ready(()),
             cancel: Arc::new(AtomicBool::new(false)),
+            refactoring: None,
             _subscriptions: subscriptions,
         };
         if matches!(this.source, UsageSource::Fixed) {
@@ -557,11 +562,75 @@ pub(crate) fn open_buffers(cx: &App) -> HashMap<PathBuf, String> {
         .collect()
 }
 
+impl UsageView {
+    /// Make this tab a refactoring preview: the tree lists what `edit`
+    /// changes, and Do Refactor applies it as the command `label`.
+    pub fn set_refactoring(
+        &mut self,
+        edit: lsp_types::WorkspaceEdit,
+        label: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        self.title = format!("Refactoring Preview: {label}").into();
+        self.refactoring = Some((edit, label));
+        cx.notify();
+    }
+
+    /// Whether the tab is a refactoring preview.
+    pub fn is_refactoring_preview(&self) -> bool {
+        self.refactoring.is_some()
+    }
+
+    /// Do Refactor: apply the previewed edit and close the tab.
+    pub fn do_refactor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((edit, label)) = self.refactoring.take() {
+            editor::apply_workspace_edit(edit, label, window, cx).detach_and_log_err(cx);
+        }
+        cx.emit(UsageViewEvent::Close);
+    }
+
+    /// IntelliJ's refactoring preview buttons under the usage tree
+    /// (`UsageViewImpl.addPerformOperationAction`).
+    fn refactoring_buttons(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        self.refactoring.as_ref()?;
+        let gap = ij_px(cx.ij_tokens().vcs().commit_button_gap(), cx);
+        let inset = ij_px(cx.ij_tokens().vcs().dialog_gap(), cx);
+        let this = cx.entity().downgrade();
+        let cancel = this.clone();
+        Some(
+            div()
+                .flex()
+                .flex_row()
+                .gap(gap)
+                .p(inset)
+                .child(
+                    ij_ui::PushButton::new("do-refactor", "Do Refactor")
+                        .default_button(true)
+                        .on_click(move |_, window, cx| {
+                            let _ = this.update(cx, |this, cx| this.do_refactor(window, cx));
+                        }),
+                )
+                .child(
+                    ij_ui::PushButton::new("cancel-refactor", "Cancel").on_click(
+                        move |_, _, cx| {
+                            let _ = cancel.update(cx, |this, cx| {
+                                this.refactoring = None;
+                                cx.emit(UsageViewEvent::Close);
+                            });
+                        },
+                    ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
 impl Render for UsageView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let proportion = cx.ij_tokens().find().find_window_tree_proportion();
         let background = cx.ij_tokens().tool_window().background();
         let separator = cx.ij_tokens().separator().color();
+        let buttons = self.refactoring_buttons(cx);
         div()
             .id(SharedString::from(format!("usage-view-{}", self.id)))
             .on_action(cx.listener(Self::on_run_action))
@@ -578,7 +647,10 @@ impl Render for UsageView {
                     .h_full()
                     .w(relative(proportion))
                     .min_w_0()
-                    .child(LazyTree::new(&self.tree)),
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_1().min_h_0().child(LazyTree::new(&self.tree)))
+                    .children(buttons),
             )
             .child(div().h_full().w(ij_px(1, cx)).bg(separator))
             .child(
@@ -680,6 +752,13 @@ impl FindToolWindow {
 
     fn add_tab(&mut self, view: Entity<UsageView>, cx: &mut Context<Self>) {
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&view, |this, view, event, cx| {
+            if *event == UsageViewEvent::Close {
+                let id = view.read(cx).id;
+                this.close_tab(id, cx);
+            }
+        })
+        .detach();
         self.selected = Some(view.read(cx).id);
         self.tabs.push(view);
         cx.notify();

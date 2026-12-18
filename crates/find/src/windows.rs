@@ -131,3 +131,53 @@ pub(crate) fn go_to_occurrence(forward: bool, window: &mut Window, cx: &mut App)
     };
     tab.update(cx, |tab, cx| tab.go_to_occurrence(forward, window, cx));
 }
+
+/// The locations a workspace edit changes, for its preview.
+fn edit_locations(edit: &lsp_types::WorkspaceEdit) -> Vec<lsp_types::Location> {
+    use lsp_types::{DocumentChangeOperation, DocumentChanges, Location, OneOf};
+    let mut locations = Vec::new();
+    for (uri, edits) in edit.changes.iter().flatten() {
+        locations.extend(edits.iter().map(|e| Location::new(uri.clone(), e.range)));
+    }
+    let document_edits: Vec<_> = match &edit.document_changes {
+        Some(DocumentChanges::Edits(edits)) => edits.iter().collect(),
+        Some(DocumentChanges::Operations(operations)) => operations
+            .iter()
+            .filter_map(|operation| match operation {
+                DocumentChangeOperation::Edit(edit) => Some(edit),
+                DocumentChangeOperation::Op(_) => None,
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    for document in document_edits {
+        let uri = &document.text_document.uri;
+        locations.extend(document.edits.iter().map(|edit| {
+            let range = match edit {
+                OneOf::Left(edit) => edit.range,
+                OneOf::Right(annotated) => annotated.text_edit.range,
+            };
+            Location::new(uri.clone(), range)
+        }));
+    }
+    locations
+}
+
+/// The Rename dialog's Preview: a Find tool window tab listing what `edit`
+/// changes, with Do Refactor and Cancel (`BaseRefactoringProcessor.previewRefactoring`).
+pub fn show_refactoring_preview(
+    edit: lsp_types::WorkspaceEdit,
+    label: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let usages = crate::usage::usages_from_locations(edit_locations(&edit), cx);
+    let Some(view) = ensure_find_tool_window(window, cx) else {
+        return;
+    };
+    let tab = view.update(cx, |view, cx| {
+        view.add_usages(label.clone(), None, usages, window, cx)
+    });
+    tab.update(cx, |tab, cx| tab.set_refactoring(edit, label, cx));
+    activate(&tab, window, cx);
+}

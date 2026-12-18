@@ -48,7 +48,7 @@ pub use inspection::{InspectionWidget, ProblemCounts};
 pub use languages::{PLAIN_TEXT, builtin_languages, grammar_for, language_for_path};
 pub use navigation::{
     NavigationHistory, NavigationHost, Place, go_back, go_forward, go_to_last_edit, navigate,
-    open_place, set_navigation_host,
+    open_place, set_current_place_host, set_navigation_host,
 };
 pub use popup::{TargetChooser, open_target_chooser};
 pub use style::{EditorLook, EditorMetrics, LineNumbers, SeverityLook};
