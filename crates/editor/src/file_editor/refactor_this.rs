@@ -120,7 +120,11 @@ impl FileEditor {
         cx: &mut Context<Self>,
     ) {
         let mut items = vec![Item::Rename];
-        items.extend(actions.into_iter().map(|action| Item::Action(Box::new(action))));
+        items.extend(
+            actions
+                .into_iter()
+                .map(|action| Item::Action(Box::new(action))),
+        );
         self.insight.refactor_this = Some(RefactorThis { items, selected: 0 });
         self.insight.caret = Some(offset);
         cx.notify();

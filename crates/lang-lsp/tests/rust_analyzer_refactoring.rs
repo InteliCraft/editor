@@ -23,7 +23,8 @@ async fn deadline<T>(what: &str, future: impl std::future::Future<Output = T>) -
     .unwrap_or_else(|| panic!("timed out waiting for {what}"))
 }
 
-const MAIN: &str = "mod math;\n\nfn main() {\n    let sum = math::add(1, 2);\n    println!(\"{sum}\");\n}\n";
+const MAIN: &str =
+    "mod math;\n\nfn main() {\n    let sum = math::add(1, 2);\n    println!(\"{sum}\");\n}\n";
 const MATH: &str = "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n";
 
 fn scratch_project() -> PathBuf {
@@ -122,10 +123,7 @@ fn rust_analyzer_renames_across_files_and_lists_callers() {
         .await;
         assert_eq!(
             edited_uris(&edit),
-            [
-                main_document.uri().clone(),
-                math_document.uri().clone()
-            ]
+            [main_document.uri().clone(), math_document.uri().clone()]
         );
 
         let items = deadline("prepare call hierarchy", async {
