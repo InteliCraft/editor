@@ -1,5 +1,8 @@
 //! [`SettingsPage`]: the pages of the Settings tree, in IntelliJ's order.
 
+use std::collections::HashSet;
+use std::sync::{LazyLock, Mutex};
+
 /// A page of the Settings tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -77,6 +80,9 @@ pub enum SettingsPage {
     ActionsOnSave,
     /// Tools > External Tools.
     ExternalTools,
+    /// Tools > <plugin name>: the settings a plugin declares in the
+    /// `[settings]` table of its manifest.
+    PluginSettings(PluginPage),
     /// Backup and Sync.
     BackupSync,
     /// Advanced Settings.
@@ -98,7 +104,55 @@ pub(crate) const ROOTS: &[SettingsPage] = &[
     SettingsPage::AdvancedSettings,
 ];
 
+/// A plugin's page under Tools. Its texts are interned, so the page stays
+/// `Copy` like the built-in ones; a plugin interns them once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PluginPage {
+    plugin_id: &'static str,
+    name: &'static str,
+    element_id: &'static str,
+}
+
+/// Every text a [`PluginPage`] was made with, each kept once.
+static INTERNED: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Default::default);
+
+fn intern(text: &str) -> &'static str {
+    let mut interned = INTERNED.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(found) = interned.get(text) {
+        return found;
+    }
+    let leaked: &'static str = Box::leak(text.to_owned().into_boxed_str());
+    interned.insert(leaked);
+    leaked
+}
+
+impl PluginPage {
+    /// The page of the plugin `plugin_id`, titled with its `name`.
+    pub fn new(plugin_id: &str, name: &str) -> Self {
+        Self {
+            plugin_id: intern(plugin_id),
+            name: intern(name),
+            element_id: intern(&format!("plugin-settings-{plugin_id}")),
+        }
+    }
+
+    /// The plugin.
+    pub fn plugin_id(&self) -> &'static str {
+        self.plugin_id
+    }
+
+    /// The plugin's name: the tree text.
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
 impl SettingsPage {
+    /// The page of a plugin's settings.
+    pub fn plugin(plugin_id: &str, name: &str) -> Self {
+        Self::PluginSettings(PluginPage::new(plugin_id, name))
+    }
+
     /// The tree text.
     pub const fn title(self) -> &'static str {
         match self {
@@ -138,6 +192,7 @@ impl SettingsPage {
             Self::Tools => "Tools",
             Self::ActionsOnSave => "Actions on Save",
             Self::ExternalTools => "External Tools",
+            Self::PluginSettings(page) => page.name,
             Self::BackupSync => "Backup and Sync",
             Self::AdvancedSettings => "Advanced Settings",
         }
@@ -182,12 +237,14 @@ impl SettingsPage {
             Self::Tools => "tools",
             Self::ActionsOnSave => "actions-on-save",
             Self::ExternalTools => "external-tools",
+            Self::PluginSettings(page) => page.element_id,
             Self::BackupSync => "backup-sync",
             Self::AdvancedSettings => "advanced-settings",
         }
     }
 
-    /// The pages under this one.
+    /// The built-in pages under this one. Tools also holds a page per
+    /// plugin with settings, which the dialog adds.
     pub const fn children(self) -> &'static [Self] {
         match self {
             Self::AppearanceBehavior => &[
@@ -232,6 +289,9 @@ impl SettingsPage {
 
     /// The group the page is in.
     pub fn parent(self) -> Option<Self> {
+        if let Self::PluginSettings(_) = self {
+            return Some(Self::Tools);
+        }
         fn find(pages: &[SettingsPage], page: SettingsPage) -> Option<SettingsPage> {
             pages.iter().find_map(|candidate| {
                 if candidate.children().contains(&page) {
@@ -275,5 +335,10 @@ mod tests {
             ]
         );
         assert_eq!(SettingsPage::Keymap.parent(), None);
+        let page = SettingsPage::plugin("hello", "Hello");
+        assert_eq!(page, SettingsPage::plugin("hello", "Hello"));
+        assert_eq!(page.title(), "Hello");
+        assert_eq!(page.id(), "plugin-settings-hello");
+        assert_eq!(page.path(), [SettingsPage::Tools, page]);
     }
 }

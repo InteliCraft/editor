@@ -22,6 +22,7 @@ use ij_theme::{ActiveIjTheme as _, IjThemeKind, ij_px, ij_px_f, ij_radius};
 use ij_ui::{ActionButton, SearchField};
 
 use crate::page::{ROOTS, SettingsPage};
+use crate::plugin_settings::PluginSettingsState;
 use crate::plugins_page::{PluginsHeader, PluginsPage, counter};
 use crate::store::{SettingsStore, UserSettings, apply_settings};
 use crate::widgets::{PushButton, group_title, ui_font};
@@ -75,6 +76,8 @@ pub struct SettingsDialog {
     keymap_visible: Rc<Vec<usize>>,
     keymap_scroll: UniformListScrollHandle,
     plugins_page: Option<Entity<PluginsPage>>,
+    /// Tools > <plugin name> pages.
+    pub(crate) plugin_settings: PluginSettingsState,
     dialog: Option<DialogId>,
     _subscriptions: Vec<Subscription>,
 }
@@ -238,6 +241,7 @@ impl SettingsDialog {
             keymap_visible: Rc::new(Vec::new()),
             keymap_scroll: UniformListScrollHandle::new(),
             plugins_page: None,
+            plugin_settings: PluginSettingsState::default(),
             dialog: None,
             _subscriptions: subscriptions,
         };
@@ -254,7 +258,22 @@ impl SettingsDialog {
             this._subscriptions
                 .push(cx.observe(&marketplace, |_, _, cx| cx.notify()));
         }
+        this.watch_plugin_settings(window, cx);
         this
+    }
+
+    pub(crate) fn push_subscription(&mut self, subscription: Subscription) {
+        self._subscriptions.push(subscription);
+    }
+
+    /// The pages under `page`: the built-in ones, and for Tools a page per
+    /// plugin with settings.
+    pub(crate) fn children_of(&self, page: SettingsPage) -> Vec<SettingsPage> {
+        let mut children = page.children().to_vec();
+        if page == SettingsPage::Tools {
+            children.extend(self.plugin_settings.pages());
+        }
+        children
     }
 
     pub(crate) fn set_dialog(&mut self, dialog: DialogId) {
@@ -284,9 +303,11 @@ impl SettingsDialog {
 
     /// Whether the pending settings differ from the ones in effect.
     pub fn is_modified(&self, cx: &App) -> bool {
-        cx.try_global::<SettingsStore>()
-            .map(|store| store.settings() != &self.pending)
-            .unwrap_or(true)
+        self.plugin_settings.is_modified()
+            || cx
+                .try_global::<SettingsStore>()
+                .map(|store| store.settings() != &self.pending)
+                .unwrap_or(true)
     }
 
     /// The Keymap page's rows under its search: `(action text, shortcuts)`.
@@ -306,6 +327,7 @@ impl SettingsDialog {
         if let Err(error) = apply_settings(self.pending.clone(), cx) {
             eprintln!("intelicraft: cannot save settings: {error:#}");
         }
+        self.apply_plugin_settings(cx);
         cx.notify();
     }
 
@@ -370,13 +392,13 @@ impl SettingsDialog {
         let mut any_child = false;
         if query.is_empty() {
             if self.expanded.contains(&page) {
-                for child in page.children() {
-                    self.collect_lines(*child, depth + 1, query, false, &mut children);
+                for child in self.children_of(page) {
+                    self.collect_lines(child, depth + 1, query, false, &mut children);
                 }
             }
         } else {
-            for child in page.children() {
-                any_child |= self.collect_lines(*child, depth + 1, query, matches, &mut children);
+            for child in self.children_of(page) {
+                any_child |= self.collect_lines(child, depth + 1, query, matches, &mut children);
             }
         }
         let shown = query.is_empty() || matches || any_child;
@@ -516,7 +538,7 @@ impl SettingsDialog {
                     .overflow_y_scroll()
                     .children(lines.into_iter().map(|line| {
                         let page = line.page;
-                        let expandable = !page.children().is_empty();
+                        let expandable = !self.children_of(page).is_empty();
                         let expanded = searching || self.expanded.contains(&page);
                         let selected = page == self.page;
                         let chevron = expandable.then(|| {
@@ -801,10 +823,10 @@ impl SettingsDialog {
                     .text_color(text.info_foreground())
                     .child("Use the pages under this node to configure the settings:"),
             )
-            .children(self.page.children().iter().map(|child| {
-                let page = *child;
+            .children(self.children_of(self.page).into_iter().map(|page| {
                 div()
                     .id(SharedString::from(format!("settings-link-{}", page.id())))
+                    .test_support()
                     .pl(ij_px(tokens.group_indent(), cx))
                     .text_color(text.link_foreground())
                     .cursor_pointer()
@@ -826,7 +848,8 @@ impl SettingsDialog {
             },
             SettingsPage::NodeJs => self.render_nodejs(cx),
             SettingsPage::ActionsOnSave => self.render_actions_on_save(cx),
-            page if !page.children().is_empty() => self.render_group_page(cx),
+            page @ SettingsPage::PluginSettings(_) => self.render_plugin_settings(page, cx),
+            page if !self.children_of(page).is_empty() => self.render_group_page(cx),
             page => placeholder_page(page, cx),
         }
     }

@@ -3,7 +3,8 @@
 //! - [`SettingsDialog`]: IntelliJ's Settings (`Ctrl+Alt+S`): a searchable
 //!   tree, the page under a breadcrumb, OK / Cancel / Apply. Pages:
 //!   Appearance (theme, UI font size, compact mode), Editor > Font, Keymap,
-//!   Plugins; the rest of IntelliJ's tree shows placeholders.
+//!   Plugins, and Tools › <plugin name> for each plugin that declares
+//!   `[settings]`; the rest of IntelliJ's tree shows placeholders.
 //! - [`SettingsStore`]: `settings.toml` in the user's config directory,
 //!   applied at startup by [`init`].
 //! - [`EditorSettings`]: the editor font, a global the editor reads and
@@ -24,6 +25,7 @@ mod dialog;
 mod nodejs;
 mod page;
 mod plugin_dialogs;
+mod plugin_settings;
 mod plugins;
 mod plugins_page;
 mod store;
@@ -42,7 +44,7 @@ use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f};
 use ij_ui::ActionButton;
 
 pub use dialog::{KEY_CONTEXT, SettingsDialog};
-pub use page::SettingsPage;
+pub use page::{PluginPage, SettingsPage};
 pub use plugin_dialogs::{
     PermissionDialog, RepositoryDialog, capability_lines, install_permission_prompts,
     open_permission_dialog, open_repository_dialog,

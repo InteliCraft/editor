@@ -19,6 +19,7 @@ toolchain = { path = "../toolchain" }
 dirs = "6"
 toml = "1"
 log = "0.4"
+serde_json.workspace = true
 semver = "1"
 
 [dev-dependencies]
