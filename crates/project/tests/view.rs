@@ -335,3 +335,47 @@ async fn the_rename_dialog_runs_the_before_rename_hook_first(cx: &mut TestAppCon
     );
     assert!(renamed.exists() && !file.exists());
 }
+
+#[gpui_kit::test]
+async fn plugin_actions_join_the_context_menu_at_their_anchor(cx: &mut TestAppContext) {
+    let fixture = open_with(cx, &["Cargo.toml"]).await;
+    cx.update(|cx| {
+        let registry = actions::ActionRegistry::global_mut(cx);
+        registry.register(actions::ActionSpec::new("plugin.after-copy", "After Copy"));
+        registry.register(actions::ActionSpec::new("plugin.first", "First of All"));
+        registry.add_to_group(
+            actions::PROJECT_VIEW_POPUP_MENU,
+            "plugin.after-copy",
+            actions::GroupAnchor::After("CopyPaths".into()),
+        );
+        registry.add_to_group(
+            actions::PROJECT_VIEW_POPUP_MENU,
+            "plugin.first",
+            actions::GroupAnchor::First,
+        );
+    });
+    let row = gpui_kit::SharedString::from(format!(
+        "path:{}",
+        fixture.root.join("Cargo.toml").display()
+    ));
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(row, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        let y = |label: &str| window.find_by_label(label).bounds().origin.y;
+        let (first, new, copy, after, rename) = (
+            y("First of All"),
+            y("New"),
+            y("Copy Absolute Path"),
+            y("After Copy"),
+            y("Rename…"),
+        );
+        assert!(first < new, "`first` goes above the menu's own items");
+        assert!(copy < after && after < rename, "`after` follows its target");
+    })
+    .unwrap();
+}

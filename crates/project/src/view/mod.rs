@@ -6,7 +6,7 @@ mod tree;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use actions::RunAction;
+use actions::{ActionRegistry, GroupItem, RunAction};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::prelude::*;
@@ -631,21 +631,57 @@ impl ProjectView {
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
         let run = |id: &'static str| RunAction::new(id).boxed_clone();
-        menu.action_context(focus)
-            .submenu("New", window, cx, move |menu, _, _| {
-                menu.menu("File", run("NewFile"))
-                    .menu("Directory", run("NewDir"))
-            })
-            .separator()
-            .menu("Copy Absolute Path", run("CopyPaths"))
-            .separator()
-            .menu_with_disabled("Rename…", run("RenameElement"), !editable)
-            .menu_with_disabled("Delete…", run("$Delete"), !editable)
-            .separator()
-            .submenu("Open In", window, cx, move |menu, _, _| {
-                menu.menu("Files", run("RevealIn"))
-                    .menu("Terminal", run("Terminal.OpenInTerminal"))
-            })
+        // The menu's own items, with plugin actions added to
+        // `ProjectViewPopupMenu` merged in by their anchors.
+        let own = vec![
+            PopupEntry::New,
+            PopupEntry::Separator,
+            PopupEntry::Action("CopyPaths", "Copy Absolute Path", false),
+            PopupEntry::Separator,
+            PopupEntry::Action("RenameElement", "Rename…", !editable),
+            PopupEntry::Action("$Delete", "Delete…", !editable),
+            PopupEntry::Separator,
+            PopupEntry::OpenIn,
+        ];
+        let items = match cx.try_global::<ActionRegistry>() {
+            Some(registry) => {
+                registry.arrange_group(actions::PROJECT_VIEW_POPUP_MENU, own, |entry| match entry {
+                    PopupEntry::Action(id, _, _) => Some(*id),
+                    _ => None,
+                })
+            }
+            None => own.into_iter().map(GroupItem::Own).collect(),
+        };
+        let mut menu = menu.action_context(focus);
+        for item in items {
+            menu = match item {
+                GroupItem::Own(PopupEntry::New) => {
+                    menu.submenu("New", window, cx, move |menu, _, _| {
+                        menu.menu("File", run("NewFile"))
+                            .menu("Directory", run("NewDir"))
+                    })
+                }
+                GroupItem::Own(PopupEntry::OpenIn) => {
+                    menu.submenu("Open In", window, cx, move |menu, _, _| {
+                        menu.menu("Files", run("RevealIn"))
+                            .menu("Terminal", run("Terminal.OpenInTerminal"))
+                    })
+                }
+                GroupItem::Own(PopupEntry::Separator) => menu.separator(),
+                GroupItem::Own(PopupEntry::Action(id, text, disabled)) => {
+                    menu.menu_with_disabled(text, run(id), disabled)
+                }
+                GroupItem::Added(id) => {
+                    let text = cx
+                        .try_global::<ActionRegistry>()
+                        .and_then(|registry| registry.spec(id.as_str()))
+                        .map(|spec| spec.text().clone())
+                        .unwrap_or_else(|| id.as_shared().clone());
+                    menu.menu(text, RunAction::new(id).boxed_clone())
+                }
+            };
+        }
+        menu
     }
 }
 
@@ -678,4 +714,16 @@ impl Render for ProjectView {
                     }),
             )
     }
+}
+
+/// An item of the Project view's own context menu.
+#[derive(Clone, Copy)]
+enum PopupEntry {
+    /// The "New" submenu.
+    New,
+    /// The "Open In" submenu.
+    OpenIn,
+    Separator,
+    /// An action: id, text, disabled.
+    Action(&'static str, &'static str, bool),
 }

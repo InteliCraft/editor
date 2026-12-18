@@ -72,6 +72,9 @@ pub enum FileEditorEvent {
     LoadFailed { message: SharedString },
     /// The text started or stopped differing from the file on disk.
     DirtyChanged { dirty: bool },
+    /// The text changed, by an edit or a reload. Sent for every change;
+    /// listeners debounce.
+    Edited,
     /// The text was written to disk.
     Saved,
     /// Writing the file failed.
@@ -325,7 +328,24 @@ impl FileEditor {
                     }
                     return;
                 }
-                default_context_menu(NativeMenu::new(), capabilities).show(position, window, cx);
+                // Plugin actions added to `EditorPopupMenu`: "first" ones
+                // above the built-in items, the rest below them.
+                let (first, rest) = plugin_menu_items(actions::EDITOR_POPUP_MENU, cx);
+                let mut menu = NativeMenu::new();
+                for (text, action) in first {
+                    menu = menu.menu(text, action);
+                }
+                if !menu.is_empty() {
+                    menu = menu.separator();
+                }
+                let mut menu = default_context_menu(menu, capabilities);
+                if !rest.is_empty() {
+                    menu = menu.separator();
+                }
+                for (text, action) in rest {
+                    menu = menu.menu(text, action);
+                }
+                menu.show(position, window, cx);
             }));
             state
         });
@@ -396,6 +416,7 @@ impl FileEditor {
             cx.subscribe(&state, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.update_dirty(cx);
+                    cx.emit(FileEditorEvent::Edited);
                 }
             }),
             cx.subscribe(&state, |this, _, event: &InputEditsEvent, cx| {
@@ -1836,4 +1857,34 @@ impl Render for FileEditor {
                 this.child(self.render_inspection_widget(cx))
             })
     }
+}
+
+/// A menu item: its text and the action it dispatches.
+type MenuItem = (SharedString, Box<dyn gpui_kit::Action>);
+
+/// The actions plugins added to `group`, as menu items: those anchored
+/// first, then the rest. The editor's own items have no action ids to
+/// anchor to, so "before" and "after" anchors land in the rest.
+fn plugin_menu_items(group: &str, cx: &App) -> (Vec<MenuItem>, Vec<MenuItem>) {
+    let Some(registry) = cx.try_global::<actions::ActionRegistry>() else {
+        return (Vec::new(), Vec::new());
+    };
+    let item = |id: &actions::ActionId| {
+        let text = registry
+            .spec(id.as_str())
+            .map(|spec| spec.text().clone())
+            .unwrap_or_else(|| id.as_shared().clone());
+        (
+            text,
+            Box::new(RunAction::new(id.clone())) as Box<dyn gpui_kit::Action>,
+        )
+    };
+    let (first, rest): (Vec<_>, Vec<_>) = registry
+        .group_additions(group)
+        .iter()
+        .partition(|(_, anchor)| *anchor == actions::GroupAnchor::First);
+    (
+        first.into_iter().map(|(id, _)| item(id)).collect(),
+        rest.into_iter().map(|(id, _)| item(id)).collect(),
+    )
 }

@@ -13,7 +13,7 @@ use std::time::Duration;
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::{FutureExt as _, StreamExt as _};
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Entity, TestAppContext, Window, WindowBounds,
     WindowOptions, px, size,
@@ -202,6 +202,19 @@ impl Harness {
     }
 }
 
+fn hover_label(window: &mut Window, label: &str, cx: &mut App) {
+    let at = window.find_by_label(label).bounds().center();
+    window.pointer_move(at, None, cx);
+}
+
+/// Clicks the centre of the element labelled `label`, such as a menu item.
+fn click_label(window: &mut Window, label: &str, cx: &mut App) {
+    let at = window.find_by_label(label).bounds().center();
+    window.pointer_move(at, None, cx);
+    window.pointer_down(at, gpui_kit::MouseButton::Left, cx);
+    window.pointer_up(at, gpui_kit::MouseButton::Left, cx);
+}
+
 fn has_stripe(window: &mut Window) -> bool {
     window.try_find(format!("stripe-{TOOL_WINDOW}")).is_some()
 }
@@ -272,10 +285,29 @@ async fn hello_toolwindow_round_trips_through_the_workspace(cx: &mut TestAppCont
     })
     .await;
 
-    // The greet action shows a balloon.
+    // The greet action shows a balloon; the plugin put it in the main
+    // menu's Tools menu, after the built-in items.
     h.update(cx, |window, cx| {
         assert_eq!(window.notifications(cx).len(), 0);
-        assert!(actions::run_action("hello-toolwindow.greet", window, cx));
+        window.render_frame(cx);
+        window.click("main-menu", cx);
+        window.render_frame(cx);
+        hover_label(window, "Tools", cx);
+    });
+    cx.run_until_parked();
+    h.update(cx, |window, cx| {
+        window.render_frame(cx);
+        let builtin = window
+            .find_by_label("IDE Scripting Console")
+            .bounds()
+            .origin
+            .y;
+        let greet = window.find_by_label("Hello: Greet").bounds().origin.y;
+        assert!(
+            greet > builtin,
+            "anchor `last` puts it after the built-in items"
+        );
+        click_label(window, "Hello: Greet", cx);
     });
     h.wait_until("the greeting balloon", cx, |window, cx| {
         window.notifications(cx).len() == 1

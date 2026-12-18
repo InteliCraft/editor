@@ -2,7 +2,7 @@
 //! actions, registered as [`ActionSpec`]s and shown from the hamburger
 //! button as a popup menu.
 
-use actions::{ActionId, ActionRegistry, ActionSpec, RunAction};
+use actions::{ActionId, ActionRegistry, ActionSpec, GroupItem, RunAction};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::{App, Context, SharedString, Window};
 
@@ -256,6 +256,7 @@ pub(crate) fn build_menu(
         let tool_windows = tool_windows.clone();
         let entries: &'static [Entry] = entries;
         let is_view = *name == "View";
+        let is_tools = *name == "Tools";
         menu = menu.submenu(*name, window, cx, move |mut submenu, _, cx| {
             if is_view && !tool_windows.is_empty() {
                 for (id, title) in &tool_windows {
@@ -263,12 +264,26 @@ pub(crate) fn build_menu(
                 }
                 submenu = submenu.separator();
             }
-            for entry in entries {
-                submenu = match entry {
-                    Action(id, _) => {
-                        submenu.menu(action_text(id, cx), Box::new(RunAction::new(*id)))
+            // Plugins add actions to Tools (`ToolsMenu`) at runtime.
+            let registry = cx.try_global::<ActionRegistry>().filter(|_| is_tools);
+            let items = if let Some(registry) = registry {
+                registry.arrange_group(actions::TOOLS_MENU, entries.to_vec(), |entry| match entry {
+                    Action(id, _) => Some(*id),
+                    Separator => None,
+                })
+            } else {
+                entries.iter().copied().map(GroupItem::Own).collect()
+            };
+            for item in items {
+                submenu = match item {
+                    GroupItem::Own(Action(id, _)) => {
+                        submenu.menu(action_text(id, cx), Box::new(RunAction::new(id)))
                     }
-                    Separator => submenu.separator(),
+                    GroupItem::Own(Separator) => submenu.separator(),
+                    GroupItem::Added(id) => submenu.menu(
+                        action_text(id.as_str(), cx),
+                        Box::new(RunAction::new(id.clone())),
+                    ),
                 };
             }
             submenu
