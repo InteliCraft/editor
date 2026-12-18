@@ -1,10 +1,11 @@
 use std::rc::Rc;
 
-use gpui_kit::{Action, App, Global, Window};
+use gpui_kit::{Action, App, Global, SharedString, Window};
 use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::group::{GroupAnchor, GroupItem, arrange};
 use crate::{ActionId, ActionSpec};
 
 /// What runs when an action is performed.
@@ -50,6 +51,8 @@ impl RunAction {
 pub struct ActionRegistry {
     specs: IndexMap<ActionId, ActionSpec>,
     handlers: IndexMap<ActionId, ActionHandler>,
+    /// Actions added to groups, by group id, in the order they were added.
+    groups: IndexMap<SharedString, Vec<(ActionId, GroupAnchor)>>,
 }
 
 impl Global for ActionRegistry {}
@@ -73,6 +76,9 @@ impl ActionRegistry {
     /// Removes an action's spec and handler, returning the spec.
     pub fn unregister(&mut self, id: &str) -> Option<ActionSpec> {
         self.handlers.shift_remove(id);
+        for added in self.groups.values_mut() {
+            added.retain(|(action, _)| action.as_str() != id);
+        }
         self.specs.shift_remove(id)
     }
 
@@ -111,6 +117,49 @@ impl ActionRegistry {
     /// Whether `id` has a handler and can be run.
     pub fn has_handler(&self, id: &str) -> bool {
         self.handlers.contains_key(id)
+    }
+
+    /// Adds `action` to the group `group` (for example
+    /// [`TOOLS_MENU`](crate::TOOLS_MENU)), or moves it to `anchor` when it
+    /// is there already. Unregistering the action removes it again.
+    pub fn add_to_group(
+        &mut self,
+        group: impl Into<SharedString>,
+        action: impl Into<ActionId>,
+        anchor: GroupAnchor,
+    ) {
+        let action = action.into();
+        let added = self.groups.entry(group.into()).or_default();
+        added.retain(|(existing, _)| *existing != action);
+        added.push((action, anchor));
+    }
+
+    /// Takes `action` out of `group`. Returns whether it was there.
+    pub fn remove_from_group(&mut self, group: &str, action: &str) -> bool {
+        let Some(added) = self.groups.get_mut(group) else {
+            return false;
+        };
+        let before = added.len();
+        added.retain(|(existing, _)| existing.as_str() != action);
+        added.len() != before
+    }
+
+    /// The actions added to `group`, in the order they were added.
+    pub fn group_additions(&self, group: &str) -> &[(ActionId, GroupAnchor)] {
+        self.groups.get(group).map_or(&[], Vec::as_slice)
+    }
+
+    /// Merges the actions added to `group` into the group's own items:
+    /// [`GroupAnchor::First`] ones before them, anchored ones next to their
+    /// target, the rest after them. `id_of` names the action of an own
+    /// item; separators and submenus return `None`.
+    pub fn arrange_group<T>(
+        &self,
+        group: &str,
+        own: Vec<T>,
+        id_of: impl Fn(&T) -> Option<&str>,
+    ) -> Vec<GroupItem<T>> {
+        arrange(own, self.group_additions(group), id_of)
     }
 }
 
