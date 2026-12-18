@@ -1,6 +1,9 @@
 //! The plugin host as the application runs it: the manager, the workspace
 //! bridge, and the seams plugins reach the editor and the languages through.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::Path;
 use std::rc::Rc;
 
 use actions::{ActionRegistry, ActionSpec};
@@ -51,6 +54,7 @@ impl Plugins {
             }));
         let language_host = AppLanguageHost {
             languages: languages.map(Entity::downgrade),
+            grammars: Rc::default(),
         };
         manager.update(cx, |manager, _| {
             manager.set_editor_host(Rc::new(editor_host));
@@ -150,10 +154,12 @@ fn announce_updates(marketplace: &Entity<Marketplace>, cx: &mut App) {
     });
 }
 
-/// Feeds the language contributions of plugins to the language registry and
-/// the language servers.
+/// Feeds the language contributions of plugins to the language registry,
+/// the language servers and the editor's highlighter.
 struct AppLanguageHost {
     languages: Option<WeakEntity<LanguageServers>>,
+    /// The WebAssembly grammars each plugin registered, by plugin id.
+    grammars: Rc<RefCell<HashMap<SharedString, Vec<SharedString>>>>,
 }
 
 impl LanguageHost for AppLanguageHost {
@@ -176,24 +182,103 @@ impl LanguageHost for AppLanguageHost {
     }
 
     fn grammar_registered(&self, grammar: &Grammar, cx: &mut App) {
-        // The editor highlights with the grammars built into gpui-component;
-        // a plugin grammar makes its files known as the language, and they
-        // highlight once a grammar of that name is available.
-        ensure_language(grammar.language_id(), grammar.file_globs(), cx);
+        let language_id = grammar.language_id().clone();
+        // A language the editor already highlights keeps its own grammar.
+        let builtin = LanguageRegistry::try_global(cx)
+            .and_then(|registry| registry.get(&LanguageId::new(language_id.clone())))
+            .and_then(|config| config.grammar_name().cloned())
+            .filter(|name| !editor::is_wasm_grammar(name));
+        if let Some(name) = builtin {
+            log::warn!(
+                "plugin {}: `{language_id}` already highlights with the built-in `{name}` grammar",
+                grammar.plugin_id()
+            );
+            return;
+        }
+        let plugin_id = grammar.plugin_id().clone();
+        let globs = grammar.file_globs().to_vec();
+        let wasm_path = grammar.grammar_path().to_path_buf();
+        let highlights_path = grammar.highlights_path().map(Path::to_path_buf);
+        let grammars = self.grammars.clone();
+        // Reading and compiling the module stays off the UI thread.
+        let loading = cx.background_spawn({
+            let language_id = language_id.clone();
+            async move { load_wasm_grammar(&language_id, &wasm_path, highlights_path.as_deref()) }
+        });
+        cx.spawn(async move |cx| {
+            let loaded = loading.await;
+            cx.update(|cx| match loaded {
+                Ok(()) => {
+                    grammars
+                        .borrow_mut()
+                        .entry(plugin_id)
+                        .or_default()
+                        .push(language_id.clone());
+                    ensure_language(&language_id, &globs, cx);
+                }
+                Err(error) => log::warn!(
+                    "plugin {plugin_id}: cannot load the `{language_id}` grammar: {error:#}"
+                ),
+            })
+        })
+        .detach();
     }
 
     fn contributions_removed(&self, plugin_id: &str, cx: &mut App) {
+        if let Some(names) = self.grammars.borrow_mut().remove(plugin_id) {
+            for name in names {
+                editor::unregister_wasm_grammar(&name);
+            }
+        }
         if let Some(languages) = self.languages.as_ref().and_then(WeakEntity::upgrade) {
             languages.update(cx, |languages, _| languages.remove_plugin(plugin_id));
         }
     }
 }
 
-/// Registers `language_id` for `globs` unless the registry knows it.
+/// Reads a plugin's WebAssembly grammar and highlight query and registers
+/// them with the editor as `language_id`. The module's grammar name is the
+/// language id, else the file name without `tree-sitter-` (as
+/// `tree-sitter build --wasm` names it).
+fn load_wasm_grammar(
+    language_id: &str,
+    wasm_path: &Path,
+    highlights_path: Option<&Path>,
+) -> anyhow::Result<()> {
+    let wasm = std::fs::read(wasm_path)?;
+    let highlights = match highlights_path {
+        Some(path) => std::fs::read_to_string(path)?,
+        None => String::new(),
+    };
+    let stem = wasm_path
+        .file_stem()
+        .map(|stem| {
+            stem.to_string_lossy()
+                .trim_start_matches("tree-sitter-")
+                .replace('-', "_")
+        })
+        .unwrap_or_default();
+    editor::register_wasm_grammar(language_id, language_id, &wasm, &highlights).or_else(|error| {
+        if stem.is_empty() || stem == language_id {
+            return Err(error);
+        }
+        editor::register_wasm_grammar(language_id, &stem, &wasm, &highlights)
+    })
+}
+
+/// Registers `language_id` for `globs` unless the registry knows it; a
+/// known language without a grammar takes the grammar of that name.
 fn ensure_language(language_id: &SharedString, globs: &[SharedString], cx: &mut App) {
     let registry = LanguageRegistry::global_mut(cx);
     let id = LanguageId::new(language_id.clone());
-    if registry.get(&id).is_some() || globs.is_empty() {
+    if let Some(known) = registry.get(&id) {
+        if known.grammar_name().is_none() && editor::is_wasm_grammar(language_id) {
+            let config = known.clone().grammar(language_id.clone());
+            registry.register(config);
+        }
+        return;
+    }
+    if globs.is_empty() {
         return;
     }
     registry.register(

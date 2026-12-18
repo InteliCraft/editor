@@ -32,6 +32,7 @@ mod popup;
 mod style;
 mod syntax;
 mod usages;
+mod wasm_grammar;
 mod workspace_edit;
 
 pub use annotations::{ANNOTATE_ACTION, AnnotationLine, AnnotationMenuBuilder, GutterAnnotations};
@@ -54,6 +55,7 @@ pub use popup::{TargetChooser, open_target_chooser};
 pub use style::{EditorLook, EditorMetrics, LineNumbers, SeverityLook};
 pub use syntax::{Breadcrumb, BreadcrumbKind};
 pub use usages::{UsageQuery, UsagesHost, UsagesMode, set_usages_host, show_usages};
+pub use wasm_grammar::{is_wasm_grammar, register_wasm_grammar, unregister_wasm_grammar};
 pub use workspace_edit::{
     OpenEditors, UndoJournal, apply_workspace_edit, open_editor, open_editors, track_open_editor,
 };

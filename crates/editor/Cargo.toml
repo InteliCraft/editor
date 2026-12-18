@@ -37,8 +37,10 @@ project = { path = "../project" }
 lsp-types = { version = "0.97.0", features = ["proposed"] }
 log = "0.4"
 # The grammar crate gpui-component parses with; the editor walks its trees
-# for folding, breadcrumbs and matched braces.
-tree-sitter = "0.27.2"
+# for folding, breadcrumbs and matched braces. `wasm` loads grammars that
+# plugins ship as WebAssembly (`wasm_grammar`); it links its own Wasmtime
+# (48, through wasmtime-c-api), next to the plugin host's.
+tree-sitter = { version = "0.27.2", features = ["wasm"] }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
