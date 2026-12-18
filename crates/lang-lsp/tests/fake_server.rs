@@ -14,8 +14,8 @@ use lang_lsp::{
     LanguageServer, LspLanguageService, LspServerConfig, ServerEvent, testing::run_fake_server,
 };
 use lsp_types::{
-    CompletionResponse, HoverContents, MarkupContent, Position, Range,
-    TextDocumentContentChangeEvent, Uri,
+    CompletionResponse, DocumentHighlightKind, FileRename, HoverContents, MarkupContent, Position,
+    Range, TextDocumentContentChangeEvent, Uri,
 };
 
 const SERVER_ENV: &str = "LANG_LSP_FAKE_SERVER";
@@ -31,9 +31,10 @@ fn main() {
         });
     }
 
-    let tests: [(&str, fn()); 2] = [
+    let tests: [(&str, fn()); 3] = [
         ("subprocess_lifecycle", subprocess_lifecycle),
         ("crash_is_detected", crash_is_detected),
+        ("navigation_requests", navigation_requests),
     ];
     let filter = std::env::args().skip(1).find(|arg| !arg.starts_with('-'));
     let mut ran = 0;
@@ -217,5 +218,103 @@ fn crash_is_detected() {
         assert!(!exit.was_requested());
         assert_eq!(exit.status().and_then(|status| status.code()), Some(3));
         deadline(io).await;
+    });
+}
+
+/// Usages, Parameter Info, hierarchies and will-rename against the fake
+/// server, through the capabilities it advertises.
+fn navigation_requests() {
+    smol::block_on(async {
+        let started = LanguageServer::spawn(config(), &root()).unwrap();
+        let (server, io, events) = started.into_parts();
+        let io = smol::spawn(io);
+        deadline(server.initialize()).await.unwrap();
+        let service = LspLanguageService::new(server.clone());
+        let pump = smol::spawn(async move { while events.recv().await.is_ok() {} });
+
+        for capability in [
+            Capability::DocumentHighlight,
+            Capability::SignatureHelp,
+            Capability::CallHierarchy,
+            Capability::TypeHierarchy,
+            Capability::WillRenameFiles,
+        ] {
+            assert!(service.supports(capability), "{capability:?}");
+        }
+        assert_eq!(service.signature_help_trigger_characters(), ["(", ","]);
+
+        let doc = document();
+        service
+            .open_document(&DocumentSnapshot::new(
+                doc.clone(),
+                "rust".into(),
+                DocumentVersion::INITIAL,
+                "let main_value = 1;\nuse(main_value, main);\n",
+            ))
+            .unwrap();
+
+        let highlights = deadline(service.document_highlight(&doc, Position::new(0, 6)))
+            .await
+            .unwrap();
+        let ranges: Vec<_> = highlights.iter().map(|h| (h.range, h.kind)).collect();
+        assert_eq!(
+            ranges,
+            [
+                (
+                    Range::new(Position::new(0, 4), Position::new(0, 14)),
+                    Some(DocumentHighlightKind::WRITE)
+                ),
+                (
+                    Range::new(Position::new(1, 4), Position::new(1, 14)),
+                    Some(DocumentHighlightKind::READ)
+                ),
+            ]
+        );
+
+        let help = deadline(service.signature_help(&doc, Position::new(1, 5), None))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(help.signatures[0].label, "fn add(a: i32, b: i32) -> i32");
+        assert_eq!(help.active_parameter, Some(1));
+
+        let roots = deadline(service.prepare_call_hierarchy(&doc, Position::new(0, 6)))
+            .await
+            .unwrap();
+        assert_eq!(roots[0].name, "root");
+        let incoming = deadline(service.incoming_calls(roots[0].clone()))
+            .await
+            .unwrap();
+        assert_eq!(incoming[0].from.name, "caller");
+        let outgoing = deadline(service.outgoing_calls(roots[0].clone()))
+            .await
+            .unwrap();
+        assert_eq!(outgoing[0].to.name, "callee");
+
+        let types = deadline(service.prepare_type_hierarchy(&doc, Position::new(0, 6)))
+            .await
+            .unwrap();
+        let supertypes = deadline(service.supertypes(types[0].clone()))
+            .await
+            .unwrap();
+        let subtypes = deadline(service.subtypes(types[0].clone())).await.unwrap();
+        assert_eq!(supertypes[0].name, "Super");
+        assert_eq!(subtypes[0].name, "Sub");
+
+        let edit = deadline(service.will_rename_files(vec![FileRename {
+            old_uri: "file:///tmp/fake/main.rs".into(),
+            new_uri: "file:///tmp/fake/entry.rs".into(),
+        }]))
+        .await
+        .unwrap()
+        .unwrap();
+        let edits = &edit.changes.unwrap()[doc.uri()];
+        assert_eq!(edits.len(), 1, "only the whole word `main` is renamed");
+        assert_eq!(edits[0].new_text, "entry");
+        assert_eq!(edits[0].range.start, Position::new(1, 16));
+
+        deadline(server.shutdown()).await;
+        deadline(io).await;
+        deadline(pump).await;
     });
 }

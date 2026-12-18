@@ -321,6 +321,18 @@ struct Shared {
     registrations: Mutex<HashMap<String, Registration>>,
     stderr: StderrLog,
     shutdown_requested: std::sync::atomic::AtomicBool,
+    /// `typeHierarchyProvider` from `initialize`; lsp-types has no field for it.
+    type_hierarchy: std::sync::atomic::AtomicBool,
+}
+
+/// `initialize` with the result kept as JSON, so capabilities lsp-types
+/// doesn't model are still visible.
+enum InitializeRaw {}
+
+impl lsp_types::request::Request for InitializeRaw {
+    type Params = InitializeParams;
+    type Result = Value;
+    const METHOD: &'static str = request::Initialize::METHOD;
 }
 
 /// A handle to a running language server. Clones share the server.
@@ -475,6 +487,7 @@ impl LanguageServer {
             registrations: Mutex::default(),
             stderr: StderrLog::default(),
             shutdown_requested: false.into(),
+            type_hierarchy: false.into(),
         });
         let dispatcher_shared = shared.clone();
         let dispatcher_events = events_tx.clone();
@@ -525,11 +538,19 @@ impl LanguageServer {
             }),
             ..Default::default()
         };
-        let result: InitializeResult = shared
+        let raw = shared
             .connection
-            .request::<request::Initialize>(params, shared.config.request_timeout)
+            .request::<InitializeRaw>(params, shared.config.request_timeout)
             .await
             .map_err(|e| anyhow!("{}: initialize failed: {e}", shared.config.id))?;
+        let type_hierarchy = raw
+            .pointer("/capabilities/typeHierarchyProvider")
+            .is_some_and(|value| value != &Value::Bool(false) && !value.is_null());
+        shared
+            .type_hierarchy
+            .store(type_hierarchy, std::sync::atomic::Ordering::Relaxed);
+        let result: InitializeResult = serde_json::from_value(raw)
+            .map_err(|e| anyhow!("{}: initialize result: {e}", shared.config.id))?;
         *shared
             .capabilities
             .write()
@@ -594,6 +615,13 @@ impl LanguageServer {
             .capabilities
             .read()
             .unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Whether `initialize` advertised `typeHierarchyProvider`.
+    pub fn supports_type_hierarchy(&self) -> bool {
+        self.shared
+            .type_hierarchy
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn server_info(&self) -> Option<ServerInfo> {
@@ -785,7 +813,8 @@ pub fn client_capabilities() -> ClientCapabilities {
             "executeCommand": {},
             "semanticTokens": { "refreshSupport": true },
             "inlayHint": { "refreshSupport": true },
-            "diagnostics": { "refreshSupport": true }
+            "diagnostics": { "refreshSupport": true },
+            "fileOperations": { "willRename": true, "didRename": false }
         },
         "textDocument": {
             "synchronization": {
@@ -817,6 +846,17 @@ pub fn client_capabilities() -> ClientCapabilities {
             "typeDefinition": { "linkSupport": true },
             "implementation": { "linkSupport": true },
             "references": {},
+            "documentHighlight": {},
+            "signatureHelp": {
+                "contextSupport": true,
+                "signatureInformation": {
+                    "documentationFormat": ["markdown", "plaintext"],
+                    "parameterInformation": { "labelOffsetSupport": true },
+                    "activeParameterSupport": true
+                }
+            },
+            "callHierarchy": {},
+            "typeHierarchy": {},
             "documentSymbol": {
                 "hierarchicalDocumentSymbolSupport": true,
                 "symbolKind": { "valueSet": (1..=26).collect::<Vec<_>>() }

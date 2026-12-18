@@ -14,22 +14,27 @@ use lang_api::{
     DocumentSnapshot, DocumentVersion, LangFuture, LanguageId, LanguageService,
 };
 use lsp_types::{
-    CodeAction, CodeActionContext, CodeActionOrCommand, CodeActionParams,
-    CodeActionProviderCapability, CompletionContext, CompletionItem, CompletionParams,
-    CompletionResponse, DeclarationCapability, DidChangeTextDocumentParams,
+    CallHierarchyIncomingCall, CallHierarchyIncomingCallsParams, CallHierarchyItem,
+    CallHierarchyOutgoingCall, CallHierarchyOutgoingCallsParams, CallHierarchyPrepareParams,
+    CallHierarchyServerCapability, CodeAction, CodeActionContext, CodeActionOrCommand,
+    CodeActionParams, CodeActionProviderCapability, CompletionContext, CompletionItem,
+    CompletionParams, CompletionResponse, DeclarationCapability, DidChangeTextDocumentParams,
     DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams,
-    DocumentFormattingParams, DocumentRangeFormattingParams, DocumentSymbolParams,
-    DocumentSymbolResponse, ExecuteCommandParams, FormattingOptions, GotoDefinitionParams,
+    DocumentFormattingParams, DocumentHighlight, DocumentHighlightParams,
+    DocumentRangeFormattingParams, DocumentSymbolParams, DocumentSymbolResponse,
+    ExecuteCommandParams, FileRename, FormattingOptions, GotoDefinitionParams,
     GotoDefinitionResponse, Hover, HoverParams, HoverProviderCapability,
     ImplementationProviderCapability, InlayHint, InlayHintParams, Location, OneOf, Position,
     PrepareRenameResponse, PublishDiagnosticsParams, Range, ReferenceContext, ReferenceParams,
-    RenameOptions, RenameParams, SemanticTokens, SemanticTokensFullOptions, SemanticTokensLegend,
-    SemanticTokensParams, SemanticTokensRangeParams, SemanticTokensRangeResult,
-    SemanticTokensResult, SemanticTokensServerCapabilities, ServerCapabilities,
+    RenameFilesParams, RenameOptions, RenameParams, SemanticTokens, SemanticTokensFullOptions,
+    SemanticTokensLegend, SemanticTokensParams, SemanticTokensRangeParams,
+    SemanticTokensRangeResult, SemanticTokensResult, SemanticTokensServerCapabilities,
+    ServerCapabilities, SignatureHelp, SignatureHelpContext, SignatureHelpParams,
     TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams,
     TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncSaveOptions, TextEdit,
-    TypeDefinitionProviderCapability, VersionedTextDocumentIdentifier, WorkspaceEdit,
-    WorkspaceSymbolParams, WorkspaceSymbolResponse,
+    TypeDefinitionProviderCapability, TypeHierarchyItem, TypeHierarchyPrepareParams,
+    TypeHierarchySubtypesParams, TypeHierarchySupertypesParams, VersionedTextDocumentIdentifier,
+    WorkspaceEdit, WorkspaceSymbolParams, WorkspaceSymbolResponse,
     notification::{
         DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument,
     },
@@ -368,6 +373,20 @@ fn static_support(caps: &ServerCapabilities, capability: Capability) -> bool {
         Capability::SemanticTokensRange => {
             semantic_tokens_options(caps).is_some_and(|options| options.range == Some(true))
         }
+        Capability::DocumentHighlight => one_of_enabled(&caps.document_highlight_provider),
+        Capability::SignatureHelp => caps.signature_help_provider.is_some(),
+        Capability::CallHierarchy => matches!(
+            caps.call_hierarchy_provider,
+            Some(
+                CallHierarchyServerCapability::Simple(true)
+                    | CallHierarchyServerCapability::Options(_)
+            )
+        ),
+        Capability::WillRenameFiles => caps
+            .workspace
+            .as_ref()
+            .and_then(|workspace| workspace.file_operations.as_ref())
+            .is_some_and(|operations| operations.will_rename.is_some()),
         _ => false,
     }
 }
@@ -400,6 +419,11 @@ fn registration_method(capability: Capability) -> Option<&'static str> {
         Capability::Rename => request::Rename::METHOD,
         Capability::InlayHints => request::InlayHintRequest::METHOD,
         Capability::SemanticTokens => "textDocument/semanticTokens",
+        Capability::DocumentHighlight => request::DocumentHighlightRequest::METHOD,
+        Capability::SignatureHelp => request::SignatureHelpRequest::METHOD,
+        Capability::CallHierarchy => request::CallHierarchyPrepare::METHOD,
+        Capability::TypeHierarchy => request::TypeHierarchyPrepare::METHOD,
+        Capability::WillRenameFiles => request::WillRenameFiles::METHOD,
         _ => return None,
     })
 }
@@ -412,6 +436,7 @@ impl LanguageService for LspLanguageService {
     fn supports(&self, capability: Capability) -> bool {
         let server = self.server();
         server.with_capabilities(|caps| static_support(caps, capability))
+            || (capability == Capability::TypeHierarchy && server.supports_type_hierarchy())
             || registration_method(capability).is_some_and(|method| server.has_registration(method))
     }
 
@@ -748,6 +773,118 @@ impl LanguageService for LspLanguageService {
                 })
             }
         }
+    }
+    fn document_highlight(
+        &self,
+        document: &DocumentId,
+        position: Position,
+    ) -> LangFuture<Vec<DocumentHighlight>> {
+        let response = self.request::<request::DocumentHighlightRequest>(DocumentHighlightParams {
+            text_document_position_params: position_params(document, position),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        });
+        Box::pin(async move { Ok(response.await?.unwrap_or_default()) })
+    }
+
+    fn signature_help(
+        &self,
+        document: &DocumentId,
+        position: Position,
+        context: Option<SignatureHelpContext>,
+    ) -> LangFuture<Option<SignatureHelp>> {
+        self.request::<request::SignatureHelpRequest>(SignatureHelpParams {
+            context,
+            text_document_position_params: position_params(document, position),
+            work_done_progress_params: Default::default(),
+        })
+    }
+
+    fn signature_help_trigger_characters(&self) -> Vec<String> {
+        self.server().with_capabilities(|caps| {
+            caps.signature_help_provider
+                .as_ref()
+                .map(|options| {
+                    let mut characters = options.trigger_characters.clone().unwrap_or_default();
+                    characters.extend(options.retrigger_characters.clone().unwrap_or_default());
+                    characters
+                })
+                .unwrap_or_default()
+        })
+    }
+
+    fn prepare_call_hierarchy(
+        &self,
+        document: &DocumentId,
+        position: Position,
+    ) -> LangFuture<Vec<CallHierarchyItem>> {
+        let response = self.request::<request::CallHierarchyPrepare>(CallHierarchyPrepareParams {
+            text_document_position_params: position_params(document, position),
+            work_done_progress_params: Default::default(),
+        });
+        Box::pin(async move { Ok(response.await?.unwrap_or_default()) })
+    }
+
+    fn incoming_calls(
+        &self,
+        item: CallHierarchyItem,
+    ) -> LangFuture<Vec<CallHierarchyIncomingCall>> {
+        let response =
+            self.request::<request::CallHierarchyIncomingCalls>(CallHierarchyIncomingCallsParams {
+                item,
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            });
+        Box::pin(async move { Ok(response.await?.unwrap_or_default()) })
+    }
+
+    fn outgoing_calls(
+        &self,
+        item: CallHierarchyItem,
+    ) -> LangFuture<Vec<CallHierarchyOutgoingCall>> {
+        let response =
+            self.request::<request::CallHierarchyOutgoingCalls>(CallHierarchyOutgoingCallsParams {
+                item,
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            });
+        Box::pin(async move { Ok(response.await?.unwrap_or_default()) })
+    }
+
+    fn prepare_type_hierarchy(
+        &self,
+        document: &DocumentId,
+        position: Position,
+    ) -> LangFuture<Vec<TypeHierarchyItem>> {
+        let response = self.request::<request::TypeHierarchyPrepare>(TypeHierarchyPrepareParams {
+            text_document_position_params: position_params(document, position),
+            work_done_progress_params: Default::default(),
+        });
+        Box::pin(async move { Ok(response.await?.unwrap_or_default()) })
+    }
+
+    fn supertypes(&self, item: TypeHierarchyItem) -> LangFuture<Vec<TypeHierarchyItem>> {
+        let response =
+            self.request::<request::TypeHierarchySupertypes>(TypeHierarchySupertypesParams {
+                item,
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            });
+        Box::pin(async move { Ok(response.await?.unwrap_or_default()) })
+    }
+
+    fn subtypes(&self, item: TypeHierarchyItem) -> LangFuture<Vec<TypeHierarchyItem>> {
+        let response =
+            self.request::<request::TypeHierarchySubtypes>(TypeHierarchySubtypesParams {
+                item,
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            });
+        Box::pin(async move { Ok(response.await?.unwrap_or_default()) })
+    }
+
+    fn will_rename_files(&self, files: Vec<FileRename>) -> LangFuture<Option<WorkspaceEdit>> {
+        self.request::<request::WillRenameFiles>(RenameFilesParams { files })
     }
 }
 

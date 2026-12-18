@@ -17,11 +17,12 @@ use anyhow::Result;
 use futures::{future::BoxFuture, stream::BoxStream};
 use gpui_kit::SharedString;
 use lsp_types::{
-    CodeAction, CodeActionContext, CodeActionOrCommand, CompletionContext, CompletionItem,
-    CompletionResponse, Diagnostic, DocumentSymbolResponse, ExecuteCommandParams,
+    CallHierarchyIncomingCall, CallHierarchyItem, CallHierarchyOutgoingCall, CodeAction,
+    CodeActionContext, CodeActionOrCommand, CompletionContext, CompletionItem, CompletionResponse,
+    Diagnostic, DocumentHighlight, DocumentSymbolResponse, ExecuteCommandParams, FileRename,
     FormattingOptions, GotoDefinitionResponse, Hover, InlayHint, Location, Position,
-    PrepareRenameResponse, Range, SemanticTokens, SemanticTokensLegend, TextEdit, WorkspaceEdit,
-    WorkspaceSymbolResponse,
+    PrepareRenameResponse, Range, SemanticTokens, SemanticTokensLegend, SignatureHelp,
+    SignatureHelpContext, TextEdit, TypeHierarchyItem, WorkspaceEdit, WorkspaceSymbolResponse,
 };
 
 use crate::{DocumentChange, DocumentId, DocumentSnapshot, DocumentVersion};
@@ -57,6 +58,11 @@ pub enum Capability {
     InlayHints,
     SemanticTokens,
     SemanticTokensRange,
+    DocumentHighlight,
+    SignatureHelp,
+    CallHierarchy,
+    TypeHierarchy,
+    WillRenameFiles,
 }
 
 /// The diagnostics a service currently reports for one document. Each batch
@@ -289,6 +295,79 @@ pub trait LanguageService: Send + Sync + 'static {
         _document: &DocumentId,
         _range: Option<Range>,
     ) -> LangFuture<Option<SemanticTokens>> {
+        ready(None)
+    }
+
+    /// Highlight Usages in File: the read and write occurrences of the symbol
+    /// at `position` in the same document.
+    fn document_highlight(
+        &self,
+        _document: &DocumentId,
+        _position: Position,
+    ) -> LangFuture<Vec<DocumentHighlight>> {
+        ready(Vec::new())
+    }
+
+    /// Parameter Info.
+    fn signature_help(
+        &self,
+        _document: &DocumentId,
+        _position: Position,
+        _context: Option<SignatureHelpContext>,
+    ) -> LangFuture<Option<SignatureHelp>> {
+        ready(None)
+    }
+
+    /// Characters that open Parameter Info automatically (`"("`, `","`).
+    fn signature_help_trigger_characters(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The call hierarchy roots at `position`.
+    fn prepare_call_hierarchy(
+        &self,
+        _document: &DocumentId,
+        _position: Position,
+    ) -> LangFuture<Vec<CallHierarchyItem>> {
+        ready(Vec::new())
+    }
+
+    /// Callers of `item`.
+    fn incoming_calls(
+        &self,
+        _item: CallHierarchyItem,
+    ) -> LangFuture<Vec<CallHierarchyIncomingCall>> {
+        ready(Vec::new())
+    }
+
+    /// Callees of `item`.
+    fn outgoing_calls(
+        &self,
+        _item: CallHierarchyItem,
+    ) -> LangFuture<Vec<CallHierarchyOutgoingCall>> {
+        ready(Vec::new())
+    }
+
+    /// The type hierarchy roots at `position`.
+    fn prepare_type_hierarchy(
+        &self,
+        _document: &DocumentId,
+        _position: Position,
+    ) -> LangFuture<Vec<TypeHierarchyItem>> {
+        ready(Vec::new())
+    }
+
+    fn supertypes(&self, _item: TypeHierarchyItem) -> LangFuture<Vec<TypeHierarchyItem>> {
+        ready(Vec::new())
+    }
+
+    fn subtypes(&self, _item: TypeHierarchyItem) -> LangFuture<Vec<TypeHierarchyItem>> {
+        ready(Vec::new())
+    }
+
+    /// Edits that update references before files are renamed, such as
+    /// `use` paths and imports.
+    fn will_rename_files(&self, _files: Vec<FileRename>) -> LangFuture<Option<WorkspaceEdit>> {
         ready(None)
     }
 }
