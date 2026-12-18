@@ -29,6 +29,7 @@ pub struct HeaderTab {
     hovered: bool,
     active: bool,
     on_click: Option<ClickHandler>,
+    on_close: Option<ClickHandler>,
 }
 
 impl HeaderTab {
@@ -41,7 +42,18 @@ impl HeaderTab {
             hovered: false,
             active: true,
             on_click: None,
+            on_close: None,
         }
+    }
+
+    /// Shows a close button after the label, as closable content tabs do
+    /// (`ContentTabLabel` with `TabbedContent` close), which runs `handler`.
+    pub fn on_close(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_close = Some(Rc::new(handler));
+        self
     }
 
     /// Marks the tab as the selected content.
@@ -113,7 +125,20 @@ impl RenderOnce for HeaderTab {
                     })
                     .when(!self.selected && self.hovered, |this| this.bg(hover))
                     .when(!self.selected, |this| this.hover(|style| style.bg(hover)))
-                    .child(self.label),
+                    .gap(ij_px(cx.ij_tokens().run().tab_gap(), cx))
+                    .child(self.label)
+                    .when_some(self.on_close, |this, handler| {
+                        this.child(
+                            div()
+                                .id("close")
+                                .flex_none()
+                                .on_click(move |event, window, cx| {
+                                    cx.stop_propagation();
+                                    handler(event, window, cx);
+                                })
+                                .child(IjIcon::new(icons::general::CLOSE_SMALL)),
+                        )
+                    }),
             )
     }
 }

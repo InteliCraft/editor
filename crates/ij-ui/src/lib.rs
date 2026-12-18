@@ -15,6 +15,7 @@
 //! | [`ListRow`], [`TreeRow`], [`RowTextStyle`] | List and tree rows and their text styles. |
 //! | [`LazyTree`], [`TreeState`], [`TreeDelegate`] | A virtualized tree with lazily loaded children. |
 //! | [`JbPopup`], [`PopupList`], [`PopupListRow`] | Popup surfaces and their rows. |
+//! | [`open_anchored_popup`] | A lightweight popup at a point of the window. |
 //! | [`SearchField`] | A search text field around a gpui-kit `Input`. |
 //! | [`Separator`] | A horizontal or vertical line. |
 //! | [`StatusBarWidget`] | A text or icon segment of the status bar. |
@@ -34,6 +35,7 @@ mod editor_tab;
 mod island;
 mod link_label;
 mod menu;
+mod overlay;
 mod popup;
 mod row;
 mod search_field;
@@ -50,6 +52,7 @@ pub use action_button::ActionButton;
 pub use editor_tab::{EditorTab, EditorTabStrip};
 pub use island::{Island, IslandKind, IslandsFrame, island_insets};
 pub use link_label::LinkLabel;
+pub use overlay::open_anchored_popup;
 pub use popup::{JbPopup, PopupList, PopupListRow};
 pub use row::{ListRow, RowTextStyle, TreeRow};
 pub use search_field::SearchField;
