@@ -405,16 +405,28 @@ mod tests {
     /// Waits for a frame whose text satisfies `done`.
     fn frame_where(engine: &Engine, done: impl Fn(&Snapshot) -> bool) -> Arc<Snapshot> {
         let events = engine.events();
+        let mut last = String::new();
         loop {
-            if let Some(frame) = engine.take_frame()
-                && done(&frame)
-            {
-                return frame;
+            if let Some(frame) = engine.take_frame() {
+                if done(&frame) {
+                    return frame;
+                }
+                last = frame.text();
             }
-            assert!(
-                !matches!(next(&events), EngineEvent::Exited(_)),
-                "the process exited first"
-            );
+            let event = smol::block_on(smol::future::or(
+                async { events.recv().await.ok() },
+                async {
+                    smol::Timer::after(Duration::from_secs(10)).await;
+                    None
+                },
+            ));
+            match event {
+                None => panic!("no matching frame within ten seconds; last frame:\n{last}"),
+                Some(EngineEvent::Exited(_)) => {
+                    panic!("the process exited first; last frame:\n{last}")
+                }
+                Some(_) => {}
+            }
         }
     }
 
@@ -422,7 +434,9 @@ mod tests {
     fn a_shell_on_a_pty_echoes_and_exits() {
         let engine = Engine::spawn(Launch {
             spec: Some(
-                Spec::new("/bin/sh")
+                // Bash on every host: CI's /bin/sh is dash.
+                Spec::new("bash")
+                    .args(["--norc", "--noprofile"])
                     .env("PS1", "$ ")
                     .env("TERM", "xterm-256color"),
             ),
