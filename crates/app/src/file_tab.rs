@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use ij_assets::IconKey;
 use ij_theme::ActiveIjTheme as _;
-use plugin_host::{Notification, NotificationKind};
+use plugin_host::{EditorEvent, Notification, NotificationKind};
 use workspace::{EditorItem, EditorItemRegistry, EditorItemState, EditorItemView};
 
 use crate::Intelicraft;
@@ -130,6 +130,7 @@ impl FileTab {
     ) {
         match event {
             FileEditorEvent::Loaded => {
+                self.tell_plugins(EditorEvent::DocumentOpened, cx);
                 let editor = self.editor.clone();
                 let root = self.project.root.clone();
                 if let Some(languages) = Intelicraft::language_servers(cx) {
@@ -149,8 +150,23 @@ impl FileTab {
             FileEditorEvent::LoadFailed { .. } | FileEditorEvent::DirtyChanged { .. } => {
                 cx.notify()
             }
+            FileEditorEvent::Edited => self.tell_plugins(EditorEvent::DocumentChanged, cx),
+            FileEditorEvent::Saved => self.tell_plugins(EditorEvent::DocumentSaved, cx),
             _ => {}
         }
+    }
+
+    /// Reports an event about this tab's document to the plugins.
+    fn tell_plugins(&self, event: fn(String) -> EditorEvent, cx: &mut Context<Self>) {
+        let (Some(plugins), Some(document)) = (
+            Intelicraft::plugins(cx),
+            plugin_ui::document_uri(&self.path),
+        ) else {
+            return;
+        };
+        plugins
+            .manager()
+            .update(cx, |manager, cx| manager.editor_event(event(document), cx));
     }
 }
 

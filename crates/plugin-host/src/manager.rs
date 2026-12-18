@@ -503,6 +503,8 @@ pub struct PluginManager {
     changed_documents: IndexSet<String>,
     /// Delivers `changed_documents` once typing pauses.
     change_debounce: Option<Task<()>>,
+    /// The active document last reported to plugins.
+    last_active_document: Option<Option<String>>,
     _pump: Task<()>,
 }
 
@@ -543,6 +545,7 @@ impl PluginManager {
             next_generation: 1,
             changed_documents: IndexSet::new(),
             change_debounce: None,
+            last_active_document: None,
             _pump: pump,
         }
     }
@@ -1471,8 +1474,23 @@ impl PluginManager {
                 self.deliver(EditorEventKind::DocumentOpened, Some(document), cx)
             }
             EditorEvent::ActiveEditorChanged(document) => {
+                self.last_active_document = Some(document.clone());
                 self.deliver(EditorEventKind::ActiveEditorChanged, document, cx)
             }
+        }
+    }
+
+    /// Asks the [`EditorHost`] for the active document and reports
+    /// `active-editor-changed` when it differs from the last one reported.
+    /// Call it whenever the active editor tab may have changed; it is cheap
+    /// when nothing did.
+    pub fn check_active_editor(&mut self, cx: &mut Context<Self>) {
+        if !self.anyone_subscribed(EditorEventKind::ActiveEditorChanged) {
+            return;
+        }
+        let active = self.editor.active_document(cx);
+        if self.last_active_document.as_ref() != Some(&active) {
+            self.editor_event(EditorEvent::ActiveEditorChanged(active), cx);
         }
     }
 

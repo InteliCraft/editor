@@ -85,6 +85,12 @@ impl PluginUiBridge {
             this.detach_window(handle, cx);
         })
         .detach();
+        // Plugins subscribed to `active-editor-changed` hear of tab switches.
+        cx.observe(workspace, |this, _, cx| {
+            this.manager
+                .update(cx, |manager, cx| manager.check_active_editor(cx));
+        })
+        .detach();
         let mut slot = WorkspaceSlot {
             window: handle,
             workspace: workspace.downgrade(),
