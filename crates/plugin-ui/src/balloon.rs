@@ -3,11 +3,11 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::{Notification as Balloon, NotificationType as BalloonType};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, IntoElement, SharedString, div};
 use ij_theme::{ActiveIjTheme as _, ij_px};
+use ij_ui::LinkLabel;
 use plugin_host::{Notification, NotificationAction, NotificationKind};
 
 /// Marks the balloons of plugin notifications in the window's notification
@@ -74,18 +74,21 @@ pub fn plugin_balloon(key: SharedString, notification: &Notification, cx: &App) 
                     .gap_x_4()
                     .children(actions.iter().map(|action| {
                         let action_id = action.action_id().clone();
-                        Button::new(balloon_action_element_id(&action_id))
-                            .link()
-                            .text_color(link)
-                            .label(action.label().clone())
-                            .on_click(cx.listener(move |balloon, _, window, cx| {
+                        LinkLabel::new(
+                            balloon_action_element_id(&action_id),
+                            action.label().clone(),
+                        )
+                        .color(link)
+                        .on_click(cx.listener(
+                            move |balloon, _, window, cx| {
                                 balloon.dismiss(window, cx);
                                 if !actions::run_action(&action_id, window, cx) {
                                     log::warn!(
                                         "the notification action `{action_id}` has no handler"
                                     );
                                 }
-                            }))
+                            },
+                        ))
                     }))
                     .into_any_element()
             })

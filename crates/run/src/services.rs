@@ -259,9 +259,28 @@ impl ServicesView {
             .into_any_element()
     }
 
-    /// The tree toolbar (`ServiceViewTreeToolbar`).
+    /// The tree toolbar: `ServiceViewTreeToolbar` (Add Service, View
+    /// Options, Open in New Tab), then the tree's Expand All and Collapse
+    /// All.
     fn render_tree_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let children = vec![
+            Self::slot(
+                ActionButton::new("services-add", icons::general::ADD)
+                    .tooltip("Add Service")
+                    .action("editRunConfigurations"),
+                cx,
+            ),
+            Self::slot(
+                ActionButton::new("services-view-options", icons::general::SHOW)
+                    .tooltip("View Options"),
+                cx,
+            ),
+            Self::slot(
+                ActionButton::new("services-open-in-new-tab", icons::general::OPEN_NEW_TAB)
+                    .tooltip("Open in New Tab"),
+                cx,
+            ),
+            crate::view::toolbar_separator(cx),
             Self::slot(
                 ActionButton::new("services-expand-all", icons::general::EXPAND_ALL)
                     .tooltip("Expand All")
@@ -279,12 +298,6 @@ impl ServicesView {
                         this.collapsed = groups.iter().map(ServiceGroup::type_name).collect();
                         cx.notify();
                     })),
-                cx,
-            ),
-            Self::slot(
-                ActionButton::new("services-add", icons::general::ADD)
-                    .tooltip("Add Service")
-                    .action("editRunConfigurations"),
                 cx,
             ),
         ];

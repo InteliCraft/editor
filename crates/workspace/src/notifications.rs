@@ -13,7 +13,6 @@ use std::rc::Rc;
 
 use actions::ActionId;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::{Notification as Balloon, NotificationType};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -23,6 +22,7 @@ use gpui_kit::{
 use ij_assets::{IconKey, IjIcon, icons};
 use ij_theme::tokens::UI_FONT_SIZE;
 use ij_theme::{ActiveIjTheme as _, ij_px};
+use ij_ui::LinkLabel;
 
 use crate::Workspace;
 use crate::tool_window::{ToolWindowAnchor, ToolWindowDescriptor};
@@ -219,10 +219,8 @@ impl Notification {
                         .gap_x_4()
                         .children(links.iter().map(|link| {
                             let action = link.action.clone();
-                            Button::new(link_element_id("balloon", link))
-                                .link()
-                                .text_color(link_color)
-                                .label(link.label.clone())
+                            LinkLabel::new(link_element_id("balloon", link), link.label.clone())
+                                .color(link_color)
                                 .on_click(cx.listener(move |balloon, _, window, cx| {
                                     balloon.dismiss(window, cx);
                                     actions::run_action(action.as_str(), window, cx);
@@ -666,13 +664,11 @@ impl NotificationsView {
                                 .gap(ij_px(tokens.action_gap(), cx))
                                 .children(notification.links.iter().map(|link| {
                                     let action = link.action.clone();
-                                    Button::new(link_element_id(
-                                        &format!("notification-{}", id.0),
-                                        link,
-                                    ))
-                                    .link()
-                                    .text_color(link_color)
-                                    .label(link.label.clone())
+                                    LinkLabel::new(
+                                        link_element_id(&format!("notification-{}", id.0), link),
+                                        link.label.clone(),
+                                    )
+                                    .color(link_color)
                                     .on_click(
                                         move |_, window, cx| {
                                             actions::run_action(action.as_str(), window, cx);
@@ -732,11 +728,8 @@ impl Render for NotificationsView {
                     .text_size(medium)
                     .child(div().text_color(tokens.info_foreground()).child("Timeline"))
                     .child(
-                        Button::new("notifications-clear-all")
-                            .link()
-                            .text_size(medium)
-                            .text_color(tokens.link_foreground())
-                            .label("Clear all")
+                        LinkLabel::new("notifications-clear-all", "Clear all")
+                            .color(tokens.link_foreground())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.center.update(cx, |center, cx| center.clear(cx));
                             })),

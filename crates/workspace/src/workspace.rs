@@ -131,9 +131,15 @@ pub struct RunWidgetState {
     pub runnable: bool,
     /// Whether it can be debugged.
     pub debuggable: bool,
-    /// How many of the project's runs are active: Run becomes Rerun and
-    /// Stop appears while any is.
+    /// How many of the project's runs are active: Run becomes a filled
+    /// Rerun and the filled Stop appears while any is.
     pub running: usize,
+    /// How many debug sessions are alive: Debug becomes a filled Rerun
+    /// Debug, the selected configuration's icon gets the live dot, and
+    /// Stop appears.
+    pub debugging: usize,
+    /// Whether a debug session is suspended: Run becomes Resume.
+    pub paused: bool,
 }
 
 /// Which way Split Right / Split Down divides the active editor group.
@@ -980,25 +986,36 @@ impl Workspace {
         let state = &self.run_widget;
         let runnable = state.runnable;
         let running = state.running > 0;
+        let debugging = state.debugging > 0;
+        let live = running || debugging;
         let selector = match state.configuration.clone() {
-            Some(name) => ToolbarButton::widget("run-configuration", name).leading_icon(
-                state.icon.unwrap_or(icons::run_configurations::APPLICATION),
-                IconSize::Small,
-            ),
+            Some(name) => ToolbarButton::widget("run-configuration", name)
+                .leading_icon(
+                    state.icon.unwrap_or(icons::run_configurations::APPLICATION),
+                    IconSize::Small,
+                )
+                .badge(live.then(|| tokens.run_live_badge().into())),
             None => ToolbarButton::widget("run-configuration", "Current File"),
         }
         .action("ChooseRunConfiguration");
-        let run = match (running, runnable) {
-            (true, _) => icons::run::RESTART,
-            (false, true) => icons::run::RUN,
-            (false, false) => icons::run::RUN_STROKE,
+        // A suspended debug session turns Run into Resume
+        // (`XDebuggerResumeAction` in the widget's executor group).
+        let (run, run_action, run_tooltip) = match (state.paused, running, runnable) {
+            (true, _, _) => (icons::run::RESUME, "Resume", "Resume Program"),
+            (false, true, _) => (icons::run::RERUN_STROKE, "Run", "Rerun"),
+            (false, false, true) => (icons::run::RUN, "Run", "Run"),
+            (false, false, false) => (icons::run::RUN_STROKE, "Run", "Run"),
         };
-        let debug = if state.debuggable {
-            icons::run::DEBUG
-        } else {
-            icons::run::DEBUG_STROKE
+        let run_enabled = runnable || state.paused;
+        let debug = match (debugging, state.debuggable) {
+            (true, _) => icons::run::RESTART_DEBUG_STROKE,
+            (false, true) => icons::run::DEBUG,
+            (false, false) => icons::run::DEBUG_STROKE,
         };
+        // On their fills, IntelliJ paints the stroke variants
+        // (`RunWidgetButtonLook.paintIcon`, `toStrokeIcon`).
         let debuggable = state.debuggable;
+        let running_fill = tokens.run_running_background().into();
         let button = |cx: &App| {
             div()
                 .flex_none()
@@ -1020,26 +1037,30 @@ impl Workspace {
                 button(cx).child(
                     ToolbarButton::icon("run", run)
                         .leading_icon(run, IconSize::Small)
-                        .tooltip(if running { "Rerun" } else { "Run" })
-                        .action("Run")
-                        .disabled(!runnable),
+                        .tooltip(run_tooltip)
+                        .action(run_action)
+                        .fill((running && !state.paused).then_some(running_fill))
+                        .disabled(!run_enabled),
                 ),
             )
             .child(
                 button(cx).child(
                     ToolbarButton::icon("debug", debug)
                         .leading_icon(debug, IconSize::Small)
+                        .tooltip(if debugging { "Rerun Debug" } else { "Debug" })
                         .action("Debug")
-                        .disabled(!debuggable),
+                        .fill(debugging.then_some(running_fill))
+                        .disabled(!debuggable && !debugging),
                 ),
             )
-            .when(running, |this| {
+            .when(live, |this| {
                 this.child(
                     button(cx).child(
-                        ToolbarButton::icon("stop", icons::run::STOP)
-                            .leading_icon(icons::run::STOP, IconSize::Small)
+                        ToolbarButton::icon("stop", icons::run::STOP_STROKE)
+                            .leading_icon(icons::run::STOP_STROKE, IconSize::Small)
                             .tooltip("Stop")
-                            .action("Stop"),
+                            .action("Stop")
+                            .fill(Some(tokens.run_stop_background().into())),
                     ),
                 )
             })
@@ -1049,7 +1070,7 @@ impl Workspace {
                         .tooltip("More Actions"),
                 ),
             )
-            .when(!running, |this| {
+            .when(!live, |this| {
                 this.child(button(cx).w(ij_px(tokens.button_size().width, cx) + gap + gap))
             })
     }

@@ -169,6 +169,7 @@ pub struct RunController {
     debuggable: Option<Debuggable>,
     /// The live debug sessions, counted by the Run widget with the runs.
     debug_sessions: usize,
+    debug_paused: bool,
     _detect: Option<Task<()>>,
     _save: Option<Task<()>>,
 }
@@ -217,6 +218,7 @@ impl RunController {
             marker_task: None,
             debuggable: None,
             debug_sessions: 0,
+            debug_paused: false,
             _detect: None,
             _save: None,
         };
@@ -374,7 +376,9 @@ impl RunController {
             icon: selected.map(RunConfiguration::icon),
             runnable: selected.is_some(),
             debuggable: selected.is_some_and(|config| self.is_debuggable(config)),
-            running: self.running_count() + self.debug_sessions,
+            running: self.running_count(),
+            debugging: self.debug_sessions,
+            paused: self.debug_paused,
         };
         workspace.update(cx, |workspace, cx| workspace.set_run_widget(state, cx));
     }
@@ -401,11 +405,13 @@ impl RunController {
             .is_some_and(|debuggable| debuggable(config))
     }
 
-    /// Sets how many debug sessions are alive: the Run widget shows Stop
-    /// while runs or debug sessions are.
-    pub fn set_debug_sessions(&mut self, count: usize, cx: &mut Context<Self>) {
-        if self.debug_sessions != count {
+    /// Sets how many debug sessions are alive and whether one is
+    /// suspended: the Run widget shows Rerun Debug and Stop while any is
+    /// alive, and Resume while one is suspended.
+    pub fn set_debug_sessions(&mut self, count: usize, paused: bool, cx: &mut Context<Self>) {
+        if (self.debug_sessions, self.debug_paused) != (count, paused) {
             self.debug_sessions = count;
+            self.debug_paused = paused;
             self.sync_widget(cx);
         }
     }

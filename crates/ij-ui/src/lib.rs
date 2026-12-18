@@ -32,6 +32,7 @@
 mod action_button;
 mod editor_tab;
 mod island;
+mod link_label;
 mod menu;
 mod popup;
 mod row;
@@ -48,6 +49,7 @@ mod tree;
 pub use action_button::ActionButton;
 pub use editor_tab::{EditorTab, EditorTabStrip};
 pub use island::{Island, IslandKind, IslandsFrame, island_insets};
+pub use link_label::LinkLabel;
 pub use popup::{JbPopup, PopupList, PopupListRow};
 pub use row::{ListRow, RowTextStyle, TreeRow};
 pub use search_field::SearchField;

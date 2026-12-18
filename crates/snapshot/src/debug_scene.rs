@@ -14,6 +14,7 @@ use debugger::DebuggerEvent;
 use gpui_kit::{AnyView, App, SharedString, Task, Window, WindowButton};
 use ij_assets::icons;
 use intelicraft::{AppOptions, Intelicraft};
+use run::{CargoCommand, CargoSettings, RunConfiguration};
 use workspace::FrameButtons;
 
 const MAIN_RS: &str = "\
@@ -64,6 +65,19 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
     intelicraft::open_file(&workspace, &main, window, cx);
     let session = Intelicraft::session(window.window_handle(), cx).expect("a project session");
     let debugger = session.read(cx).debugger().clone();
+
+    // The header's Run widget shows the debugged configuration, as
+    // IntelliJ's does.
+    let runs = session.read(cx).run_controller().clone();
+    runs.update(cx, |runs, cx| {
+        runs.add_configuration(
+            RunConfiguration::cargo(
+                "Run inventory",
+                CargoSettings::new(CargoCommand::Run).package("inventory"),
+            ),
+            cx,
+        );
+    });
 
     // A breakpoint, then a session of the fake adapter that stops on it.
     let breakpoint = main.clone();

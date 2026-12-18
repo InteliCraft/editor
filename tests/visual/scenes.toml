@@ -198,30 +198,38 @@ threshold = 0.062
 
 [[scene]]
 name = "services"
-# No reference: the Services tool window over the commit fixture, with the
-# "hello" Shell Script run (exited with 3) selected and a Cargo run still
-# going, grouped by configuration type.
+# No pixel reference: the Services tool window over the commit fixture, with
+# the "hello" Shell Script run (exited with 3) selected and a Cargo run still
+# going, grouped by configuration type. IntelliJ Community has no Cargo
+# configurations, so ij-look/services-*.png (configured, after a run, and
+# empty) are compared by eye.
 size = "1280x800"
 themes = ["dark", "light"]
 
 [[scene]]
 name = "debug"
-# No reference: the IDE stopped in a debug session of the scripted fake
-# adapter, one step after a breakpoint: the execution line with inline
+# No pixel reference: the IDE stopped in a debug session of the scripted
+# fake adapter, one step after a breakpoint: the execution line with inline
 # values in the editor, frames and variables in the Debug tool window.
+# ij-look/debug-*.png is IntelliJ stopped in a Java `main` of the same
+# shape (Community debugs Java, not Rust): compare the chrome, not values.
 size = "1280x800"
 themes = ["dark", "light"]
 
 [[scene]]
 name = "notifications"
-# No reference: the Notifications tool window over the commit fixture, with
-# five balloons recorded, the two newest unread (highlighted).
+# No pixel reference: the Notifications tool window over the commit fixture,
+# with five balloons recorded, the two newest unread (highlighted).
+# ij-look/notifications-*.png hold IntelliJ's own (build) notifications.
 size = "1280x800"
 themes = ["dark", "light"]
 
 [[scene]]
 name = "blame"
-# No reference: src/store.rs of the commit fixture annotated with Git Blame
-# after commits by three authors, with one uncommitted line.
+# No pixel reference: src/store.rs of the commit fixture annotated with Git
+# Blame after commits by three authors, with one uncommitted line.
+# ij-look/blame-*.png annotate the same file; IntelliJ Community colours
+# Rust as plain text and kept a wider Project view, so they are compared by
+# eye. ij-look/shelf-*.png show the Shelf tab after shelving that change.
 size = "1280x800"
 themes = ["dark", "light"]

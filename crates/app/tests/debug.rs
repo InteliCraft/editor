@@ -262,10 +262,15 @@ async fn step_and_resume(cx: &mut TestAppContext, opened: &Opened) {
             BREAKPOINT_ROW + 1,
             "the editor went to the line"
         );
-        // The Debug tool window opened, and the Run widget counts the session.
+        // The Debug tool window opened, and the Run widget shows the
+        // suspended session: Resume, Rerun Debug and Stop.
         let manager = opened.workspace.read(cx).tool_windows().read(cx);
         assert!(manager.is_visible(DEBUG_TOOL_WINDOW));
-        assert_eq!(opened.workspace.read(cx).run_widget().running, 1);
+        let widget = opened.workspace.read(cx).run_widget();
+        assert_eq!(
+            (widget.running, widget.debugging, widget.paused),
+            (0, 1, true)
+        );
     });
     win(cx, opened.window, |window, cx| {
         window.render_frame(cx);
@@ -326,7 +331,7 @@ async fn step_and_resume(cx: &mut TestAppContext, opened: &Opened) {
             editor.breakpoint_state(BREAKPOINT_ROW),
             BreakpointState::Set
         );
-        assert_eq!(opened.workspace.read(cx).run_widget().running, 0);
+        assert_eq!(opened.workspace.read(cx).run_widget().debugging, 0);
     });
 }
 
@@ -376,7 +381,7 @@ async fn shift_f9_debugs_a_cargo_binary_under_codelldb(cx: &mut TestAppContext) 
     wait_for_end(cx, &opened, "Stop to end the session").await;
     cx.read(|cx| {
         assert_eq!(opened.editor.read(cx).execution_point(), None);
-        assert_eq!(opened.workspace.read(cx).run_widget().running, 0);
+        assert_eq!(opened.workspace.read(cx).run_widget().debugging, 0);
     });
 }
 

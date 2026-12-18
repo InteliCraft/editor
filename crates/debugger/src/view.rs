@@ -4,10 +4,10 @@ use std::ops::Range;
 
 use dap::types::{EvaluateResponse, StackFrame};
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Action as _, AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, FontWeight,
@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 use ij_assets::{IconKey, IconSize, IjIcon, icons};
 use ij_theme::tokens::UI_FONT_SIZE;
-use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f, ij_radius};
+use ij_theme::{ActiveIjTheme as _, IjColor, ij_px, ij_px_f, ij_radius};
 use ij_ui::{ActionButton, EditorTab, ListRow, Separator, TOOL_WINDOW_GROUP};
 
 use crate::controller::DebuggerController;
@@ -72,6 +72,8 @@ pub struct DebugToolWindow {
     evaluation: Option<(SharedString, Result<EvaluateResponse, String>)>,
     selected_variable: Option<NodePath>,
     editing: Option<ValueEdit>,
+    /// "Hide Frames from Libraries" (`XFramesView`), on by default.
+    hide_library_frames: bool,
     _evaluate: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -114,6 +116,7 @@ impl DebugToolWindow {
             expression,
             evaluation: None,
             selected_variable: None,
+            hide_library_frames: true,
             editing: None,
             _evaluate: Task::ready(()),
             _subscriptions: subscriptions,
@@ -456,47 +459,34 @@ impl DebugToolWindow {
             .into_any_element()
     }
 
-    /// A layout tab: its name over the tool window's tab underline when
-    /// selected (`ToolWindow.HeaderTab.*`).
+    /// A layout tab: a pill like Search Everywhere's, filled and outlined
+    /// when selected (`JBRunnerTabs` in the Islands theme).
     fn render_layout_tab(
         &self,
         layout: DebugLayout,
         name: &'static str,
-        active: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let tokens = *cx.ij_tokens().tool_window();
+        let pills = *cx.ij_tokens().search_everywhere();
+        let height = cx.ij_tokens().debugger().layout_tab_height();
         let selected = self.layout == layout;
-        let underline = if active {
-            tokens.header_tab_underline_color()
-        } else {
-            tokens.header_tab_inactive_underline_color()
-        };
-        let insets = cx.ij_tokens().debugger().selector_insets();
         div()
             .id(SharedString::from(format!("debug-layout-{name}")))
-            .relative()
             .flex()
             .flex_none()
             .items_center()
-            .h_full()
-            .pl(ij_px(insets.left, cx))
-            .pr(ij_px(insets.right, cx))
+            .h(ij_px(height, cx))
+            .px(ij_px(pills.tab_pill_padding(), cx))
+            .rounded(ij_radius(pills.tab_pill_arc(), cx))
+            .border(ij_px_f(1., cx))
+            .border_color(IjColor::TRANSPARENT)
             .text_size(ij_px(UI_FONT_SIZE, cx))
             .text_color(cx.ij_tokens().text().foreground())
-            .child(name)
             .when(selected, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .h(ij_px(tokens.header_tab_underline_height(), cx))
-                        .rounded(ij_radius(tokens.header_tab_underline_arc(), cx))
-                        .bg(underline),
-                )
+                this.bg(cx.ij_tokens().editor_tabs().selected_background())
+                    .border_color(pills.tab_selected_border())
             })
+            .child(name)
             .on_click(cx.listener(move |this, _, window, cx| {
                 window.focus(&this.focus, cx);
                 this.set_layout(layout, cx);
@@ -504,18 +494,21 @@ impl DebugToolWindow {
             .into_any_element()
     }
 
-    /// The row under the header: the layout tabs, then the debugger
-    /// toolbar (`XDebugSessionTab` puts the toolbar in the tab header in
-    /// the New UI).
+    /// The row under the header: the debugger toolbar, then the layout
+    /// tabs (Threads & Variables, Console), then Layout Settings at the
+    /// end (`XDebugSessionTab` puts the toolbar in the tab header in the
+    /// New UI). Force Step Into, Run to Cursor and Evaluate Expression are
+    /// not on IntelliJ's default toolbar; they stay in the menus and
+    /// keymap.
     fn render_toolbar(
         &self,
         (live, stopped, running, rerunnable): (bool, bool, bool, bool),
         muted: bool,
-        active: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tokens = *cx.ij_tokens().tool_window();
         let insets = tokens.horizontal_toolbar_insets();
+        let pills = *cx.ij_tokens().search_everywhere();
         let focus = self.focus.clone();
         let button = move |id: &'static str, icon: IconKey, action: &'static str| {
             let focus = focus.clone();
@@ -534,25 +527,6 @@ impl DebugToolWindow {
             .pr(ij_px(insets.right, cx))
             .border_b(ij_px_f(1., cx))
             .border_color(tokens.header_border_color())
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_none()
-                    .h_full()
-                    .child(self.render_layout_tab(
-                        DebugLayout::ThreadsAndVariables,
-                        "Threads & Variables",
-                        active,
-                        cx,
-                    ))
-                    .child(self.render_layout_tab(DebugLayout::Console, "Console", active, cx)),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(ij_px(cx.ij_tokens().debugger().toolbar_gap(), cx)),
-            )
             .child(
                 div()
                     .flex()
@@ -579,7 +553,6 @@ impl DebugToolWindow {
                         button("debug-pause", icons::run::PAUSE, "Pause").disabled(!running),
                         cx,
                     ))
-                    .child(toolbar_separator(cx))
                     .child(toolbar_slot(
                         button("debug-step-over", icons::run::STEP_OVER, "StepOver")
                             .disabled(!stopped),
@@ -591,36 +564,8 @@ impl DebugToolWindow {
                         cx,
                     ))
                     .child(toolbar_slot(
-                        button(
-                            "debug-force-step-into",
-                            icons::run::FORCE_STEP_INTO,
-                            "ForceStepInto",
-                        )
-                        .disabled(!stopped),
-                        cx,
-                    ))
-                    .child(toolbar_slot(
                         button("debug-step-out", icons::run::STEP_OUT, "StepOut")
                             .disabled(!stopped),
-                        cx,
-                    ))
-                    .child(toolbar_slot(
-                        button(
-                            "debug-run-to-cursor",
-                            icons::run::RUN_TO_CURSOR,
-                            "RunToCursor",
-                        )
-                        .disabled(!stopped),
-                        cx,
-                    ))
-                    .child(toolbar_separator(cx))
-                    .child(toolbar_slot(
-                        button(
-                            "debug-evaluate",
-                            icons::run::EVALUATE_EXPRESSION,
-                            "EvaluateExpression",
-                        )
-                        .disabled(!stopped),
                         cx,
                     ))
                     .child(toolbar_separator(cx))
@@ -641,14 +586,36 @@ impl DebugToolWindow {
                         .selected(muted),
                         cx,
                     ))
-                    .child(toolbar_separator(cx))
                     .child(toolbar_slot(
                         ActionButton::new("debug-more", icons::general::MORE_VERTICAL)
                             .tooltip("More")
                             .popup_menu(move |menu, _, _| {
                                 let close = controller.clone();
-                                menu.item(PopupMenuItem::new("Close Tab").on_click(
-                                    move |_, _, cx| {
+                                menu.item(
+                                    PopupMenuItem::new("Force Step Into")
+                                        .action(
+                                            actions::RunAction::new("ForceStepInto").boxed_clone(),
+                                        )
+                                        .disabled(!stopped),
+                                )
+                                .item(
+                                    PopupMenuItem::new("Run to Cursor")
+                                        .action(
+                                            actions::RunAction::new("RunToCursor").boxed_clone(),
+                                        )
+                                        .disabled(!stopped),
+                                )
+                                .item(
+                                    PopupMenuItem::new("Evaluate Expression…")
+                                        .action(
+                                            actions::RunAction::new("EvaluateExpression")
+                                                .boxed_clone(),
+                                        )
+                                        .disabled(!stopped),
+                                )
+                                .separator()
+                                .item(
+                                    PopupMenuItem::new("Close Tab").on_click(move |_, _, cx| {
                                         if let Some(controller) = close.upgrade() {
                                             controller.update(cx, |controller, cx| {
                                                 if let Some(id) = controller.selected() {
@@ -656,12 +623,37 @@ impl DebugToolWindow {
                                                 }
                                             });
                                         }
-                                    },
-                                ))
+                                    }),
+                                )
                             }),
                         cx,
                     )),
             )
+            .child(
+                div()
+                    .flex_none()
+                    .w(ij_px(cx.ij_tokens().debugger().toolbar_gap(), cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_none()
+                    .items_center()
+                    .gap(ij_px(pills.tab_pill_gap(), cx))
+                    .child(self.render_layout_tab(
+                        DebugLayout::ThreadsAndVariables,
+                        "Threads & Variables",
+                        cx,
+                    ))
+                    .child(self.render_layout_tab(DebugLayout::Console, "Console", cx)),
+            )
+            .child(div().flex_1())
+            .child(toolbar_slot(
+                ActionButton::new("debug-layout-settings", icons::general::LAYOUT)
+                    .tooltip("Layout Settings"),
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -693,7 +685,6 @@ impl DebugToolWindow {
             .ghost()
             .small()
             .label(thread_label)
-            .disabled(threads.len() < 2)
             .dropdown_menu(move |mut menu, _, _| {
                 for thread in &threads {
                     let weak = weak.clone();
@@ -710,10 +701,19 @@ impl DebugToolWindow {
                 }
                 menu
             });
+        let root = self
+            .controller
+            .upgrade()
+            .map(|controller| controller.read(cx).root().to_path_buf());
+        let hide = self.hide_library_frames;
+        let selected_frame = session.selected_frame_index();
         let frames: Vec<AnyElement> = session
             .frames()
             .iter()
             .enumerate()
+            .filter(|(ix, frame)| {
+                !hide || *ix == selected_frame || !is_library_frame(frame, root.as_deref())
+            })
             .map(|(ix, frame)| {
                 let weak = session_entity.downgrade();
                 let focus = self.focus.clone();
@@ -725,7 +725,9 @@ impl DebugToolWindow {
                             SharedString::from(format!("debug-frame-row-{}", frame.id)),
                             frame_name(frame),
                         )
-                        .icon(icons::debugger::FRAME)
+                        // An empty icon slot, as IntelliJ's frames list
+                        // keeps one.
+                        .icon(icons::EMPTY)
                         .secondary(frame_location(frame))
                         .selected(ix == session.selected_frame_index())
                         .focused(active),
@@ -759,13 +761,36 @@ impl DebugToolWindow {
                     .pr(ij_px(tokens.selector_insets().right, cx))
                     .border_b(ij_px_f(1., cx))
                     .border_color(line)
-                    .child(selector),
+                    .child(IjIcon::new(if stopped {
+                        icons::debugger::THREAD_CURRENT
+                    } else {
+                        icons::debugger::THREAD_RUNNING
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(selector),
+                    )
+                    .child(
+                        ActionButton::new("debug-hide-library-frames", icons::general::FILTER)
+                            .tooltip("Hide Frames from Libraries")
+                            .selected(hide)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.hide_library_frames = !this.hide_library_frames;
+                                cx.notify();
+                            })),
+                    )
+                    .child(IjIcon::new(icons::general::CHEVRON_DOWN)),
             )
             .child(
                 div()
                     .id("debug-frames")
                     .flex()
                     .flex_col()
+                    .px(ij_px(tokens.frames_inset(), cx))
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -1106,6 +1131,23 @@ fn frame_name(frame: &StackFrame) -> SharedString {
     frame.name.clone().into()
 }
 
+/// Whether "Hide Frames from Libraries" hides `frame`: the adapter marks
+/// it subtle, or its source is not under the project `root` (the standard
+/// library, dependencies, frames without source).
+fn is_library_frame(frame: &StackFrame, root: Option<&std::path::Path>) -> bool {
+    if frame.presentation_hint.as_deref() == Some("subtle") {
+        return true;
+    }
+    let Some(root) = root else {
+        return false;
+    };
+    let path = frame
+        .source
+        .as_ref()
+        .and_then(|source| source.path.as_deref());
+    !path.is_some_and(|path| std::path::Path::new(path).starts_with(root))
+}
+
 /// A frame's `file:line`.
 fn frame_location(frame: &StackFrame) -> SharedString {
     let file = frame
@@ -1441,7 +1483,7 @@ impl Render for DebugToolWindow {
                         session.configuration().is_some(),
                     )
                 };
-                let toolbar = self.render_toolbar(state, muted, active, cx);
+                let toolbar = self.render_toolbar(state, muted, cx);
                 let content = self.render_content(&tab.session, active, cx);
                 div()
                     .flex()

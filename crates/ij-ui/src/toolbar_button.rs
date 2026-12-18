@@ -7,9 +7,9 @@ use gpui_kit::IntoElement;
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{Action as _, App, ClickEvent, ElementId, SharedString, Window, div, svg};
+use gpui_kit::{Action as _, App, ClickEvent, ElementId, Hsla, SharedString, Window, div, svg};
 use ij_assets::{IconKey, IconSize, IjIcon, icons};
-use ij_theme::{ActiveIjTheme as _, ij_px, ij_radius};
+use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f, ij_radius};
 
 use crate::style::{ButtonLook, Highlight, apply_look, ui_font_size};
 use crate::tooltip::IjTooltip;
@@ -49,6 +49,8 @@ pub struct ToolbarButton {
     selected: bool,
     disabled: bool,
     highlight: Highlight,
+    fill: Option<Hsla>,
+    badge: Option<Hsla>,
     on_click: Option<ClickHandler>,
 }
 
@@ -65,6 +67,8 @@ impl ToolbarButton {
             selected: false,
             disabled: false,
             highlight: Highlight::None,
+            fill: None,
+            badge: None,
             on_click: None,
         }
     }
@@ -127,6 +131,23 @@ impl ToolbarButton {
         self
     }
 
+    /// Fills the button with `color` and paints its icon in
+    /// `RunWidget.runningIconColor`, as the Run widget's Stop button and the
+    /// button of an executor with a live process
+    /// (`RunWidgetButtonLook.getStateBackground`).
+    pub fn fill(mut self, color: Option<Hsla>) -> Self {
+        self.fill = color;
+        self
+    }
+
+    /// Puts a dot of `color` on the leading icon's top right corner, in a
+    /// ring cut out of the icon (`withIconBadge`, `BadgeDotProvider`): the
+    /// live indicator of a running configuration.
+    pub fn badge(mut self, color: Option<Hsla>) -> Self {
+        self.badge = color;
+        self
+    }
+
     /// Runs `handler` on click.
     pub fn on_click(
         mut self,
@@ -175,6 +196,10 @@ impl RenderOnce for ToolbarButton {
         let disabled_icon = cx.ij_tokens().action_button().disabled_icon_color();
         let mode = cx.theme().mode;
         let has_icon = self.icon.is_some();
+        let fill = self.fill.filter(|_| !disabled);
+        let fill_icon = tokens.run_running_icon_color();
+        let badge = self.badge;
+        let behind = tokens.background();
 
         apply_look(
             BaseButton::new(self.id),
@@ -218,19 +243,52 @@ impl RenderOnce for ToolbarButton {
                 window.dispatch_action(RunAction::new(action.clone()).boxed_clone(), cx);
             }
         })
+        .when_some(fill, |this, fill| {
+            this.bg(fill).hover(move |style| style.bg(fill))
+        })
         .when_some(self.icon, |this, (icon, size)| {
-            if disabled {
+            let icon_size = size.pixels(window.rem_size());
+            let icon_element = if disabled || fill.is_some() {
                 // IntelliJ paints the disabled variant of the icon; the
-                // one-color shape of the stroke icon stands in for it.
-                this.child(
-                    svg()
-                        .path(icon.asset_path(size, mode))
-                        .size(size.pixels(window.rem_size()))
-                        .flex_none()
-                        .text_color(disabled_icon),
-                )
+                // one-color shape of the stroke icon stands in for it. On a
+                // fill, the icon is painted in the running icon color.
+                svg()
+                    .path(icon.asset_path(size, mode))
+                    .size(icon_size)
+                    .flex_none()
+                    .text_color(if disabled { disabled_icon } else { fill_icon })
+                    .into_any_element()
             } else {
-                this.child(IjIcon::new(icon).size(size))
+                IjIcon::new(icon).size(size).into_any_element()
+            };
+            match badge {
+                Some(color) => {
+                    let notification = *cx.ij_tokens().notification();
+                    let unit = size.base_size() / 20.;
+                    let radius = notification.badge_dot_radius() * unit;
+                    let ring = radius + notification.badge_border() * unit;
+                    let center_x = notification.badge_dot_x() * unit;
+                    let center_y = notification.badge_dot_y() * unit;
+                    let dot = |r: f32, color: Hsla| {
+                        div()
+                            .absolute()
+                            .left(ij_px_f(center_x - r, cx))
+                            .top(ij_px_f(center_y - r, cx))
+                            .size(ij_px_f(r * 2., cx))
+                            .rounded_full()
+                            .bg(color)
+                    };
+                    this.child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .size(icon_size)
+                            .child(icon_element)
+                            .child(dot(ring, behind.into()))
+                            .child(dot(radius, color)),
+                    )
+                }
+                None => this.child(icon_element),
             }
         })
         .when_some(self.label, |this, label| {

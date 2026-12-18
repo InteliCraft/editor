@@ -253,6 +253,11 @@ impl DebuggerController {
             .count()
     }
 
+    /// Whether any session is suspended: the Run widget shows Resume.
+    pub fn any_paused(&self, cx: &App) -> bool {
+        self.sessions().any(|session| session.read(cx).is_stopped())
+    }
+
     /// Debugs a run configuration: a launcher builds its [`DebugTarget`]
     /// and the session opens in the Debug tool window. `None` when no
     /// launcher debugs this kind of configuration.
@@ -321,9 +326,9 @@ impl DebuggerController {
     }
 
     fn sessions_changed(&mut self, cx: &mut Context<Self>) {
-        let live = self.live_count(cx);
+        let (live, paused) = (self.live_count(cx), self.any_paused(cx));
         self.runs
-            .update(cx, |runs, cx| runs.set_debug_sessions(live, cx));
+            .update(cx, |runs, cx| runs.set_debug_sessions(live, paused, cx));
         self.refresh_editors(cx);
         cx.emit(DebuggerEvent::SessionsChanged);
         cx.notify();
@@ -339,9 +344,9 @@ impl DebuggerController {
         let id = session.read(cx).id();
         match event {
             DebugSessionEvent::StateChanged => {
-                let live = self.live_count(cx);
+                let (live, paused) = (self.live_count(cx), self.any_paused(cx));
                 self.runs
-                    .update(cx, |runs, cx| runs.set_debug_sessions(live, cx));
+                    .update(cx, |runs, cx| runs.set_debug_sessions(live, paused, cx));
                 if session.read(cx).is_stopped() {
                     // A stop brings its session and the tool window up.
                     self.selected = Some(id);

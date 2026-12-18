@@ -430,6 +430,7 @@ async fn header_widgets_follow_live_branch_and_run_state(cx: &mut TestAppContext
                     runnable: true,
                     debuggable: false,
                     running: 1,
+                    ..Default::default()
                 },
                 cx,
             )

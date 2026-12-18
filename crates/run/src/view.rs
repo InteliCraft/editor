@@ -368,7 +368,7 @@ fn toolbar_slot(button: ActionButton, cx: &App) -> AnyElement {
 
 /// A toolbar separator (`ActionToolbarImpl.MySeparator`): a one pixel line
 /// in `ToolBar.separatorColor`, with gaps at both ends.
-fn toolbar_separator(cx: &App) -> AnyElement {
+pub(crate) fn toolbar_separator(cx: &App) -> AnyElement {
     let tokens = *cx.ij_tokens().tool_window();
     let gap = tokens.toolbar_separator_gap();
     div()

@@ -92,6 +92,19 @@ fn top_line(session: &Entity<DebugSession>, cx: &mut TestAppContext) -> Option<u
     cx.read(|cx| session.read(cx).frames().first().map(|frame| frame.line))
 }
 
+/// Runs the app until `done` holds. A child session talks to the fake
+/// adapter over a real socket, so parking alone does not wait for it.
+fn settle(cx: &mut TestAppContext, done: impl Fn(&mut TestAppContext) -> bool) {
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the session did not settle within five seconds");
+}
+
 fn path(names: &[&str]) -> Vec<SharedString> {
     names
         .iter()
@@ -273,7 +286,9 @@ async fn a_child_session_is_the_debuggee(cx: &mut TestAppContext) {
     let window = window(cx).await;
     let debuggee = FakeDebuggee::new(source(), 6).child_sessions(true);
     let (session, _store) = start(cx, window, fake(debuggee), &[4]);
-    cx.run_until_parked();
+    settle(cx, |cx| {
+        cx.read(|cx| session.read(cx).state() == &SessionState::Stopped)
+    });
     cx.read(|cx| {
         let session = session.read(cx);
         // The adapter's first session and the child it asked for.
@@ -283,7 +298,9 @@ async fn a_child_session_is_the_debuggee(cx: &mut TestAppContext) {
         assert_eq!(session.breakpoint_verified(&source(), 4), Some(true));
     });
     session.update(cx, |session, cx| session.resume(cx));
-    cx.run_until_parked();
+    settle(cx, |cx| {
+        cx.read(|cx| matches!(session.read(cx).state(), SessionState::Terminated(_)))
+    });
     cx.read(|cx| assert_eq!(session.read(cx).state(), &SessionState::Terminated(Some(0))));
 }
 

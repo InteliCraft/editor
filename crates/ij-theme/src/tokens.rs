@@ -277,6 +277,20 @@ token_group! {
         /// The right border of the Run widget's toolbar: 16
         /// (`RedesignedRunWidget`, `toolbarInsetsSupplier`).
         run_toolbar_right_inset: i32,
+        /// `RunWidget.runningBackground`, default 0x599E5E: the fill of the
+        /// Run or Debug button whose executor has a live process
+        /// (`RunWidgetButtonLook.getStateBackground`).
+        run_running_background: IjColor,
+        /// `RunWidget.stopBackground`, default 0xC94F4F: the Stop button's
+        /// fill.
+        run_stop_background: IjColor,
+        /// `RunWidget.runningIconColor`, default white: the icons on those
+        /// fills.
+        run_running_icon_color: IjColor,
+        /// The live dot on the selected configuration's icon while it runs:
+        /// `IconBadge.successBackground`, default `JBColor(0x55A76A,
+        /// 0x5FAD65)` (`withLiveIndicatorIcon`).
+        run_live_badge: IjColor,
         /// The margins of the run configuration selector: 0,10,0,6
         /// (`RedesignedRunConfigurationSelector.getMargins`).
         run_selector_margins: IjInsets,
@@ -1865,6 +1879,22 @@ impl Source<'_> {
             dropdown_chevron_gap: 2,
             run_button_gap: self.int("RunWidget.toolbarBorderDirectionalGap", 2),
             run_toolbar_right_inset: 16,
+            run_running_background: self.color(
+                &["RunWidget.runningBackground"],
+                IjColor::from_rgb_u32(0x599E5E),
+            ),
+            run_stop_background: self.color(
+                &["RunWidget.stopBackground"],
+                IjColor::from_rgb_u32(0xC94F4F),
+            ),
+            run_running_icon_color: self.color(
+                &["RunWidget.runningIconColor"],
+                IjColor::from_rgb_u32(0xFFFFFF),
+            ),
+            run_live_badge: self.color(
+                &["IconBadge.successBackground"],
+                self.pick(0x55A76A, 0x5FAD65),
+            ),
             run_selector_margins: IjInsets::new(0, 10, 0, 6),
             button_hover_background: self.color(&["MainToolbar.Icon.hoverBackground"], hover),
             button_pressed_background: self.color(&["MainToolbar.Icon.pressedBackground"], pressed),

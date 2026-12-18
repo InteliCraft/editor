@@ -37,8 +37,11 @@ token_group! {
         /// foreground (`renderKeywordValue`).
         keyword_value_foreground: IjColor,
         /// The frames list's share of the Threads & Variables layout
-        /// (`XDebugSessionTab`'s default splitter proportion).
+        /// (`XDebugSessionTab`'s default splitter): 0.2, measured in 2026.3.
         frames_proportion: f32,
+        /// Between the frames list's edges and its rows' rounded
+        /// selection: 8, measured in 2026.3.
+        frames_inset: i32,
         /// The height of the thread selector row over the frames list and of
         /// the evaluate field row over the variables: a toolbar row
         /// (`XFramesView`'s combo sits in a toolbar-height panel).
@@ -46,10 +49,14 @@ token_group! {
         /// Around the thread selector's text and the evaluate field
         /// (`JBUI.Borders.empty(0, 8)` of both rows).
         selector_insets: IjInsets,
-        /// The gap between the layout tabs (Threads & Variables, Console)
-        /// and the debugger toolbar after them (`XDebugSessionTab` in the
-        /// New UI places the toolbar in the tab header, `JBUI.scale(8)`).
+        /// The gap between the debugger toolbar and the layout tabs after
+        /// it (`XDebugSessionTab` in the New UI places the toolbar in the
+        /// tab header): 16, measured in 2026.3.
         toolbar_gap: i32,
+        /// A layout tab pill's height (`DebuggerTabs.tabHeight` less the
+        /// row's insets): 27, measured. Its arc, padding, gap and colours
+        /// are Search Everywhere's tab pill's.
+        layout_tab_height: i32,
         /// The Evaluate Expression dialog's initial size
         /// (`XDebuggerEvaluationDialog.getPreferredSize`: 500 by 250).
         evaluate_dialog_size: IjSize,
@@ -106,10 +113,12 @@ impl Source<'_> {
             string_value_foreground: foreground_of("DEFAULT_STRING"),
             number_value_foreground: foreground_of("DEFAULT_NUMBER"),
             keyword_value_foreground: foreground_of("DEFAULT_KEYWORD"),
-            frames_proportion: 0.3,
+            frames_proportion: 0.2,
+            frames_inset: 8,
             selector_height: 30,
             selector_insets: IjInsets::new(0, 8, 0, 8),
-            toolbar_gap: 8,
+            toolbar_gap: 16,
+            layout_tab_height: 27,
             evaluate_dialog_size: IjSize::new(500, 250),
             breakpoints_dialog_size: IjSize::new(910, 400),
             breakpoints_list_width: 273,
