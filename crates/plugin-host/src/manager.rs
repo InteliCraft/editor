@@ -13,16 +13,21 @@ use indexmap::IndexMap;
 
 use crate::{
     hosts::{EditorHost, LanguageHost, NoEditorHost, NoLanguageHost},
-    manifest::{FsAccess, FsRootKind, MANIFEST_FILE_NAME, ManifestError, PluginManifest},
+    manifest::{
+        FsAccess, FsRootKind, MANIFEST_FILE_NAME, ManifestError, PluginManifest,
+        RequestedCapabilities,
+    },
     model::{
         ColorSchemeFragment, Grammar, HostError, LogLevel, LspServerConfig, Notification,
         StatusWidget, ToolWindow,
     },
+    package::{InstallError, StagedPackage},
     runtime::{
         Command, Effect, Envelope, GrantedRoot, InstanceHandle, InstanceSpec, Message,
         PluginEngine, Request, SandboxLimits, Sink, spawn_instance,
     },
     settings::SettingsStore,
+    state::{PermissionGrant, PluginStateFile, STATE_FILE_NAME},
     ui::{UiEvent, UiNode},
 };
 
@@ -38,6 +43,7 @@ pub struct PluginHostConfig {
     data_dir: Option<PathBuf>,
     settings_dir: Option<PathBuf>,
     project_root: Option<PathBuf>,
+    state_file: Option<PathBuf>,
     limits: SandboxLimits,
     process_grants: HashSet<String>,
 }
@@ -52,15 +58,25 @@ impl PluginHostConfig {
     /// The per-user configuration: plugins in
     /// `<data dir>/intelicraft/plugins/<id>/`, plugin data in
     /// `<data dir>/intelicraft/plugin-data/<id>/` and settings in
-    /// `<data dir>/intelicraft/plugin-settings/<id>.json`.
+    /// `<data dir>/intelicraft/plugin-settings/<id>.json`; the user's
+    /// decisions (enabled, permissions) in
+    /// `<config dir>/intelicraft/plugin-state.toml`.
     pub fn for_user() -> Self {
         let base = dirs::data_dir().map(|dir| dir.join("intelicraft"));
         Self {
             plugins_dir: base.as_ref().map(|base| base.join("plugins")),
             data_dir: base.as_ref().map(|base| base.join("plugin-data")),
             settings_dir: base.as_ref().map(|base| base.join("plugin-settings")),
+            state_file: dirs::config_dir().map(|dir| dir.join("intelicraft").join(STATE_FILE_NAME)),
             ..Self::default()
         }
+    }
+
+    /// Sets the file that keeps which plugins are enabled and what they
+    /// were granted. Without one, those decisions last for the session.
+    pub fn with_state_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.state_file = Some(path.into());
+        self
     }
 
     /// Sets the directory whose subdirectories are plugin packages.
@@ -110,6 +126,11 @@ impl PluginHostConfig {
     /// The directory whose subdirectories are plugin packages.
     pub fn plugins_dir(&self) -> Option<&Path> {
         self.plugins_dir.as_deref()
+    }
+
+    /// The file that keeps the user's decisions about plugins.
+    pub fn state_file(&self) -> Option<&Path> {
+        self.state_file.as_deref()
     }
 
     /// The sandbox limits.
@@ -206,6 +227,11 @@ pub enum PluginError {
     StillEnabled(String),
     /// The runtime could not start the plugin.
     Runtime(String),
+    /// Installing, updating or uninstalling a package failed.
+    Install(InstallError),
+    /// The plugin was not installed into the plugins directory (it is a
+    /// development package) and cannot be updated or uninstalled here.
+    NotInstalled(String),
 }
 
 impl std::fmt::Display for PluginError {
@@ -220,6 +246,11 @@ impl std::fmt::Display for PluginError {
             ),
             Self::StillEnabled(id) => write!(f, "the plugin `{id}` is enabled; disable it first"),
             Self::Runtime(message) => write!(f, "cannot start the plugin: {message}"),
+            Self::Install(error) => error.fmt(f),
+            Self::NotInstalled(id) => write!(
+                f,
+                "the plugin `{id}` is a development package outside the plugins directory"
+            ),
         }
     }
 }
@@ -229,6 +260,84 @@ impl std::error::Error for PluginError {}
 impl From<ManifestError> for PluginError {
     fn from(error: ManifestError) -> Self {
         Self::Manifest(error)
+    }
+}
+
+impl From<InstallError> for PluginError {
+    fn from(error: InstallError) -> Self {
+        Self::Install(error)
+    }
+}
+
+/// A plugin asks for capabilities the user has to allow: `process` not
+/// answered yet, or more than the version it replaces asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionRequest {
+    plugin_id: SharedString,
+    plugin_name: SharedString,
+    capabilities: RequestedCapabilities,
+    update: bool,
+}
+
+impl PermissionRequest {
+    /// Asks again about an installed plugin's capabilities (the Plugins
+    /// page's "Review Permissions…").
+    pub fn for_plugin(
+        plugin_id: SharedString,
+        plugin_name: SharedString,
+        capabilities: RequestedCapabilities,
+    ) -> Self {
+        Self {
+            plugin_id,
+            plugin_name,
+            capabilities,
+            update: false,
+        }
+    }
+
+    /// The plugin.
+    pub fn plugin_id(&self) -> &SharedString {
+        &self.plugin_id
+    }
+
+    /// Its display name.
+    pub fn plugin_name(&self) -> &SharedString {
+        &self.plugin_name
+    }
+
+    /// Everything the plugin asks for.
+    pub fn capabilities(&self) -> &RequestedCapabilities {
+        &self.capabilities
+    }
+
+    /// Whether an update asks for more than the version it replaced.
+    pub fn is_update(&self) -> bool {
+        self.update
+    }
+}
+
+/// What [`PluginManager::install`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallOutcome {
+    plugin_id: SharedString,
+    previous_version: Option<semver::Version>,
+    permission: Option<PermissionRequest>,
+}
+
+impl InstallOutcome {
+    /// The installed plugin.
+    pub fn plugin_id(&self) -> &SharedString {
+        &self.plugin_id
+    }
+
+    /// The version it replaced, for an update.
+    pub fn previous_version(&self) -> Option<&semver::Version> {
+        self.previous_version.as_ref()
+    }
+
+    /// Capabilities to ask the user about, if any.
+    pub fn permission(&self) -> Option<&PermissionRequest> {
+        self.permission.as_ref()
     }
 }
 
@@ -367,6 +476,7 @@ pub struct PluginManager {
     language: Rc<dyn LanguageHost>,
     plugins: IndexMap<SharedString, PluginEntry>,
     discovery_errors: Vec<DiscoveryError>,
+    state: PluginStateFile,
     sink: Sink,
     next_generation: u64,
     _pump: Task<()>,
@@ -392,8 +502,14 @@ impl PluginManager {
                 }
             }
         });
+        let state = PluginStateFile::open(config.state_file.clone());
+        let mut config = config;
+        config
+            .process_grants
+            .extend(state.granted_process().map(str::to_owned));
         Self {
             config,
+            state,
             engine: None,
             editor: Rc::new(NoEditorHost),
             language: Rc::new(NoLanguageHost),
@@ -420,14 +536,39 @@ impl PluginManager {
         self.config.project_root = root;
     }
 
-    /// Grants or revokes the `process` capability for one plugin. Takes
-    /// effect the next time the plugin is enabled.
+    /// Grants or revokes the `process` capability for one plugin, and
+    /// remembers the answer in the state file. Takes effect the next time
+    /// the plugin is enabled.
     pub fn set_process_granted(&mut self, plugin_id: &str, granted: bool) {
         if granted {
             self.config.process_grants.insert(plugin_id.to_owned());
         } else {
             self.config.process_grants.remove(plugin_id);
         }
+        let grant = if granted {
+            PermissionGrant::Granted
+        } else {
+            PermissionGrant::Denied
+        };
+        self.state.set_process_grant(plugin_id, Some(grant));
+    }
+
+    /// What the user answered to a plugin's `process` request, if asked.
+    pub fn process_grant(&self, plugin_id: &str) -> Option<PermissionGrant> {
+        self.state.process_grant(plugin_id).or_else(|| {
+            self.config
+                .process_grants
+                .contains(plugin_id)
+                .then_some(PermissionGrant::Granted)
+        })
+    }
+
+    /// Whether the plugin asks for `process` and the user has not answered.
+    pub fn needs_permission(&self, plugin_id: &str) -> bool {
+        self.plugin(plugin_id).is_some_and(|info| {
+            info.manifest().capabilities().wants_process()
+                && self.process_grant(plugin_id).is_none()
+        })
     }
 
     /// The configuration in effect.
@@ -565,6 +706,217 @@ impl PluginManager {
                 log::error!("cannot enable plugin {id}: {error}");
             }
         }
+    }
+
+    /// Discovers the packages and starts those the user left enabled (every
+    /// plugin the state file does not mark disabled). Plugins asking for
+    /// `process` start without it until the user allows it.
+    pub fn start(&mut self, cx: &mut Context<Self>) {
+        self.discover(cx);
+        let ids: Vec<SharedString> = self
+            .plugins
+            .keys()
+            .filter(|id| self.state.is_enabled(id))
+            .cloned()
+            .collect();
+        for id in ids {
+            if let Err(error) = self.enable(&id, cx) {
+                log::error!("cannot enable plugin {id}: {error}");
+            }
+        }
+    }
+
+    /// Enables or disables a plugin as the user asked, and remembers it.
+    pub fn set_enabled(
+        &mut self,
+        plugin_id: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), PluginError> {
+        if !self.plugins.contains_key(plugin_id) {
+            return Err(PluginError::UnknownPlugin(plugin_id.to_owned()));
+        }
+        self.state.set_enabled(plugin_id, enabled);
+        if enabled {
+            self.enable(plugin_id, cx)
+        } else {
+            self.disable(plugin_id, cx)
+        }
+    }
+
+    /// Whether the user left the plugin enabled (what [`start`](Self::start)
+    /// goes by), whatever its status now.
+    pub fn is_enabled_by_user(&self, plugin_id: &str) -> bool {
+        self.state.is_enabled(plugin_id)
+    }
+
+    /// Whether the plugin was installed into the plugins directory, so it
+    /// can be updated and uninstalled (development packages cannot).
+    pub fn is_installed(&self, plugin_id: &str) -> bool {
+        let (Some(info), Some(plugins_dir)) = (self.plugin(plugin_id), &self.config.plugins_dir)
+        else {
+            return false;
+        };
+        info.dir() == plugins_dir.join(info.id())
+    }
+
+    /// Switches a staged package into `<plugins dir>/<id>/` and loads it,
+    /// without a restart: a running older version is stopped and forgotten
+    /// first. The plugin starts unless the user disabled it; if it asks for
+    /// capabilities the user has not seen, the outcome carries a
+    /// [`PermissionRequest`] to show, and `process` stays withheld until
+    /// [`resolve_permission`](Self::resolve_permission).
+    pub fn install(
+        &mut self,
+        staged: StagedPackage,
+        cx: &mut Context<Self>,
+    ) -> Result<InstallOutcome, PluginError> {
+        let plugins_dir =
+            self.config.plugins_dir.clone().ok_or_else(|| {
+                PluginError::Install(InstallError::Io("no plugins directory".into()))
+            })?;
+        let id = staged.manifest().id().to_owned();
+        let target = plugins_dir.join(&id);
+        let previous = self.plugin(&id).cloned();
+        if let Some(previous) = &previous
+            && previous.dir != target
+        {
+            return Err(PluginError::DuplicateId {
+                id,
+                existing: previous.dir.clone(),
+            });
+        }
+        if previous.is_some() {
+            self.unload(&id, cx)?;
+        }
+        let dir = match staged.commit(&plugins_dir) {
+            Ok(dir) => dir,
+            Err(error) => {
+                // The old package was put back; bring it back up.
+                if let Some(previous) = &previous
+                    && self.register_dir(&previous.dir).is_ok()
+                    && previous.is_enabled()
+                {
+                    let _ = self.enable(&id, cx);
+                }
+                cx.emit(PluginEvent::PluginsChanged);
+                cx.notify();
+                return Err(error.into());
+            }
+        };
+        self.register_dir(&dir)?;
+        let manifest = self.plugins[id.as_str()].info.manifest.clone();
+        let capabilities = manifest.capabilities();
+
+        let grew = previous
+            .as_ref()
+            .is_some_and(|previous| capabilities.grew_from(previous.manifest().capabilities()));
+        let newly_wants_process = capabilities.wants_process()
+            && !previous
+                .as_ref()
+                .is_some_and(|previous| previous.manifest().capabilities().wants_process());
+        if newly_wants_process && previous.is_some() {
+            // An update that starts asking for processes is asked again.
+            self.config.process_grants.remove(&id);
+            self.state.set_process_grant(&id, None);
+        }
+        let permission = (grew || self.needs_permission(&id)).then(|| PermissionRequest {
+            plugin_id: id.clone().into(),
+            plugin_name: manifest.name().to_owned().into(),
+            capabilities: capabilities.clone(),
+            update: previous.is_some(),
+        });
+
+        if self.state.is_enabled(&id)
+            && let Err(error) = self.enable(&id, cx)
+        {
+            log::error!("cannot enable plugin {id}: {error}");
+        }
+        cx.emit(PluginEvent::PluginsChanged);
+        cx.notify();
+        Ok(InstallOutcome {
+            plugin_id: id.into(),
+            previous_version: previous.map(|previous| previous.manifest().version().clone()),
+            permission,
+        })
+    }
+
+    /// Applies the user's answer to a [`PermissionRequest`]. Allow grants
+    /// `process` (when asked) and restarts the plugin so it takes effect.
+    /// Deny withholds `process`; when the request was only about other
+    /// capabilities an update added, Deny disables the plugin instead.
+    pub fn resolve_permission(
+        &mut self,
+        request: &PermissionRequest,
+        allow: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), PluginError> {
+        let plugin_id = request.plugin_id().as_ref();
+        if !self.plugins.contains_key(plugin_id) {
+            return Err(PluginError::UnknownPlugin(plugin_id.to_owned()));
+        }
+        let wants_process = request.capabilities().wants_process();
+        if wants_process {
+            self.set_process_granted(plugin_id, allow);
+        }
+        if allow {
+            if wants_process && self.plugins[plugin_id].info.is_enabled() {
+                self.disable(plugin_id, cx)?;
+                self.enable(plugin_id, cx)?;
+            }
+        } else if !wants_process {
+            self.set_enabled(plugin_id, false, cx)?;
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    /// Stops a plugin, forgets it and deletes its package, without a
+    /// restart. Its settings and data directory stay, as IntelliJ keeps a
+    /// removed plugin's options.
+    pub fn uninstall(
+        &mut self,
+        plugin_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), PluginError> {
+        if !self.plugins.contains_key(plugin_id) {
+            return Err(PluginError::UnknownPlugin(plugin_id.to_owned()));
+        }
+        if !self.is_installed(plugin_id) {
+            return Err(PluginError::NotInstalled(plugin_id.to_owned()));
+        }
+        let dir = self.plugins[plugin_id].info.dir.clone();
+        let plugins_dir = self
+            .config
+            .plugins_dir
+            .clone()
+            .expect("installed plugins have one");
+        self.unload(plugin_id, cx)?;
+        // Move it out of discovery's sight in one rename, then delete.
+        let trash = crate::package::staging_dir(&plugins_dir)
+            .join(crate::package::unique_name(&format!("{plugin_id}.removed")));
+        let removed = std::fs::create_dir_all(crate::package::staging_dir(&plugins_dir))
+            .and_then(|()| std::fs::rename(&dir, &trash))
+            .and_then(|()| std::fs::remove_dir_all(&trash));
+        if let Err(error) = removed {
+            return Err(PluginError::Install(InstallError::Io(format!(
+                "cannot delete {}: {error}",
+                dir.display()
+            ))));
+        }
+        self.config.process_grants.remove(plugin_id);
+        self.state.forget(plugin_id);
+        Ok(())
+    }
+
+    /// The marketplace index URL the user chose, if not the default.
+    pub fn index_url(&self) -> Option<&str> {
+        self.state.index_url()
+    }
+
+    /// Remembers the marketplace index URL; `None` restores the default.
+    pub fn set_index_url(&mut self, url: Option<String>) {
+        self.state.set_index_url(url);
     }
 
     /// Stops a plugin and removes everything it contributed. Its

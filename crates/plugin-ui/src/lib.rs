@@ -40,8 +40,7 @@
 //!                })),
 //!        ));
 //!        manager.set_project_root(Some(project_root.clone()));
-//!        manager.discover(cx);
-//!        manager.enable_all(cx);
+//!        manager.start(cx);
 //!    });
 //!    ```
 //!

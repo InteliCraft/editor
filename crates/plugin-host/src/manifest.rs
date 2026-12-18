@@ -139,6 +139,27 @@ impl RequestedCapabilities {
     pub fn wants_process(&self) -> bool {
         self.process
     }
+
+    /// Whether this asks for anything `previous` did not: `process`, a new
+    /// directory root, write access where it had read, or more editor
+    /// access.
+    pub fn grew_from(&self, previous: &Self) -> bool {
+        let fs_grew = self.fs.iter().any(|request| {
+            match previous.fs.iter().find(|old| old.root == request.root) {
+                None => true,
+                Some(old) => old.access == FsAccess::Read && request.access == FsAccess::ReadWrite,
+            }
+        });
+        (self.process && !previous.process) || self.editor > previous.editor || fs_grew
+    }
+
+    pub(crate) fn from_parts(fs: Vec<FsRequest>, editor: EditorAccess, process: bool) -> Self {
+        Self {
+            fs,
+            editor,
+            process,
+        }
+    }
 }
 
 /// One requested directory root.
@@ -149,6 +170,10 @@ pub struct FsRequest {
 }
 
 impl FsRequest {
+    pub(crate) fn new(root: FsRootKind, access: FsAccess) -> Self {
+        Self { root, access }
+    }
+
     /// Which tree.
     pub fn root(&self) -> FsRootKind {
         self.root
@@ -368,6 +393,11 @@ fn is_valid_id(id: &str) -> bool {
         && id.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
         // The id names directories; keep `..` out of it.
         && !id.contains("..")
+}
+
+/// Whether this host runs plugins built against API `text` (`"0.1"`).
+pub fn is_api_supported(text: &str) -> bool {
+    parse_api_version(text).is_ok_and(|api| is_api_compatible(&api, &API_VERSION))
 }
 
 fn parse_api_version(text: &str) -> Result<Version, ManifestError> {
