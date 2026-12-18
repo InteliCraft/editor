@@ -3,11 +3,15 @@
 /// The Intelicraft plugin API.
 ///
 /// Versioning: the package version is the plugin API version. A plugin's
-/// `plugin.toml` names the API version it was built against (`api = "0.1"`);
+/// `plugin.toml` names the API version it was built against (`api = "0.2"`);
 /// the host loads a plugin when the major version matches and the plugin's
-/// minor version is not newer than the host's. Within one minor version the
-/// API only grows by adding functions and interfaces.
-package intelicraft:plugin@0.1.0;
+/// minor version is not newer than the host's. A new minor version only adds
+/// types, functions and interfaces, and the host keeps running components
+/// built against every older minor version of the same major version.
+///
+/// 0.2 added: the `events` and `menus` interfaces, the `on-event` export,
+/// and the `[settings]` schema in `plugin.toml`.
+package intelicraft:plugin@0.2.0;
 
 /// Records shared by the host imports and the guest exports.
 interface types {
@@ -360,8 +364,68 @@ interface types {
     record plugin-context {
         plugin-id: string,
         plugin-version: string,
-        /// The host's API version, for example `0.1.0`.
+        /// The host's API version, for example `0.2.0`.
         api-version: string,
         capabilities: capabilities,
+    }
+
+    /// A menu plugin actions can be added to; the names are IntelliJ's
+    /// action group ids.
+    enum menu {
+        /// The main menu's Tools menu (`ToolsMenu`).
+        tools-menu,
+        /// The editor's context menu (`EditorPopupMenu`).
+        editor-popup-menu,
+        /// The Project view's context menu (`ProjectViewPopupMenu`).
+        project-view-popup-menu,
+    }
+
+    /// Where in its menu an action goes, as IntelliJ's
+    /// `<add-to-group anchor="...">` places it.
+    variant menu-anchor {
+        /// Before the menu's own items.
+        first,
+        /// After the menu's own items.
+        last,
+        /// Right before the action with this id; last when it is absent.
+        before(string),
+        /// Right after the action with this id; last when it is absent.
+        after(string),
+    }
+
+    /// A menu and the place in it.
+    record menu-placement {
+        menu: menu,
+        anchor: menu-anchor,
+    }
+
+    /// The editor events a plugin can subscribe to.
+    enum editor-event-kind {
+        /// A document was opened in an editor tab and finished loading.
+        document-opened,
+        /// The text of an open document changed. Delivered once the user
+        /// pauses typing, not for every keystroke.
+        document-changed,
+        /// An open document was written to disk.
+        document-saved,
+        /// Another editor tab became the active one.
+        active-editor-changed,
+    }
+
+    /// A document and its whole text when the event was delivered.
+    record document-snapshot {
+        document: uri,
+        text: string,
+    }
+
+    /// Something that happened in the editor. Events carrying text reach only
+    /// plugins granted `editor = "read"` or more.
+    variant editor-event {
+        document-opened(document-snapshot),
+        document-changed(document-snapshot),
+        document-saved(document-snapshot),
+        /// The document of the active editor tab; none when no editor tab
+        /// is active.
+        active-editor-changed(option<uri>),
     }
 }

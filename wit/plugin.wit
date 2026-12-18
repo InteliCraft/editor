@@ -1,11 +1,11 @@
-package intelicraft:plugin@0.1.0;
+package intelicraft:plugin@0.2.0;
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 /// What a plugin implements. The host calls these one at a time on the
 /// plugin's own thread, never re-entrantly. Every call has a deadline; a
 /// plugin that overruns it or traps is disabled.
 interface plugin {
-    use types.{plugin-context, ui-event, json};
+    use types.{plugin-context, ui-event, json, editor-event};
 
     /// Called once after the component is instantiated. Register actions,
     /// tool windows, widgets and language contributions here. Returning an
@@ -25,6 +25,9 @@ interface plugin {
     /// A setting of this plugin was changed from outside the plugin, for
     /// example on the Settings page. `value` is none when it was removed.
     on-settings-changed: func(key: string, value: option<json>);
+
+    /// An editor event of a kind the plugin subscribed to (API 0.2).
+    on-event: func(event: editor-event);
 }
 
 /// The world every Intelicraft plugin component targets. (WIT keeps worlds
@@ -40,6 +43,8 @@ world plugin-world {
     import language;
     import settings;
     import process;
+    import events;
+    import menus;
 
     export plugin;
 }

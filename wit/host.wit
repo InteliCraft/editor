@@ -1,4 +1,4 @@
-package intelicraft:plugin@0.1.0;
+package intelicraft:plugin@0.2.0;
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 /// Writes to the IDE log, tagged with the plugin id. Standard output and
@@ -112,10 +112,15 @@ interface language {
     register-color-scheme: func(fragment: color-scheme-fragment) -> result<_, host-error>;
 }
 
-/// Plugin-scoped persistent key/value settings. Values are JSON.
+/// Plugin-scoped persistent key/value settings. Values are JSON. The fields
+/// of the manifest's `[settings]` schema are edited by the user on Settings ›
+/// Tools › <plugin name>; changes made there arrive through
+/// `on-settings-changed`.
 interface settings {
     use types.{json, host-error};
 
+    /// The stored value, else the default the `[settings]` schema declares
+    /// for the key.
     get: func(key: string) -> option<json>;
 
     /// Stores a value. Fails with `invalid-argument` when it is not JSON.
@@ -134,4 +139,33 @@ interface process {
 
     /// Runs a process to completion and returns its output.
     spawn: func(spec: process-spec) -> result<process-output, host-error>;
+}
+
+/// Editor events (API 0.2). Events of the subscribed kinds arrive through the
+/// `on-event` export. Document events carry text and need the
+/// `editor = "read"` capability; `active-editor-changed` needs none.
+interface events {
+    use types.{editor-event-kind, host-error};
+
+    /// Starts delivering events of `kinds`. Fails with `capability-denied`,
+    /// subscribing to nothing, when a document event is asked for without
+    /// editor read access.
+    subscribe: func(kinds: list<editor-event-kind>) -> result<_, host-error>;
+
+    /// Stops delivering events of `kinds`.
+    unsubscribe: func(kinds: list<editor-event-kind>);
+}
+
+/// Menu contributions (API 0.2): actions of this plugin in the Tools menu
+/// and the editor and Project view context menus.
+interface menus {
+    use types.{menu, menu-placement, host-error};
+
+    /// Adds an action this plugin registered to a menu. Fails with
+    /// `not-found` when the plugin has no such action. The entry goes away
+    /// with the action.
+    add-action: func(action-id: string, placement: menu-placement) -> result<_, host-error>;
+
+    /// Removes an action from a menu it was added to.
+    remove-action: func(action-id: string, menu: menu) -> result<_, host-error>;
 }

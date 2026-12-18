@@ -3,11 +3,19 @@
 use crate::HostResult;
 use crate::bindings::intelicraft::plugin::actions as host;
 pub use crate::bindings::intelicraft::plugin::types::ActionSpec;
+use crate::menus::{self, Menu, MenuAnchor, MenuPlacement};
 
 /// Builder for an action contribution.
+///
+/// ```ignore
+/// Action::new("hello.greet", "Hello: Greet")
+///     .menu(Menu::ToolsMenu)
+///     .register()?;
+/// ```
 #[derive(Clone, Debug)]
 pub struct Action {
     spec: ActionSpec,
+    menus: Vec<MenuPlacement>,
 }
 
 impl Action {
@@ -22,6 +30,7 @@ impl Action {
                 icon: None,
                 contexts: Vec::new(),
             },
+            menus: Vec::new(),
         }
     }
 
@@ -43,14 +52,32 @@ impl Action {
         self
     }
 
+    /// Adds the action to `menu`, after the menu's own items (API 0.2).
+    /// Call repeatedly for several menus.
+    pub fn menu(self, menu: Menu) -> Self {
+        self.menu_at(menu, MenuAnchor::Last)
+    }
+
+    /// Adds the action to `menu` at `anchor`, for example
+    /// `MenuAnchor::After("SaveFileAsTemplate".into())` (API 0.2).
+    pub fn menu_at(mut self, menu: Menu, anchor: MenuAnchor) -> Self {
+        self.menus.push(MenuPlacement { menu, anchor });
+        self
+    }
+
     /// The record sent to the host.
     pub fn spec(&self) -> &ActionSpec {
         &self.spec
     }
 
-    /// Registers the action. The plugin's `on_action` runs when it is invoked.
+    /// Registers the action, then adds it to the menus it names. The
+    /// plugin's `on_action` runs when it is invoked.
     pub fn register(self) -> HostResult<()> {
-        host::register(&self.spec)
+        host::register(&self.spec)?;
+        for placement in &self.menus {
+            menus::add_action(&self.spec.id, placement.clone())?;
+        }
+        Ok(())
     }
 }
 

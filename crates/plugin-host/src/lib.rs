@@ -62,6 +62,7 @@ pub mod marketplace;
 mod model;
 mod package;
 mod runtime;
+mod schema;
 mod settings;
 mod state;
 #[cfg(feature = "test-support")]
@@ -74,23 +75,26 @@ pub use hosts::{
     RecordingLanguageHost, apply_text_edits, offset_of,
 };
 pub use manager::{
-    DiscoveryError, InstallOutcome, PermissionRequest, PluginError, PluginEvent, PluginHostConfig,
-    PluginInfo, PluginManager, PluginStatus,
+    DOCUMENT_CHANGE_DEBOUNCE, DiscoveryError, InstallOutcome, PermissionRequest, PluginError,
+    PluginEvent, PluginHostConfig, PluginInfo, PluginManager, PluginStatus,
 };
 pub use manifest::{
     API_VERSION, EditorAccess, FsAccess, FsRequest, FsRootKind, MANIFEST_FILE_NAME, ManifestError,
     PluginManifest, RequestedCapabilities, is_api_supported,
 };
 pub use model::{
-    ColorSchemeFragment, Grammar, HostError, LogLevel, LspServerConfig, Notification,
-    NotificationAction, NotificationKind, SchemeMapping, StatusWidget, TextEdit, TextPosition,
-    TextRange, ToolWindow, ToolWindowAnchor,
+    ColorSchemeFragment, EditorEvent, EditorEventKind, Grammar, HostError, LogLevel,
+    LspServerConfig, Notification, NotificationAction, NotificationKind, PluginMenu, SchemeMapping,
+    StatusWidget, TextEdit, TextPosition, TextRange, ToolWindow, ToolWindowAnchor,
 };
 pub use package::{
     ExpectedDigest, InstallError, STAGING_DIR_NAME, StagedPackage, file_digest, stage_dir,
     stage_zip,
 };
 pub use runtime::SandboxLimits;
+pub use schema::{
+    EnumOption, MAX_SETTINGS_FIELDS, SchemaError, SettingField, SettingKind, SettingsSchema,
+};
 pub use state::{PermissionGrant, STATE_FILE_NAME};
 pub use ui::{
     FlatUiNode, MAX_UI_DEPTH, MAX_UI_ITEMS, MAX_UI_NODES, UiEvent, UiKind, UiListItem, UiNode,

@@ -5,7 +5,7 @@ description = "Misbehaves on request; used by the plugin-host sandbox tests."
 authors = ["Intelicraft contributors"]
 license = "MIT OR Apache-2.0"
 component = "plugin.wasm"
-api = "0.1"
+api = "0.2"
 
 [capabilities]
 editor = "read"
@@ -13,3 +13,16 @@ editor = "read"
 [[capabilities.fs]]
 root = "project"
 access = "read"
+
+[settings.mode]
+type = "enum"
+label = "Mode:"
+options = ["calm", "wild"]
+default = "calm"
+
+[settings.limit]
+type = "number"
+label = "Limit:"
+min = 0
+max = 10
+default = 3

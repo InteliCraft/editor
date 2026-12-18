@@ -11,6 +11,7 @@ mod state;
 mod stdio;
 
 use std::{
+    collections::BTreeSet,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -27,14 +28,15 @@ use wasmtime::{
 };
 
 pub(crate) use fs::GrantedRoot;
-use state::{PluginState, wit};
+use state::{PluginState, wit, wit01};
 
 use crate::{
     manifest::EditorAccess,
     model::{
-        ColorSchemeFragment, Grammar, HostError, LogLevel, LspServerConfig, Notification,
-        StatusWidget, TextEdit, TextPosition, TextRange, ToolWindow,
+        ColorSchemeFragment, EditorEventKind, Grammar, HostError, LogLevel, LspServerConfig,
+        Notification, PluginMenu, StatusWidget, TextEdit, TextPosition, TextRange, ToolWindow,
     },
+    schema::SettingsSchema,
     settings::SettingsStore,
     ui::{UiEvent, UiNode},
 };
@@ -151,7 +153,10 @@ pub(crate) enum Effect {
     RunAction(String),
     Notify(Notification),
     ToolWindowRegistered(ToolWindow),
-    ToolWindowContent { id: String, content: Arc<UiNode> },
+    ToolWindowContent {
+        id: String,
+        content: Arc<UiNode>,
+    },
     ToolWindowUnregistered(String),
     StatusWidgetSet(StatusWidget),
     StatusWidgetRemoved(String),
@@ -159,6 +164,17 @@ pub(crate) enum Effect {
     Grammar(Grammar),
     ColorScheme(ColorSchemeFragment),
     SettingChanged(String),
+    /// The editor event kinds the plugin is now subscribed to.
+    Subscriptions(BTreeSet<EditorEventKind>),
+    MenuAdded {
+        action_id: String,
+        menu: PluginMenu,
+        anchor: actions::GroupAnchor,
+    },
+    MenuRemoved {
+        action_id: String,
+        menu: PluginMenu,
+    },
 }
 
 /// Where the UI thread sends the answer to a [`Request`].
@@ -208,8 +224,19 @@ pub(crate) enum Command {
         key: String,
         value: Option<String>,
     },
+    /// An editor event the plugin subscribed to (API 0.2 plugins only).
+    Event(DeliveredEvent),
     /// Call `deactivate` and end the thread.
     Shutdown,
+}
+
+/// An editor event with the text it carries, ready for `on-event`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DeliveredEvent {
+    DocumentOpened { document: String, text: String },
+    DocumentChanged { document: String, text: String },
+    DocumentSaved { document: String, text: String },
+    ActiveEditorChanged(Option<String>),
 }
 
 /// The wall-clock deadline of the guest call in progress.
@@ -363,6 +390,7 @@ pub(crate) struct InstanceSpec {
     pub process: bool,
     pub process_cwd: Option<PathBuf>,
     pub settings: Arc<SettingsStore>,
+    pub schema: Arc<SettingsSchema>,
     pub limits: SandboxLimits,
 }
 
@@ -431,30 +459,50 @@ fn run(
         let command = inbox.recv().unwrap_or(Command::Shutdown);
         let timeout = limits.call_timeout;
         match command {
-            Command::Action(id) => instance.call("on-action", timeout, |guest, store| {
-                guest.call_on_action(store, &id)
-            })?,
+            Command::Action(id) => instance.call(
+                "on-action",
+                timeout,
+                |guest, store| guest.call_on_action(store, &id),
+                |guest, store| guest.call_on_action(store, &id),
+            )?,
             Command::UiEvent {
                 tool_window_id,
                 node_id,
                 event,
             } => {
                 let event = state::ui_event_to_wit(event);
-                instance.call("on-ui-event", timeout, |guest, store| {
-                    guest.call_on_ui_event(store, &tool_window_id, &node_id, &event)
-                })?
+                instance.call(
+                    "on-ui-event",
+                    timeout,
+                    |guest, store| guest.call_on_ui_event(store, &tool_window_id, &node_id, &event),
+                    |guest, store| guest.call_on_ui_event(store, &tool_window_id, &node_id, &event),
+                )?
             }
-            Command::SettingsChanged { key, value } => {
-                instance.call("on-settings-changed", timeout, |guest, store| {
-                    guest.call_on_settings_changed(store, &key, value.as_ref())
-                })?
+            Command::SettingsChanged { key, value } => instance.call(
+                "on-settings-changed",
+                timeout,
+                |guest, store| guest.call_on_settings_changed(store, &key, value.as_ref()),
+                |guest, store| guest.call_on_settings_changed(store, &key, value.as_ref()),
+            )?,
+            Command::Event(event) => {
+                let event = state::editor_event_to_wit(event);
+                instance.call(
+                    "on-event",
+                    timeout,
+                    |guest, store| guest.call_on_event(store, &event),
+                    // 0.1 plugins cannot subscribe, so nothing reaches here.
+                    |_, _| Ok(()),
+                )?
             }
             Command::Shutdown => {
                 // The plugin is going away either way; a failing `deactivate`
                 // is logged, not reported as a crash.
-                if let Err(error) = instance.call("deactivate", timeout, |guest, store| {
-                    guest.call_deactivate(store)
-                }) {
+                if let Err(error) = instance.call(
+                    "deactivate",
+                    timeout,
+                    |guest, store| guest.call_deactivate(store),
+                    |guest, store| guest.call_deactivate(store),
+                ) {
                     link.effect(Effect::Log(LogLevel::Warn, error));
                 }
                 return Ok(());
@@ -464,10 +512,22 @@ fn run(
 }
 
 type Guest = wit::exports::intelicraft::plugin::plugin::Guest;
+type Guest01 = wit01::exports::intelicraft::plugin::plugin::Guest;
+
+/// The export interface of a component built against API 0.2, and of one
+/// built against 0.1.
+const PLUGIN_EXPORT: &str = "intelicraft:plugin/plugin@0.2.0";
+const PLUGIN_EXPORT_01: &str = "intelicraft:plugin/plugin@0.1.0";
+
+/// The instantiated world, by the API version the component was built for.
+enum World {
+    V02(wit::PluginWorld),
+    V01(wit01::PluginWorld),
+}
 
 struct Instance {
     store: Store<PluginState>,
-    world: wit::PluginWorld,
+    world: World,
     deadline: Arc<Deadline>,
 }
 
@@ -498,8 +558,21 @@ impl Instance {
             })
         });
 
+        let exports: Vec<String> = component
+            .component_type()
+            .exports(engine)
+            .map(|(name, _)| name.to_owned())
+            .collect();
         deadline.arm(activation_timeout);
-        let world = wit::PluginWorld::instantiate(&mut store, &component, linker);
+        let world = if exports.iter().any(|name| name == PLUGIN_EXPORT) {
+            wit::PluginWorld::instantiate(&mut store, &component, linker).map(World::V02)
+        } else if exports.iter().any(|name| name == PLUGIN_EXPORT_01) {
+            wit01::PluginWorld::instantiate(&mut store, &component, linker).map(World::V01)
+        } else {
+            Err(wasmtime::format_err!(
+                "it exports none of `{PLUGIN_EXPORT}` and `{PLUGIN_EXPORT_01}`"
+            ))
+        };
         deadline.disarm();
         let world =
             world.map_err(|error| format!("cannot instantiate the component: {error:#}"))?;
@@ -510,23 +583,31 @@ impl Instance {
             deadline,
         };
         instance
-            .call("activate", activation_timeout, |guest, store| {
-                guest.call_activate(store, &context)
-            })?
+            .call(
+                "activate",
+                activation_timeout,
+                |guest, store| guest.call_activate(store, &context),
+                |guest, store| guest.call_activate(store, &context),
+            )?
             .map_err(|message| format!("activation failed: {message}"))?;
         Ok(instance)
     }
 
     /// Calls one export under a deadline. `Err` means the plugin trapped or
     /// overran and must not be called again.
+    /// `call` runs against a 0.2 component, `call_01` against a 0.1 one.
     fn call<R>(
         &mut self,
         export: &str,
         timeout: Duration,
         call: impl FnOnce(&Guest, &mut Store<PluginState>) -> wasmtime::Result<R>,
+        call_01: impl FnOnce(&Guest01, &mut Store<PluginState>) -> wasmtime::Result<R>,
     ) -> Result<R, String> {
         self.deadline.arm(timeout);
-        let result = call(self.world.intelicraft_plugin_plugin(), &mut self.store);
+        let result = match &self.world {
+            World::V02(world) => call(world.intelicraft_plugin_plugin(), &mut self.store),
+            World::V01(world) => call_01(world.intelicraft_plugin_plugin(), &mut self.store),
+        };
         self.deadline.disarm();
         result.map_err(|error| {
             if self.deadline.has_tripped() {

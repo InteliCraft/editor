@@ -8,16 +8,21 @@
 //! authors = ["Jane Doe"]
 //! license = "MIT OR Apache-2.0"
 //! component = "plugin.wasm"
-//! api = "0.1"
+//! api = "0.2"
 //!
 //! [capabilities]
 //! editor = "read"        # "none" (default), "read" or "write"
 //! process = false        # run external processes; the user must also grant it
-//! network = false        # not available in API 0.1
+//! network = false        # not available to plugins
 //!
 //! [[capabilities.fs]]
-//! root = "project"       # "project" or "data"
-//! access = "read"        # "read" or "read-write"
+//! root = "project"       # "project", "data" or "plugin"
+//! access = "read"        # "read" or "read-write"; "plugin" is read-only
+//!
+//! [settings.greeting]    # API 0.2: see `SettingsSchema`
+//! type = "string"
+//! label = "Greeting:"
+//! default = "Hello"
 //! ```
 
 use std::{fmt, path::Path, path::PathBuf};
@@ -25,12 +30,14 @@ use std::{fmt, path::Path, path::PathBuf};
 use semver::Version;
 use serde::Deserialize;
 
+use crate::schema::{self, RawSchema, SchemaError, SettingsSchema};
+
 /// File name of the manifest inside a plugin package directory.
 pub const MANIFEST_FILE_NAME: &str = "plugin.toml";
 
 /// The plugin API version this host implements; the version of the WIT
 /// package `intelicraft:plugin`.
-pub const API_VERSION: Version = Version::new(0, 1, 0);
+pub const API_VERSION: Version = Version::new(0, 2, 0);
 
 const MAX_ID_LEN: usize = 64;
 
@@ -46,6 +53,7 @@ pub struct PluginManifest {
     component: PathBuf,
     api: Version,
     capabilities: RequestedCapabilities,
+    settings: SettingsSchema,
 }
 
 impl PluginManifest {
@@ -113,6 +121,12 @@ impl PluginManifest {
     pub fn capabilities(&self) -> &RequestedCapabilities {
         &self.capabilities
     }
+
+    /// The settings the user can edit on Settings › Tools › <name>; empty
+    /// when the manifest has no `[settings]` table.
+    pub fn settings(&self) -> &SettingsSchema {
+        &self.settings
+    }
 }
 
 /// The capabilities a manifest requests. The host grants a subset.
@@ -124,8 +138,8 @@ pub struct RequestedCapabilities {
 }
 
 impl RequestedCapabilities {
-    /// Requested directory roots. The package directory itself is always
-    /// readable and is not listed.
+    /// Requested directory roots. The package directory (`plugin`) is
+    /// always readable, whether listed or not.
     pub fn fs(&self) -> &[FsRequest] {
         &self.fs
     }
@@ -144,12 +158,18 @@ impl RequestedCapabilities {
     /// directory root, write access where it had read, or more editor
     /// access.
     pub fn grew_from(&self, previous: &Self) -> bool {
-        let fs_grew = self.fs.iter().any(|request| {
-            match previous.fs.iter().find(|old| old.root == request.root) {
-                None => true,
-                Some(old) => old.access == FsAccess::Read && request.access == FsAccess::ReadWrite,
-            }
-        });
+        let fs_grew = self
+            .fs
+            .iter()
+            .filter(|request| request.root != FsRootKind::Plugin)
+            .any(
+                |request| match previous.fs.iter().find(|old| old.root == request.root) {
+                    None => true,
+                    Some(old) => {
+                        old.access == FsAccess::Read && request.access == FsAccess::ReadWrite
+                    }
+                },
+            );
         (self.process && !previous.process) || self.editor > previous.editor || fs_grew
     }
 
@@ -191,8 +211,8 @@ impl FsRequest {
 pub enum FsRootKind {
     /// The open project's root directory.
     Project,
-    /// The plugin's package directory. Always granted read-only; cannot be
-    /// requested.
+    /// The plugin's own package directory. Always granted read-only;
+    /// requesting it (read-only) changes nothing.
     Plugin,
     /// A per-plugin directory for caches and state.
     Data,
@@ -251,8 +271,10 @@ pub enum ManifestError {
     NetworkUnsupported,
     /// The same fs root is requested twice.
     DuplicateFsRoot(FsRootKind),
-    /// The `plugin` root was requested; it is implicit and read-only.
-    PluginRootNotRequestable,
+    /// The `plugin` root was requested with write access; it is read-only.
+    PluginRootReadOnly,
+    /// The `[settings]` table is malformed.
+    InvalidSettings(SchemaError),
 }
 
 impl fmt::Display for ManifestError {
@@ -284,10 +306,11 @@ impl fmt::Display for ManifestError {
             }
             Self::NetworkUnsupported => write!(f, "network access is not available to plugins"),
             Self::DuplicateFsRoot(root) => write!(f, "the fs root {root:?} is requested twice"),
-            Self::PluginRootNotRequestable => write!(
+            Self::PluginRootReadOnly => write!(
                 f,
-                "the plugin package directory is always readable and cannot be requested"
+                "the plugin package directory is read-only; keep writable files under `root = \"data\"`"
             ),
+            Self::InvalidSettings(error) => error.fmt(f),
         }
     }
 }
@@ -309,6 +332,8 @@ struct RawManifest {
     api: String,
     #[serde(default)]
     capabilities: RawCapabilities,
+    #[serde(default)]
+    settings: RawSchema,
 }
 
 #[derive(Default, Deserialize)]
@@ -355,8 +380,8 @@ impl RawManifest {
         }
         let mut fs = Vec::new();
         for request in self.capabilities.fs {
-            if request.root == FsRootKind::Plugin {
-                return Err(ManifestError::PluginRootNotRequestable);
+            if request.root == FsRootKind::Plugin && request.access != FsAccess::Read {
+                return Err(ManifestError::PluginRootReadOnly);
             }
             if fs.iter().any(|seen: &FsRequest| seen.root == request.root) {
                 return Err(ManifestError::DuplicateFsRoot(request.root));
@@ -366,6 +391,8 @@ impl RawManifest {
                 access: request.access,
             });
         }
+
+        let settings = schema::validate(self.settings).map_err(ManifestError::InvalidSettings)?;
 
         Ok(PluginManifest {
             id: self.id,
@@ -381,6 +408,7 @@ impl RawManifest {
                 editor: self.capabilities.editor,
                 process: self.capabilities.process,
             },
+            settings,
         })
     }
 }
@@ -416,17 +444,11 @@ fn parse_api_version(text: &str) -> Result<Version, ManifestError> {
     Ok(Version::new(numbers[0], numbers[1], numbers[2]))
 }
 
-/// Semantic-version compatibility: same major and the plugin's minor not
-/// newer than the host's; while the major is 0, the minor must match exactly.
+/// Same major and the plugin's minor not newer than the host's. That holds
+/// for major 0 as well: the host keeps the bindings of every older 0.x
+/// minor (`runtime`), so a 0.1 plugin runs on a 0.2 host.
 fn is_api_compatible(plugin: &Version, host: &Version) -> bool {
-    if plugin.major != host.major {
-        return false;
-    }
-    if host.major == 0 {
-        plugin.minor == host.minor
-    } else {
-        plugin.minor <= host.minor
-    }
+    plugin.major == host.major && plugin.minor <= host.minor
 }
 
 fn validate_component_path(text: &str) -> Result<PathBuf, ManifestError> {
@@ -563,15 +585,19 @@ mod tests {
                 Err(ManifestError::InvalidApiVersion(api.to_owned())),
             );
         }
-        for api in ["0.2", "1.0", "0.0.9"] {
+        for api in ["0.3", "1.0"] {
             assert!(matches!(
                 with(r#"api = "0.1""#, &format!(r#"api = "{api}""#)),
                 Err(ManifestError::IncompatibleApi { .. })
             ));
         }
         assert!(with(r#"api = "0.1""#, r#"api = "0.1.7""#).is_ok());
+        assert!(with(r#"api = "0.1""#, r#"api = "0.2""#).is_ok());
+        assert!(with(r#"api = "0.1""#, r#"api = "0.0.9""#).is_ok());
 
         let v = Version::new;
+        assert!(is_api_compatible(&v(0, 1, 0), &v(0, 2, 0)));
+        assert!(!is_api_compatible(&v(0, 3, 0), &v(0, 2, 0)));
         assert!(is_api_compatible(&v(1, 2, 0), &v(1, 3, 0)));
         assert!(!is_api_compatible(&v(1, 4, 0), &v(1, 3, 0)));
         assert!(!is_api_compatible(&v(2, 0, 0), &v(1, 3, 0)));
@@ -610,9 +636,27 @@ mod tests {
             Err(ManifestError::DuplicateFsRoot(FsRootKind::Project))
         );
         assert_eq!(
-            with_capabilities("[[capabilities.fs]]\nroot = \"plugin\"\naccess = \"read\""),
-            Err(ManifestError::PluginRootNotRequestable)
+            with_capabilities("[[capabilities.fs]]\nroot = \"plugin\"\naccess = \"read-write\""),
+            Err(ManifestError::PluginRootReadOnly)
         );
+        let plugin_root =
+            with_capabilities("[[capabilities.fs]]\nroot = \"plugin\"\naccess = \"read\"").unwrap();
+        assert_eq!(
+            plugin_root.capabilities().fs()[0].root(),
+            FsRootKind::Plugin
+        );
+        assert!(
+            !plugin_root
+                .capabilities()
+                .grew_from(&RequestedCapabilities::default())
+        );
+        assert!(matches!(
+            with_capabilities("[settings.a]\ntype = \"enum\"\nlabel = \"A\""),
+            Err(ManifestError::InvalidSettings(_))
+        ));
+        let with_settings =
+            with_capabilities("[settings.a]\ntype = \"bool\"\nlabel = \"A\"").unwrap();
+        assert_eq!(with_settings.settings().fields()[0].key(), "a");
         // Typos in capabilities must not silently grant or drop anything.
         for bad in [
             "[capabilities]\nproces = true",

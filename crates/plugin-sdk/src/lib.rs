@@ -1,7 +1,8 @@
-//! Guest-side SDK for Intelicraft plugins.
+//! Guest-side SDK for Intelicraft plugins, API 0.2.
 //!
 //! An Intelicraft plugin is a WebAssembly component targeting the
-//! `intelicraft:plugin/plugin-world` world (see `/wit`). This crate wraps the
+//! `intelicraft:plugin@0.2.0` `plugin-world` world (see `/wit`); put
+//! `api = "0.2"` in its `plugin.toml`. This crate wraps the
 //! `wit-bindgen` bindings for that world with a [`Plugin`] trait, the
 //! [`export_plugin!`] macro and builders for the common records.
 //!
@@ -44,9 +45,11 @@ pub mod bindings {
 
 pub mod actions;
 pub mod editor;
+pub mod events;
 pub mod fs;
 pub mod language;
 pub mod log;
+pub mod menus;
 pub mod notifications;
 pub mod process;
 pub mod settings;
@@ -95,6 +98,12 @@ pub trait Plugin: Send + Sized + 'static {
     /// or `None` when the setting was removed.
     fn on_settings_changed(&mut self, key: &str, value: Option<&str>) {
         let _ = (key, value);
+    }
+
+    /// An editor event of a kind the plugin subscribed to with
+    /// [`events::subscribe`] (API 0.2).
+    fn on_event(&mut self, event: events::EditorEvent) {
+        let _ = event;
     }
 }
 
@@ -156,6 +165,10 @@ macro_rules! export_plugin {
                     with(|plugin| {
                         $crate::Plugin::on_settings_changed(plugin, &key, value.as_deref())
                     });
+                }
+
+                fn on_event(event: $crate::events::EditorEvent) {
+                    with(|plugin| $crate::Plugin::on_event(plugin, event));
                 }
             }
 

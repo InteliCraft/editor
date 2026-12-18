@@ -1,30 +1,31 @@
 //! [`PluginManager`]: the UI-thread owner of every plugin.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 use actions::{ActionId, ActionRegistry};
 use gpui_kit::{Context, EventEmitter, SharedString, Task};
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 
 use crate::{
     hosts::{EditorHost, LanguageHost, NoEditorHost, NoLanguageHost},
     manifest::{
-        FsAccess, FsRootKind, MANIFEST_FILE_NAME, ManifestError, PluginManifest,
+        EditorAccess, FsAccess, FsRootKind, MANIFEST_FILE_NAME, ManifestError, PluginManifest,
         RequestedCapabilities,
     },
     model::{
-        ColorSchemeFragment, Grammar, HostError, LogLevel, LspServerConfig, Notification,
-        StatusWidget, ToolWindow,
+        ColorSchemeFragment, EditorEvent, EditorEventKind, Grammar, HostError, LogLevel,
+        LspServerConfig, Notification, PluginMenu, StatusWidget, ToolWindow,
     },
     package::{InstallError, StagedPackage},
     runtime::{
-        Command, Effect, Envelope, GrantedRoot, InstanceHandle, InstanceSpec, Message,
-        PluginEngine, Request, SandboxLimits, Sink, spawn_instance,
+        Command, DeliveredEvent, Effect, Envelope, GrantedRoot, InstanceHandle, InstanceSpec,
+        Message, PluginEngine, Request, SandboxLimits, Sink, spawn_instance,
     },
     settings::SettingsStore,
     state::{PermissionGrant, PluginStateFile, STATE_FILE_NAME},
@@ -34,6 +35,10 @@ use crate::{
 /// How many messages from plugin threads may wait for the UI thread before
 /// the sending plugins block.
 const INBOX_CAPACITY: usize = 1024;
+
+/// How long the text of a document must stay unchanged before plugins hear
+/// of the change: IntelliJ's `DaemonCodeAnalyzer` reparse delay.
+pub const DOCUMENT_CHANGE_DEBOUNCE: Duration = Duration::from_millis(300);
 
 /// Where plugins live and what they may be granted.
 #[derive(Clone, Debug, Default)]
@@ -232,6 +237,8 @@ pub enum PluginError {
     /// The plugin was not installed into the plugins directory (it is a
     /// development package) and cannot be updated or uninstalled here.
     NotInstalled(String),
+    /// The value does not fit the setting's `[settings]` field.
+    InvalidSetting(String),
 }
 
 impl std::fmt::Display for PluginError {
@@ -251,6 +258,7 @@ impl std::fmt::Display for PluginError {
                 f,
                 "the plugin `{id}` is a development package outside the plugins directory"
             ),
+            Self::InvalidSetting(message) => message.fmt(f),
         }
     }
 }
@@ -430,7 +438,15 @@ pub enum PluginEvent {
         /// The stopped plugin.
         plugin_id: SharedString,
     },
-    /// A plugin changed one of its own settings.
+    /// A plugin added an action to a menu or took one out; menus read
+    /// their additions from the [`ActionRegistry`] when they open.
+    MenuContributionsChanged {
+        /// The contributing plugin.
+        plugin_id: SharedString,
+        /// The menu.
+        menu: PluginMenu,
+    },
+    /// A setting of a plugin changed, from the plugin or from Settings.
     SettingChanged {
         /// The plugin.
         plugin_id: SharedString,
@@ -460,6 +476,10 @@ struct PluginEntry {
     lsp_servers: Vec<LspServerConfig>,
     grammars: Vec<Grammar>,
     color_schemes: Vec<ColorSchemeFragment>,
+    /// The editor events the running plugin subscribed to.
+    subscriptions: BTreeSet<EditorEventKind>,
+    /// The menus the running plugin added its actions to.
+    menu_entries: Vec<(ActionId, PluginMenu)>,
 }
 
 /// Discovers, runs and supervises plugins, and holds everything they
@@ -479,6 +499,10 @@ pub struct PluginManager {
     state: PluginStateFile,
     sink: Sink,
     next_generation: u64,
+    /// Documents changed since the last delivery of `document-changed`.
+    changed_documents: IndexSet<String>,
+    /// Delivers `changed_documents` once typing pauses.
+    change_debounce: Option<Task<()>>,
     _pump: Task<()>,
 }
 
@@ -517,6 +541,8 @@ impl PluginManager {
             discovery_errors: Vec::new(),
             sink,
             next_generation: 1,
+            changed_documents: IndexSet::new(),
+            change_debounce: None,
             _pump: pump,
         }
     }
@@ -654,6 +680,8 @@ impl PluginManager {
                 lsp_servers: Vec::new(),
                 grammars: Vec::new(),
                 color_schemes: Vec::new(),
+                subscriptions: BTreeSet::new(),
+                menu_entries: Vec::new(),
             },
         );
         Ok(id)
@@ -1060,9 +1088,31 @@ impl PluginManager {
             .is_some_and(|handle| handle.send(command))
     }
 
-    /// One setting of a plugin.
+    /// One stored setting of a plugin; `None` when unset, whatever the
+    /// schema's default. See [`setting_value`](Self::setting_value).
     pub fn setting(&self, plugin_id: &str, key: &str) -> Option<serde_json::Value> {
         self.plugins.get(plugin_id)?.settings.get(key)
+    }
+
+    /// A setting of a plugin as the plugin sees it: the stored value, else
+    /// the default its `[settings]` schema declares.
+    pub fn setting_value(&self, plugin_id: &str, key: &str) -> Option<serde_json::Value> {
+        let entry = self.plugins.get(plugin_id)?;
+        entry.settings.get(key).or_else(|| {
+            entry
+                .info
+                .manifest()
+                .settings()
+                .field(key)
+                .map(|field| field.default_value().clone())
+        })
+    }
+
+    /// The plugins whose manifest declares a `[settings]` schema: the pages
+    /// under Settings › Tools.
+    pub fn plugins_with_settings(&self) -> impl Iterator<Item = &PluginInfo> {
+        self.plugins()
+            .filter(|info| !info.manifest().settings().is_empty())
     }
 
     /// The keys of a plugin's settings, sorted.
@@ -1086,6 +1136,9 @@ impl PluginManager {
             .plugins
             .get(plugin_id)
             .ok_or_else(|| PluginError::UnknownPlugin(plugin_id.to_owned()))?;
+        if let (Some(value), Some(field)) = (&value, entry.info.manifest().settings().field(key)) {
+            field.check(value).map_err(PluginError::InvalidSetting)?;
+        }
         let json = value.as_ref().map(|value| value.to_string());
         let changed = match value {
             Some(value) => entry.settings.set(key, value),
@@ -1150,6 +1203,7 @@ impl PluginManager {
                 && self.config.process_grants.contains(manifest.id()),
             process_cwd: self.config.project_root.clone(),
             settings: entry.settings.clone(),
+            schema: Arc::new(manifest.settings().clone()),
             limits: self.config.limits.clone(),
         })
     }
@@ -1198,6 +1252,26 @@ impl PluginManager {
                 widget_id,
             });
         }
+        entry.subscriptions.clear();
+        let menus: HashSet<PluginMenu> = std::mem::take(&mut entry.menu_entries)
+            .into_iter()
+            .map(|(action_id, menu)| {
+                // The registry dropped it with the action already; this
+                // covers an entry whose action outlives it.
+                ActionRegistry::global_mut(cx)
+                    .remove_from_group(menu.group_id(), action_id.as_str());
+                menu
+            })
+            .collect();
+        for menu in menus {
+            cx.emit(PluginEvent::MenuContributionsChanged {
+                plugin_id: plugin_id.clone(),
+                menu,
+            });
+        }
+        let Some(entry) = self.plugins.get_mut(&plugin_id) else {
+            return;
+        };
         let had_language = !entry.lsp_servers.is_empty()
             || !entry.grammars.is_empty()
             || !entry.color_schemes.is_empty();
@@ -1337,6 +1411,116 @@ impl PluginManager {
                 plugin_id,
                 key: key.into(),
             }),
+            Effect::Subscriptions(kinds) => entry.subscriptions = kinds,
+            Effect::MenuAdded {
+                action_id,
+                menu,
+                anchor,
+            } => {
+                let action_id = ActionId::from(action_id);
+                if !entry.actions.contains(&action_id) {
+                    return;
+                }
+                if !entry
+                    .menu_entries
+                    .iter()
+                    .any(|(id, existing)| *id == action_id && *existing == menu)
+                {
+                    entry.menu_entries.push((action_id.clone(), menu));
+                }
+                ActionRegistry::global_mut(cx).add_to_group(menu.group_id(), action_id, anchor);
+                cx.emit(PluginEvent::MenuContributionsChanged { plugin_id, menu });
+            }
+            Effect::MenuRemoved { action_id, menu } => {
+                entry
+                    .menu_entries
+                    .retain(|(id, existing)| !(id.as_str() == action_id && *existing == menu));
+                ActionRegistry::global_mut(cx).remove_from_group(menu.group_id(), &action_id);
+                cx.emit(PluginEvent::MenuContributionsChanged { plugin_id, menu });
+            }
+        }
+    }
+
+    /// Reports an editor event to the plugins subscribed to its kind. The
+    /// application calls this from its editor tabs. `document-changed` is
+    /// debounced by [`DOCUMENT_CHANGE_DEBOUNCE`] per document; the text of
+    /// document events is read from the [`EditorHost`] on delivery, and only
+    /// plugins with editor read access receive them.
+    pub fn editor_event(&mut self, event: EditorEvent, cx: &mut Context<Self>) {
+        match event {
+            EditorEvent::DocumentChanged(document) => {
+                if !self.anyone_subscribed(EditorEventKind::DocumentChanged) {
+                    return;
+                }
+                self.changed_documents.insert(document);
+                self.change_debounce = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(DOCUMENT_CHANGE_DEBOUNCE)
+                        .await;
+                    let _ = this.update(cx, |this, cx| this.flush_changed_documents(cx));
+                }));
+            }
+            EditorEvent::DocumentSaved(document) => {
+                // A save delivers the pending change first, in order.
+                if self.changed_documents.shift_remove(&document) {
+                    self.deliver(EditorEventKind::DocumentChanged, Some(document.clone()), cx);
+                }
+                self.deliver(EditorEventKind::DocumentSaved, Some(document), cx);
+            }
+            EditorEvent::DocumentOpened(document) => {
+                self.deliver(EditorEventKind::DocumentOpened, Some(document), cx)
+            }
+            EditorEvent::ActiveEditorChanged(document) => {
+                self.deliver(EditorEventKind::ActiveEditorChanged, document, cx)
+            }
+        }
+    }
+
+    fn anyone_subscribed(&self, kind: EditorEventKind) -> bool {
+        self.plugins
+            .values()
+            .any(|entry| entry.handle.is_some() && entry.subscriptions.contains(&kind))
+    }
+
+    fn flush_changed_documents(&mut self, cx: &mut Context<Self>) {
+        self.change_debounce = None;
+        for document in std::mem::take(&mut self.changed_documents) {
+            self.deliver(EditorEventKind::DocumentChanged, Some(document), cx);
+        }
+    }
+
+    /// Sends one event to every running plugin subscribed to `kind`.
+    fn deliver(&self, kind: EditorEventKind, document: Option<String>, cx: &mut Context<Self>) {
+        if !self.anyone_subscribed(kind) {
+            return;
+        }
+        let event = if kind.carries_text() {
+            let Some(document) = document else { return };
+            // A document closed before the delivery has nothing to send.
+            let Ok(text) = self.editor.read_text(&document, cx) else {
+                return;
+            };
+            match kind {
+                EditorEventKind::DocumentOpened => {
+                    DeliveredEvent::DocumentOpened { document, text }
+                }
+                EditorEventKind::DocumentChanged => {
+                    DeliveredEvent::DocumentChanged { document, text }
+                }
+                _ => DeliveredEvent::DocumentSaved { document, text },
+            }
+        } else {
+            DeliveredEvent::ActiveEditorChanged(document)
+        };
+        for entry in self.plugins.values() {
+            let Some(handle) = &entry.handle else {
+                continue;
+            };
+            let allowed = !kind.carries_text()
+                || entry.info.manifest().capabilities().editor() >= EditorAccess::Read;
+            if allowed && entry.subscriptions.contains(&kind) {
+                handle.send(Command::Event(event.clone()));
+            }
         }
     }
 

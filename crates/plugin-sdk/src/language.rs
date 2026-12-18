@@ -60,6 +60,58 @@ impl LspServer {
     }
 }
 
+/// Builder for a tree-sitter grammar shipped in the plugin package: the
+/// grammar compiled to WebAssembly (`tree-sitter build --wasm`) and its
+/// `highlights.scm`. The editor highlights files of the language with it.
+///
+/// ```ignore
+/// Grammar::new("xml", "grammar/tree-sitter-xml.wasm")
+///     .file_glob("*.xml")
+///     .highlights("grammar/highlights.scm")
+///     .register()?;
+/// ```
+#[derive(Clone, Debug)]
+pub struct Grammar {
+    spec: GrammarSpec,
+}
+
+impl Grammar {
+    /// A grammar for `language_id`, read from `grammar_path` (relative to
+    /// the plugin package).
+    pub fn new(language_id: impl Into<String>, grammar_path: impl Into<String>) -> Self {
+        Self {
+            spec: GrammarSpec {
+                language_id: language_id.into(),
+                file_globs: Vec::new(),
+                grammar_path: grammar_path.into(),
+                highlights_path: None,
+            },
+        }
+    }
+
+    /// Adds a file glob of the language, for example `*.xml`.
+    pub fn file_glob(mut self, glob: impl Into<String>) -> Self {
+        self.spec.file_globs.push(glob.into());
+        self
+    }
+
+    /// Sets the highlight query, relative to the plugin package.
+    pub fn highlights(mut self, path: impl Into<String>) -> Self {
+        self.spec.highlights_path = Some(path.into());
+        self
+    }
+
+    /// The record sent to the host.
+    pub fn spec(&self) -> &GrammarSpec {
+        &self.spec
+    }
+
+    /// Registers the grammar.
+    pub fn register(self) -> HostResult<()> {
+        host::register_grammar(&self.spec)
+    }
+}
+
 /// Registers a tree-sitter grammar shipped in the plugin package.
 pub fn register_grammar(grammar: &GrammarSpec) -> HostResult<()> {
     host::register_grammar(grammar)

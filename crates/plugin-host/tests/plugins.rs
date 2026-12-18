@@ -13,12 +13,13 @@ use std::{
 };
 
 use actions::ActionRegistry;
+use actions::{EDITOR_POPUP_MENU, GroupAnchor, GroupItem, PROJECT_VIEW_POPUP_MENU, TOOLS_MENU};
 use futures::{FutureExt as _, StreamExt as _, channel::mpsc::UnboundedReceiver};
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use plugin_host::{
-    InMemoryEditorHost, NotificationKind, PluginError, PluginEvent, PluginHostConfig,
-    PluginManager, PluginStatus, RecordingLanguageHost, SandboxLimits, ToolWindowAnchor, UiEvent,
-    UiKind,
+    DOCUMENT_CHANGE_DEBOUNCE, EditorEvent, InMemoryEditorHost, NotificationKind, PluginError,
+    PluginEvent, PluginHostConfig, PluginManager, PluginStatus, RecordingLanguageHost,
+    SandboxLimits, ToolWindowAnchor, UiEvent, UiKind,
 };
 use serde_json::json;
 
@@ -820,4 +821,301 @@ async fn discovery_reports_broken_packages(cx: &mut TestAppContext) {
         }
     };
     assert!(reason.contains("cannot load the component"), "{reason}");
+}
+
+#[gpui_kit::test]
+async fn api_0_1_components_still_load_and_work(cx: &mut TestAppContext) {
+    // compat-v01 is built from the frozen 0.1 WIT, not the SDK.
+    let Some(mut h) = Harness::new(&["compat-v01"], |config| config, cx) else {
+        return;
+    };
+    h.manager.read_with(cx, |manager, _| {
+        let manifest = manager.plugin("compat-v01").unwrap().manifest().clone();
+        assert_eq!(manifest.api(), &semver::Version::new(0, 1, 0));
+    });
+    h.manager
+        .update(cx, |manager, cx| manager.enable("compat-v01", cx))
+        .unwrap();
+    // `activate` receives the host's API version.
+    assert_eq!(h.notification("compat.activated").await, "0.2.0");
+    h.wait_for_status("compat-v01", |status| *status == PluginStatus::Active)
+        .await;
+
+    // Imports (actions, settings, notifications) and exports work.
+    assert!(
+        cx.add_empty_window()
+            .update(|window, cx| actions::run_action("compat.ping", window, cx))
+    );
+    assert_eq!(h.notification("compat.ping").await, "pong 1 true");
+    h.manager.read_with(cx, |manager, _| {
+        assert_eq!(manager.setting("compat-v01", "count"), Some(json!(1)));
+    });
+    h.manager
+        .update(cx, |manager, cx| {
+            manager.set_setting("compat-v01", "count", Some(json!(5)), cx)
+        })
+        .unwrap();
+    assert_eq!(h.notification("settings-changed").await, "count=5");
+    assert!(cx.update(|cx| actions::ActionRegistry::global(cx).has_handler("compat.ping")));
+
+    // Editor events never reach it: it cannot subscribe, and the host does
+    // not call an export it lacks.
+    h.editor.open_document("file:///project/a.txt", "a");
+    h.manager.update(cx, |manager, cx| {
+        manager.editor_event(
+            EditorEvent::DocumentOpened("file:///project/a.txt".into()),
+            cx,
+        )
+    });
+    assert!(
+        cx.add_empty_window()
+            .update(|window, cx| actions::run_action("compat.ping", window, cx))
+    );
+    assert_eq!(h.notification("compat.ping").await, "pong 6 true");
+    assert_eq!(h.status("compat-v01", cx), PluginStatus::Active);
+}
+
+#[gpui_kit::test]
+async fn settings_schema_defaults_validation_and_round_trip(cx: &mut TestAppContext) {
+    let Some(mut h) = Harness::new(&["test-probe"], |config| config, cx) else {
+        return;
+    };
+    h.manager.read_with(cx, |manager, _| {
+        let with_settings: Vec<_> = manager
+            .plugins_with_settings()
+            .map(|info| info.id())
+            .collect();
+        assert_eq!(with_settings, ["test-probe"]);
+        let schema = manager
+            .plugin("test-probe")
+            .unwrap()
+            .manifest()
+            .settings()
+            .clone();
+        let keys: Vec<_> = schema.fields().iter().map(|field| field.key()).collect();
+        assert_eq!(keys, ["mode", "limit"]);
+        assert_eq!(manager.setting("test-probe", "mode"), None);
+        assert_eq!(
+            manager.setting_value("test-probe", "mode"),
+            Some(json!("calm"))
+        );
+        assert_eq!(manager.setting_value("test-probe", "limit"), Some(json!(3)));
+    });
+    h.enable("test-probe", cx).await;
+
+    // The plugin reads the declared defaults; nothing is stored yet.
+    assert_eq!(
+        h.probe("probe.schema", cx).await,
+        "mode=\"calm\" limit=3 keys="
+    );
+
+    // Values from Settings are checked against the schema, stored, and
+    // reported through `on-settings-changed`.
+    h.manager.update(cx, |manager, cx| {
+        assert!(matches!(
+            manager.set_setting("test-probe", "mode", Some(json!("other")), cx),
+            Err(PluginError::InvalidSetting(_))
+        ));
+        assert!(matches!(
+            manager.set_setting("test-probe", "limit", Some(json!(11)), cx),
+            Err(PluginError::InvalidSetting(_))
+        ));
+        assert!(matches!(
+            manager.set_setting("test-probe", "limit", Some(json!("3")), cx),
+            Err(PluginError::InvalidSetting(_))
+        ));
+        manager
+            .set_setting("test-probe", "mode", Some(json!("wild")), cx)
+            .unwrap();
+    });
+    assert_eq!(h.notification("settings-changed").await, "mode=\"wild\"");
+    h.manager
+        .update(cx, |manager, cx| {
+            manager.set_setting("test-probe", "limit", Some(json!(7)), cx)
+        })
+        .unwrap();
+    assert_eq!(h.notification("settings-changed").await, "limit=7");
+    assert_eq!(
+        h.probe("probe.schema", cx).await,
+        "mode=\"wild\" limit=7 keys=limit,mode"
+    );
+
+    // The plugin's own writes are checked too.
+    let bad = h.probe("probe.schema-bad", cx).await;
+    assert!(bad.starts_with("error:") && bad.contains("range"), "{bad}");
+
+    // Removing a value brings the default back.
+    h.manager
+        .update(cx, |manager, cx| {
+            manager.set_setting("test-probe", "limit", None, cx)
+        })
+        .unwrap();
+    assert_eq!(h.notification("settings-changed").await, "limit=<removed>");
+    assert_eq!(
+        h.probe("probe.schema", cx).await,
+        "mode=\"wild\" limit=3 keys=mode"
+    );
+}
+
+#[gpui_kit::test]
+async fn editor_events_reach_subscribed_plugins(cx: &mut TestAppContext) {
+    let Some(mut h) = Harness::new(&["test-probe"], |config| config, cx) else {
+        return;
+    };
+    h.enable("test-probe", cx).await;
+    let doc = "file:///project/main.rs";
+    h.editor.open_document(doc, "fn main() {}");
+
+    // Before subscribing, nothing is delivered: the first event the probe
+    // reports below is the save that follows the subscription.
+    h.manager.update(cx, |manager, cx| {
+        manager.editor_event(EditorEvent::DocumentOpened(doc.into()), cx);
+        manager.editor_event(EditorEvent::ActiveEditorChanged(Some(doc.into())), cx);
+    });
+    assert_eq!(h.probe("probe.subscribe", cx).await, "ok: ");
+    h.manager.update(cx, |manager, cx| {
+        manager.editor_event(EditorEvent::DocumentSaved(doc.into()), cx)
+    });
+    assert_eq!(
+        h.notification("event").await,
+        format!("saved {doc} fn main() {{}}")
+    );
+
+    h.manager.update(cx, |manager, cx| {
+        manager.editor_event(EditorEvent::DocumentOpened(doc.into()), cx)
+    });
+    assert_eq!(
+        h.notification("event").await,
+        format!("opened {doc} fn main() {{}}")
+    );
+
+    // Changes are debounced: three edits, one event with the final text.
+    for text in ["fn main() { 1 }", "fn main() { 12 }", "fn main() { 123 }"] {
+        h.editor.open_document(doc, text);
+        h.manager.update(cx, |manager, cx| {
+            manager.editor_event(EditorEvent::DocumentChanged(doc.into()), cx)
+        });
+    }
+    cx.executor().advance_clock(DOCUMENT_CHANGE_DEBOUNCE);
+    assert_eq!(
+        h.notification("event").await,
+        format!("changed {doc} fn main() {{ 123 }}")
+    );
+    h.manager.update(cx, |manager, cx| {
+        manager.editor_event(EditorEvent::ActiveEditorChanged(None), cx)
+    });
+    assert_eq!(h.notification("event").await, "active ");
+
+    // A save delivers a pending change first.
+    h.editor.open_document(doc, "fn main() { 4 }");
+    h.manager.update(cx, |manager, cx| {
+        manager.editor_event(EditorEvent::DocumentChanged(doc.into()), cx);
+        manager.editor_event(EditorEvent::DocumentSaved(doc.into()), cx);
+    });
+    assert_eq!(
+        h.notification("event").await,
+        format!("changed {doc} fn main() {{ 4 }}")
+    );
+    assert_eq!(
+        h.notification("event").await,
+        format!("saved {doc} fn main() {{ 4 }}")
+    );
+
+    // After unsubscribing, events stop again.
+    assert_eq!(h.probe("probe.unsubscribe", cx).await, "ok: ");
+    h.manager.update(cx, |manager, cx| {
+        manager.editor_event(EditorEvent::DocumentSaved(doc.into()), cx);
+    });
+    assert_eq!(h.probe("probe.subscribe-active", cx).await, "ok: ");
+    h.manager.update(cx, |manager, cx| {
+        manager.editor_event(EditorEvent::DocumentSaved(doc.into()), cx);
+        manager.editor_event(EditorEvent::ActiveEditorChanged(Some(doc.into())), cx);
+    });
+    assert_eq!(h.notification("event").await, format!("active {doc}"));
+}
+
+#[gpui_kit::test]
+async fn document_events_need_editor_read_access(cx: &mut TestAppContext) {
+    let Some(mut h) = Harness::new(&[], |config| config, cx) else {
+        return;
+    };
+    let Some(_) = install("test-probe", &h.plugins_dir, |manifest| {
+        manifest.replace("editor = \"read\"", "editor = \"none\"")
+    }) else {
+        return;
+    };
+    h.manager.update(cx, |manager, cx| manager.discover(cx));
+    h.enable("test-probe", cx).await;
+    let doc = "file:///project/main.rs";
+    h.editor.open_document(doc, "secret text");
+
+    let denied = h.probe("probe.subscribe", cx).await;
+    assert!(denied.contains("editor"), "{denied}");
+    assert_eq!(h.probe("probe.subscribe-active", cx).await, "ok: ");
+    h.manager.update(cx, |manager, cx| {
+        manager.editor_event(EditorEvent::DocumentOpened(doc.into()), cx);
+        manager.editor_event(EditorEvent::DocumentSaved(doc.into()), cx);
+        manager.editor_event(EditorEvent::ActiveEditorChanged(Some(doc.into())), cx);
+    });
+    assert_eq!(h.notification("event").await, format!("active {doc}"));
+}
+
+#[gpui_kit::test]
+async fn menu_contributions_reach_the_action_groups(cx: &mut TestAppContext) {
+    let Some(mut h) = Harness::new(&["test-probe"], |config| config, cx) else {
+        return;
+    };
+    h.enable("test-probe", cx).await;
+    // The probe reports after its host calls, so the menus are filled when
+    // its notification arrives.
+    assert_eq!(h.probe("probe.menu", cx).await, "ok: ");
+    cx.update(|cx| {
+        let registry = actions::ActionRegistry::global(cx);
+        assert_eq!(
+            registry.group_additions(TOOLS_MENU),
+            [(
+                "probe.env".into(),
+                GroupAnchor::After("SaveFileAsTemplate".into())
+            )]
+        );
+        assert_eq!(
+            registry.group_additions(EDITOR_POPUP_MENU),
+            [("probe.settings".into(), GroupAnchor::First)]
+        );
+        assert_eq!(registry.group_additions(PROJECT_VIEW_POPUP_MENU).len(), 1);
+        let tools = registry.arrange_group(
+            TOOLS_MENU,
+            vec!["SaveFileAsTemplate", "IdeScriptingConsole"],
+            |id| Some(*id),
+        );
+        assert_eq!(
+            tools,
+            [
+                GroupItem::Own("SaveFileAsTemplate"),
+                GroupItem::Added("probe.env".into()),
+                GroupItem::Own("IdeScriptingConsole"),
+            ]
+        );
+    });
+
+    // Only the plugin's own actions can be added.
+    let foreign = h.probe("probe.menu-foreign", cx).await;
+    assert!(foreign.contains("no action"), "{foreign}");
+
+    assert_eq!(h.probe("probe.unmenu", cx).await, "ok: ");
+    assert!(cx.update(|cx| {
+        actions::ActionRegistry::global(cx)
+            .group_additions(TOOLS_MENU)
+            .is_empty()
+    }));
+
+    // Stopping the plugin takes its entries out of every menu.
+    h.manager
+        .update(cx, |manager, cx| manager.disable("test-probe", cx))
+        .unwrap();
+    cx.update(|cx| {
+        let registry = actions::ActionRegistry::global(cx);
+        assert!(registry.group_additions(EDITOR_POPUP_MENU).is_empty());
+        assert!(registry.group_additions(PROJECT_VIEW_POPUP_MENU).is_empty());
+    });
 }

@@ -1,0 +1,14 @@
+[package]
+name = "compat-v01"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+# Built straight from the frozen API 0.1 WIT, not the SDK, so the host's
+# compatibility with 0.1 components stays tested after the SDK moves on.
+[dependencies]
+wit-bindgen = "0.64"

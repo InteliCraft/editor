@@ -1,0 +1,367 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+/// The Intelicraft plugin API.
+///
+/// Versioning: the package version is the plugin API version. A plugin's
+/// `plugin.toml` names the API version it was built against (`api = "0.1"`);
+/// the host loads a plugin when the major version matches and the plugin's
+/// minor version is not newer than the host's. Within one minor version the
+/// API only grows by adding functions and interfaces.
+package intelicraft:plugin@0.1.0;
+
+/// Records shared by the host imports and the guest exports.
+interface types {
+    /// A document or file location, for example `file:///home/me/src/main.rs`.
+    type uri = string;
+
+    /// A JSON document encoded as text.
+    type json = string;
+
+    /// A position in a text document. Both fields are zero-based; `column`
+    /// counts UTF-16 code units, as the Language Server Protocol does.
+    record position {
+        line: u32,
+        column: u32,
+    }
+
+    /// A half-open range: `start` is included, `end` is not.
+    record range {
+        start: position,
+        end: position,
+    }
+
+    /// Replaces `range` with `new-text`. An empty range inserts.
+    record text-edit {
+        range: range,
+        new-text: string,
+    }
+
+    /// Why a host call failed.
+    variant host-error {
+        /// The plugin was not granted the capability the call needs.
+        capability-denied(string),
+        /// The document, file, action or widget does not exist.
+        not-found(string),
+        /// An argument was malformed, for example a duplicate id.
+        invalid-argument(string),
+        /// The host tried and failed, for example an I/O error.
+        failed(string),
+    }
+
+    /// Severity of a log line.
+    enum log-level {
+        trace,
+        debug,
+        info,
+        warn,
+        error,
+    }
+
+    /// Presentation data of an action, shown in menus and Find Action.
+    record action-spec {
+        /// Globally unique id. Prefix it with the plugin id, for example
+        /// `hello-toolwindow.greet`.
+        id: string,
+        /// Menu text, for example `Hello: Greet`.
+        text: string,
+        /// One-line description for tooltips and Find Action.
+        description: option<string>,
+        /// Icon key: an IntelliJ expui icon path such as `general/add`.
+        icon: option<string>,
+        /// GPUI key contexts the action is enabled in; empty means everywhere.
+        contexts: list<string>,
+    }
+
+    /// Severity of a balloon notification.
+    enum notification-kind {
+        information,
+        warning,
+        error,
+    }
+
+    /// A link in a notification. Activating it runs the action `action-id`,
+    /// which may be a plugin action or any IDE action.
+    record notification-action {
+        label: string,
+        action-id: string,
+    }
+
+    /// A balloon notification.
+    record notification {
+        kind: notification-kind,
+        title: string,
+        /// Plain text body.
+        body: string,
+        actions: list<notification-action>,
+    }
+
+    /// The stripe a tool window button sits on.
+    enum anchor {
+        left,
+        right,
+        bottom,
+    }
+
+    /// Declares a tool window.
+    record tool-window-spec {
+        /// Unique among this plugin's tool windows.
+        id: string,
+        /// Title shown in the tool window header and the stripe tooltip.
+        title: string,
+        /// Icon key for the stripe button, for example `toolwindows/project`.
+        icon: string,
+        anchor: anchor,
+    }
+
+    /// Index of a node in `ui-tree.nodes`.
+    type node-index = u32;
+
+    /// Stacking container options.
+    record layout-props {
+        /// Gap between children, in unscaled IntelliJ (JBUI) units.
+        gap: u32,
+        /// Padding around the children, in unscaled IntelliJ (JBUI) units.
+        padding: u32,
+    }
+
+    /// Body text options.
+    record text-props {
+        text: string,
+        /// Render in the secondary (greyed) text color.
+        muted: bool,
+        /// Render with the editor font.
+        monospace: bool,
+    }
+
+    /// A push button.
+    record button-props {
+        label: string,
+        icon: option<string>,
+        /// The default (accented) button of its container.
+        primary: bool,
+        enabled: bool,
+    }
+
+    /// One row of a list.
+    record list-item {
+        id: string,
+        text: string,
+        icon: option<string>,
+        /// Greyed text after `text`.
+        secondary-text: option<string>,
+    }
+
+    /// A single-selection list.
+    record list-props {
+        items: list<list-item>,
+        /// Id of the selected item.
+        selected: option<string>,
+    }
+
+    /// One row of a tree. Rows are sent flat; `parent` builds the hierarchy.
+    record tree-item {
+        id: string,
+        /// Id of the parent row; none for a root row. A parent must come
+        /// before its children.
+        parent: option<string>,
+        text: string,
+        icon: option<string>,
+        expanded: bool,
+    }
+
+    /// A single-selection tree.
+    record tree-props {
+        items: list<tree-item>,
+        selected: option<string>,
+    }
+
+    /// A single-line text field.
+    record input-props {
+        value: string,
+        placeholder: option<string>,
+        enabled: bool,
+    }
+
+    /// What a node renders as.
+    variant ui-kind {
+        /// Children stacked top to bottom.
+        column(layout-props),
+        /// Children laid out left to right.
+        row(layout-props),
+        /// Body text.
+        text(text-props),
+        /// A short caption, for example next to an input.
+        label(string),
+        button(button-props),
+        %list(list-props),
+        tree(tree-props),
+        input(input-props),
+        /// A separator line across its container.
+        separator,
+        /// An icon by key, for example `general/information`.
+        icon(string),
+    }
+
+    /// One node of a tool window's content.
+    record ui-node {
+        /// Stable id, unique within the tree. Events name the node by it, and
+        /// the host keys focus, scroll and input state on it.
+        id: string,
+        kind: ui-kind,
+        /// Children, for `column` and `row`; empty otherwise.
+        children: list<node-index>,
+    }
+
+    /// A declarative widget tree. WIT has no recursive types, so the tree is
+    /// sent flat: `nodes[root]` is the root and each node lists its children
+    /// by index. Every node must be reachable from the root exactly once.
+    record ui-tree {
+        nodes: list<ui-node>,
+        root: node-index,
+    }
+
+    /// Something the user did to a node.
+    variant ui-event {
+        /// A button was pressed.
+        clicked,
+        /// The text of an input changed; carries the new value.
+        input-changed(string),
+        /// Enter was pressed in an input; carries its value.
+        input-submitted(string),
+        /// A list or tree row was selected; carries the item id.
+        selected(string),
+        /// A list or tree row was double-clicked or Enter was pressed on it.
+        activated(string),
+        /// A tree row was expanded; carries the item id.
+        expanded(string),
+        /// A tree row was collapsed; carries the item id.
+        collapsed(string),
+    }
+
+    /// A status bar widget.
+    record status-widget {
+        /// Unique among this plugin's widgets.
+        id: string,
+        text: string,
+        icon: option<string>,
+        tooltip: option<string>,
+        /// Action run when the widget is clicked.
+        action-id: option<string>,
+    }
+
+    /// How to start a language server.
+    record lsp-server-config {
+        /// Unique among this plugin's servers, for example `rust-analyzer`.
+        id: string,
+        /// Language id, for example `rust`.
+        language-id: string,
+        /// Globs of the files the server handles, for example `*.rs`.
+        file-globs: list<string>,
+        /// Executable, looked up on `PATH` by the host.
+        command: string,
+        args: list<string>,
+        /// `initializationOptions` of the LSP `initialize` request.
+        initialization-options: option<json>,
+    }
+
+    /// A tree-sitter grammar shipped inside the plugin package.
+    record grammar-spec {
+        language-id: string,
+        file-globs: list<string>,
+        /// Path of the grammar `.wasm`, relative to the plugin package.
+        grammar-path: string,
+        /// Path of the `highlights.scm` query, relative to the plugin package.
+        highlights-path: option<string>,
+    }
+
+    /// Maps one highlight capture to an editor color scheme key.
+    record scheme-mapping {
+        /// Tree-sitter capture name without `@`, for example `keyword`.
+        capture: string,
+        /// IntelliJ `TextAttributesKey` name, for example `DEFAULT_KEYWORD`.
+        attributes-key: string,
+    }
+
+    /// Color scheme contribution for one language.
+    record color-scheme-fragment {
+        language-id: string,
+        mappings: list<scheme-mapping>,
+    }
+
+    /// Kind of a directory entry.
+    enum file-kind {
+        file,
+        directory,
+        other,
+    }
+
+    record dir-entry {
+        name: string,
+        kind: file-kind,
+    }
+
+    /// A process to run to completion.
+    record process-spec {
+        command: string,
+        args: list<string>,
+        /// Working directory; defaults to the project root.
+        cwd: option<string>,
+        /// Bytes written to the child's standard input.
+        stdin: option<list<u8>>,
+    }
+
+    record process-output {
+        /// None when the process was killed by a signal.
+        exit-code: option<s32>,
+        stdout: list<u8>,
+        stderr: list<u8>,
+    }
+
+    /// A directory tree the plugin may be granted access to.
+    enum fs-root-kind {
+        /// The open project's root directory.
+        project,
+        /// The plugin's own package directory (read-only).
+        plugin,
+        /// A per-plugin directory for caches and state.
+        data,
+    }
+
+    enum fs-access {
+        read,
+        read-write,
+    }
+
+    /// A granted directory. `host-path` is the path to pass to the `fs`
+    /// interface; `guest-path` is where WASI (`std::fs`) sees the same tree.
+    record fs-root {
+        kind: fs-root-kind,
+        access: fs-access,
+        host-path: string,
+        guest-path: string,
+    }
+
+    enum editor-access {
+        none,
+        read,
+        write,
+    }
+
+    /// What the host granted this plugin. A subset of what `plugin.toml`
+    /// requested.
+    record capabilities {
+        fs-roots: list<fs-root>,
+        editor: editor-access,
+        process: bool,
+        network: bool,
+    }
+
+    /// Passed to `activate`.
+    record plugin-context {
+        plugin-id: string,
+        plugin-version: string,
+        /// The host's API version, for example `0.1.0`.
+        api-version: string,
+        capabilities: capabilities,
+    }
+}

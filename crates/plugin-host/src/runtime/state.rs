@@ -2,7 +2,7 @@
 //! interface. All of it runs on the plugin's own thread.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     path::{Component as PathComponent, Path, PathBuf},
     sync::Arc,
 };
@@ -15,22 +15,37 @@ use wasmtime::{
 use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 use super::{
-    Effect, HostLink, InstanceSpec, Request,
+    DeliveredEvent, Effect, HostLink, InstanceSpec, Request,
     fs::{EntryKind, FsScope},
     process,
     stdio::LogStream,
 };
 use crate::{
     manifest::{API_VERSION, EditorAccess, FsAccess, FsRootKind},
-    model::{self, HostError},
+    model::{self, EditorEventKind, HostError, PluginMenu},
+    schema::SettingsSchema,
     settings::SettingsStore,
     ui,
 };
 
+/// The current API, `intelicraft:plugin@0.2.0` (`/wit`).
 pub(crate) mod wit {
     wasmtime::component::bindgen!({
         path: "../../wit",
         world: "plugin-world",
+    });
+}
+
+/// API 0.1, frozen in `wit/0.1`, so components built against it keep
+/// running. 0.2 only added types, so 0.1's `types` interface maps onto
+/// 0.2's Rust types and each 0.1 import delegates to its 0.2 namesake.
+pub(crate) mod wit01 {
+    wasmtime::component::bindgen!({
+        path: "wit/0.1",
+        world: "plugin-world",
+        with: {
+            "intelicraft:plugin/types": super::wit::intelicraft::plugin::types,
+        },
     });
 }
 
@@ -40,7 +55,8 @@ use wit::intelicraft::plugin::{self as api, types as t};
 const MAX_ID_LEN: usize = 128;
 
 pub(crate) fn add_to_linker(linker: &mut Linker<PluginState>) -> wasmtime::Result<()> {
-    wit::PluginWorld::add_to_linker::<_, HasSelf<_>>(linker, |state| state)
+    wit::PluginWorld::add_to_linker::<_, HasSelf<_>>(linker, |state| state)?;
+    wit01::PluginWorld::add_to_linker::<_, HasSelf<_>>(linker, |state| state)
 }
 
 pub(crate) struct PluginState {
@@ -56,6 +72,9 @@ pub(crate) struct PluginState {
     process_cwd: Option<PathBuf>,
     process_timeout: std::time::Duration,
     settings: Arc<SettingsStore>,
+    schema: Arc<SettingsSchema>,
+    subscriptions: BTreeSet<EditorEventKind>,
+    menu_entries: HashSet<(String, PluginMenu)>,
     actions: HashSet<String>,
     tool_windows: HashSet<String>,
     status_widgets: HashSet<String>,
@@ -102,6 +121,9 @@ impl PluginState {
             process_cwd: spec.process_cwd,
             process_timeout: spec.limits.process_timeout,
             settings: spec.settings,
+            schema: spec.schema,
+            subscriptions: BTreeSet::new(),
+            menu_entries: HashSet::new(),
             actions: HashSet::new(),
             tool_windows: HashSet::new(),
             status_widgets: HashSet::new(),
@@ -223,6 +245,41 @@ fn range_to_wit(range: model::TextRange) -> t::Range {
     t::Range {
         start: position(range.start()),
         end: position(range.end()),
+    }
+}
+
+pub(crate) fn editor_event_to_wit(event: DeliveredEvent) -> t::EditorEvent {
+    let snapshot = |document, text| t::DocumentSnapshot { document, text };
+    match event {
+        DeliveredEvent::DocumentOpened { document, text } => {
+            t::EditorEvent::DocumentOpened(snapshot(document, text))
+        }
+        DeliveredEvent::DocumentChanged { document, text } => {
+            t::EditorEvent::DocumentChanged(snapshot(document, text))
+        }
+        DeliveredEvent::DocumentSaved { document, text } => {
+            t::EditorEvent::DocumentSaved(snapshot(document, text))
+        }
+        DeliveredEvent::ActiveEditorChanged(document) => {
+            t::EditorEvent::ActiveEditorChanged(document)
+        }
+    }
+}
+
+fn event_kind(kind: t::EditorEventKind) -> EditorEventKind {
+    match kind {
+        t::EditorEventKind::DocumentOpened => EditorEventKind::DocumentOpened,
+        t::EditorEventKind::DocumentChanged => EditorEventKind::DocumentChanged,
+        t::EditorEventKind::DocumentSaved => EditorEventKind::DocumentSaved,
+        t::EditorEventKind::ActiveEditorChanged => EditorEventKind::ActiveEditorChanged,
+    }
+}
+
+fn plugin_menu(menu: t::Menu) -> PluginMenu {
+    match menu {
+        t::Menu::ToolsMenu => PluginMenu::Tools,
+        t::Menu::EditorPopupMenu => PluginMenu::EditorPopup,
+        t::Menu::ProjectViewPopupMenu => PluginMenu::ProjectViewPopup,
     }
 }
 
@@ -678,12 +735,22 @@ impl api::language::Host for PluginState {
 
 impl api::settings::Host for PluginState {
     fn get(&mut self, key: String) -> Option<String> {
-        self.settings.get(&key).map(|value| value.to_string())
+        self.settings
+            .get(&key)
+            .or_else(|| {
+                self.schema
+                    .field(&key)
+                    .map(|field| field.default_value().clone())
+            })
+            .map(|value| value.to_string())
     }
 
     fn set(&mut self, key: String, value: String) -> Result<(), t::HostError> {
         let value = serde_json::from_str(&value)
             .map_err(|error| t::HostError::InvalidArgument(format!("not JSON: {error}")))?;
+        if let Some(field) = self.schema.field(&key) {
+            field.check(&value).map_err(t::HostError::InvalidArgument)?;
+        }
         if self.settings.set(&key, value) {
             self.link.effect(Effect::SettingChanged(key));
         }
@@ -732,3 +799,130 @@ impl api::process::Host for PluginState {
         )
     }
 }
+
+impl api::events::Host for PluginState {
+    fn subscribe(&mut self, kinds: Vec<t::EditorEventKind>) -> Result<(), t::HostError> {
+        let kinds: Vec<EditorEventKind> = kinds.into_iter().map(event_kind).collect();
+        if kinds.iter().any(|kind| kind.carries_text()) {
+            to_wit(self.require_editor(EditorAccess::Read))?;
+        }
+        let before = self.subscriptions.len();
+        self.subscriptions.extend(kinds);
+        if self.subscriptions.len() != before {
+            self.link
+                .effect(Effect::Subscriptions(self.subscriptions.clone()));
+        }
+        Ok(())
+    }
+
+    fn unsubscribe(&mut self, kinds: Vec<t::EditorEventKind>) {
+        let before = self.subscriptions.len();
+        for kind in kinds {
+            self.subscriptions.remove(&event_kind(kind));
+        }
+        if self.subscriptions.len() != before {
+            self.link
+                .effect(Effect::Subscriptions(self.subscriptions.clone()));
+        }
+    }
+}
+
+impl api::menus::Host for PluginState {
+    fn add_action(
+        &mut self,
+        action_id: String,
+        placement: t::MenuPlacement,
+    ) -> Result<(), t::HostError> {
+        if !self.actions.contains(&action_id) {
+            return Err(t::HostError::NotFound(format!(
+                "the plugin registered no action `{action_id}`"
+            )));
+        }
+        let anchor = match placement.anchor {
+            t::MenuAnchor::First => actions::GroupAnchor::First,
+            t::MenuAnchor::Last => actions::GroupAnchor::Last,
+            t::MenuAnchor::Before(id) => actions::GroupAnchor::Before(id.into()),
+            t::MenuAnchor::After(id) => actions::GroupAnchor::After(id.into()),
+        };
+        let menu = plugin_menu(placement.menu);
+        self.menu_entries.insert((action_id.clone(), menu));
+        self.link.effect(Effect::MenuAdded {
+            action_id,
+            menu,
+            anchor,
+        });
+        Ok(())
+    }
+
+    fn remove_action(&mut self, action_id: String, menu: t::Menu) -> Result<(), t::HostError> {
+        let menu = plugin_menu(menu);
+        if !self.menu_entries.remove(&(action_id.clone(), menu)) {
+            return Err(t::HostError::NotFound(format!(
+                "the action `{action_id}` is not in that menu"
+            )));
+        }
+        self.link.effect(Effect::MenuRemoved { action_id, menu });
+        Ok(())
+    }
+}
+
+/// Implements a 0.1 import by calling its 0.2 namesake: the signatures are
+/// the same, over the same Rust types.
+macro_rules! delegate_01 {
+    ($interface:ident { $(fn $name:ident($($arg:ident: $ty:ty),*) $(-> $ret:ty)?;)* }) => {
+        impl wit01::intelicraft::plugin::$interface::Host for PluginState {
+            $(fn $name(&mut self, $($arg: $ty),*) $(-> $ret)? {
+                <Self as api::$interface::Host>::$name(self, $($arg),*)
+            })*
+        }
+    };
+}
+
+delegate_01!(host_log {
+    fn log(level: t::LogLevel, message: String);
+});
+delegate_01!(actions {
+    fn register(spec: t::ActionSpec) -> Result<(), t::HostError>;
+    fn unregister(id: String) -> Result<(), t::HostError>;
+    fn run(id: String);
+});
+delegate_01!(notifications {
+    fn show(notification: t::Notification);
+});
+delegate_01!(tool_windows {
+    fn register(spec: t::ToolWindowSpec) -> Result<(), t::HostError>;
+    fn set_content(id: String, content: t::UiTree) -> Result<(), t::HostError>;
+    fn unregister(id: String) -> Result<(), t::HostError>;
+});
+delegate_01!(status_bar {
+    fn register(widget: t::StatusWidget) -> Result<(), t::HostError>;
+    fn update(widget: t::StatusWidget) -> Result<(), t::HostError>;
+    fn unregister(id: String) -> Result<(), t::HostError>;
+});
+delegate_01!(editor {
+    fn active_document() -> Result<Option<String>, t::HostError>;
+    fn read_text(document: String) -> Result<String, t::HostError>;
+    fn read_range(document: String, within: t::Range) -> Result<String, t::HostError>;
+    fn selections(document: String) -> Result<Vec<t::Range>, t::HostError>;
+    fn apply_edits(document: String, edits: Vec<t::TextEdit>) -> Result<(), t::HostError>;
+    fn open_file(document: String, at: Option<t::Position>) -> Result<(), t::HostError>;
+});
+delegate_01!(fs {
+    fn read(path: String) -> Result<Vec<u8>, t::HostError>;
+    fn read_text(path: String) -> Result<String, t::HostError>;
+    fn list(path: String) -> Result<Vec<t::DirEntry>, t::HostError>;
+});
+delegate_01!(language {
+    fn register_lsp_server(config: t::LspServerConfig) -> Result<(), t::HostError>;
+    fn register_grammar(grammar: t::GrammarSpec) -> Result<(), t::HostError>;
+    fn register_color_scheme(fragment: t::ColorSchemeFragment) -> Result<(), t::HostError>;
+});
+delegate_01!(settings {
+    fn get(key: String) -> Option<String>;
+    fn set(key: String, value: String) -> Result<(), t::HostError>;
+    fn remove(key: String);
+    fn keys() -> Vec<String>;
+});
+delegate_01!(process {
+    fn spawn(spec: t::ProcessSpec) -> Result<t::ProcessOutput, t::HostError>;
+});

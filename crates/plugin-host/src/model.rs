@@ -588,3 +588,84 @@ impl ColorSchemeFragment {
         &self.mappings
     }
 }
+
+/// The editor events plugins can subscribe to (API 0.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum EditorEventKind {
+    /// A document finished loading in an editor tab.
+    DocumentOpened,
+    /// The text of an open document changed; delivered debounced.
+    DocumentChanged,
+    /// An open document was written to disk.
+    DocumentSaved,
+    /// Another editor tab became the active one.
+    ActiveEditorChanged,
+}
+
+impl EditorEventKind {
+    /// Whether the event carries the document's text, so only plugins with
+    /// editor read access may receive it.
+    pub fn carries_text(self) -> bool {
+        !matches!(self, Self::ActiveEditorChanged)
+    }
+}
+
+/// What happened in the editor, as the application reports it to
+/// [`PluginManager::editor_event`](crate::PluginManager::editor_event).
+/// Documents are `file://` URIs, as the [`EditorHost`](crate::EditorHost)
+/// names them; the host reads the text when it delivers the event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditorEvent {
+    /// A document finished loading in an editor tab.
+    DocumentOpened(String),
+    /// The text of an open document changed.
+    DocumentChanged(String),
+    /// An open document was written to disk.
+    DocumentSaved(String),
+    /// Another editor tab became the active one; `None` when none is.
+    ActiveEditorChanged(Option<String>),
+}
+
+impl EditorEvent {
+    /// The event's kind.
+    pub fn kind(&self) -> EditorEventKind {
+        match self {
+            Self::DocumentOpened(_) => EditorEventKind::DocumentOpened,
+            Self::DocumentChanged(_) => EditorEventKind::DocumentChanged,
+            Self::DocumentSaved(_) => EditorEventKind::DocumentSaved,
+            Self::ActiveEditorChanged(_) => EditorEventKind::ActiveEditorChanged,
+        }
+    }
+
+    /// The document the event is about.
+    pub fn document(&self) -> Option<&str> {
+        match self {
+            Self::DocumentOpened(document)
+            | Self::DocumentChanged(document)
+            | Self::DocumentSaved(document) => Some(document),
+            Self::ActiveEditorChanged(document) => document.as_deref(),
+        }
+    }
+}
+
+/// A menu plugins can add actions to (API 0.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PluginMenu {
+    /// The main menu's Tools menu.
+    Tools,
+    /// The editor's context menu.
+    EditorPopup,
+    /// The Project view's context menu.
+    ProjectViewPopup,
+}
+
+impl PluginMenu {
+    /// The action group id, as the [`actions`] registry knows it.
+    pub fn group_id(self) -> &'static str {
+        match self {
+            Self::Tools => actions::TOOLS_MENU,
+            Self::EditorPopup => actions::EDITOR_POPUP_MENU,
+            Self::ProjectViewPopup => actions::PROJECT_VIEW_POPUP_MENU,
+        }
+    }
+}

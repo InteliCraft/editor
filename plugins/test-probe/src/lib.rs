@@ -2,7 +2,13 @@
 //! boundary and reports what happened as a notification titled with the
 //! probe name, so the host test can assert on it. Not a sample to copy.
 
-use plugin_sdk::{Plugin, PluginContext, actions::Action, notifications::Notification};
+use plugin_sdk::{
+    Plugin, PluginContext,
+    actions::Action,
+    events::{self, EditorEvent, EditorEventKind},
+    menus::{self, Menu, MenuAnchor, MenuPlacement},
+    notifications::Notification,
+};
 
 struct Probe {
     project_root: Option<String>,
@@ -38,6 +44,20 @@ impl Plugin for Probe {
             ("probe.settings", "Probe: Settings Round Trip"),
             ("probe.memory", "Probe: Allocate Too Much"),
             ("probe.env", "Probe: Environment"),
+            ("probe.subscribe", "Probe: Subscribe to Editor Events"),
+            (
+                "probe.subscribe-active",
+                "Probe: Subscribe to Active Editor",
+            ),
+            ("probe.unsubscribe", "Probe: Unsubscribe"),
+            ("probe.menu", "Probe: Add to Menus"),
+            ("probe.unmenu", "Probe: Remove from Menus"),
+            (
+                "probe.menu-foreign",
+                "Probe: Add a Foreign Action to a Menu",
+            ),
+            ("probe.schema", "Probe: Read Schema Settings"),
+            ("probe.schema-bad", "Probe: Write a Bad Schema Setting"),
         ] {
             Action::new(id, text).register()?;
         }
@@ -139,8 +159,107 @@ impl Plugin for Probe {
                     std::env::args().count()
                 ),
             ),
+            "probe.subscribe" => report(
+                id,
+                describe(
+                    events::subscribe(&[
+                        EditorEventKind::DocumentOpened,
+                        EditorEventKind::DocumentChanged,
+                        EditorEventKind::DocumentSaved,
+                        EditorEventKind::ActiveEditorChanged,
+                    ]),
+                    |()| String::new(),
+                ),
+            ),
+            "probe.subscribe-active" => report(
+                id,
+                describe(
+                    events::subscribe(&[EditorEventKind::ActiveEditorChanged]),
+                    |()| String::new(),
+                ),
+            ),
+            "probe.unsubscribe" => {
+                events::unsubscribe(&[
+                    EditorEventKind::DocumentOpened,
+                    EditorEventKind::DocumentChanged,
+                    EditorEventKind::DocumentSaved,
+                    EditorEventKind::ActiveEditorChanged,
+                ]);
+                report(id, "ok: ");
+            }
+            "probe.menu" => {
+                let tools = menus::add_action(
+                    "probe.env",
+                    MenuPlacement {
+                        menu: Menu::ToolsMenu,
+                        anchor: MenuAnchor::After("SaveFileAsTemplate".into()),
+                    },
+                );
+                let editor = menus::add_action(
+                    "probe.settings",
+                    MenuPlacement {
+                        menu: Menu::EditorPopupMenu,
+                        anchor: MenuAnchor::First,
+                    },
+                );
+                let project = menus::add_action(
+                    "probe.env",
+                    MenuPlacement {
+                        menu: Menu::ProjectViewPopupMenu,
+                        anchor: MenuAnchor::Last,
+                    },
+                );
+                report(
+                    id,
+                    describe(tools.and(editor).and(project), |()| String::new()),
+                );
+            }
+            "probe.unmenu" => report(
+                id,
+                describe(menus::remove_action("probe.env", Menu::ToolsMenu), |()| {
+                    String::new()
+                }),
+            ),
+            "probe.menu-foreign" => report(
+                id,
+                describe(
+                    menus::add_action(
+                        "ShowSettings",
+                        MenuPlacement {
+                            menu: Menu::ToolsMenu,
+                            anchor: MenuAnchor::Last,
+                        },
+                    ),
+                    |()| String::new(),
+                ),
+            ),
+            "probe.schema" => report(
+                id,
+                format!(
+                    "mode={} limit={} keys={}",
+                    plugin_sdk::settings::get("mode").unwrap_or_default(),
+                    plugin_sdk::settings::get("limit").unwrap_or_default(),
+                    plugin_sdk::settings::keys().join(",")
+                ),
+            ),
+            "probe.schema-bad" => report(
+                id,
+                describe(plugin_sdk::settings::set("limit", "99"), |()| String::new()),
+            ),
             _ => {}
         }
+    }
+
+    fn on_event(&mut self, event: EditorEvent) {
+        let line = match event {
+            EditorEvent::DocumentOpened(doc) => format!("opened {} {}", doc.document, doc.text),
+            EditorEvent::DocumentChanged(doc) => format!("changed {} {}", doc.document, doc.text),
+            EditorEvent::DocumentSaved(doc) => format!("saved {} {}", doc.document, doc.text),
+            EditorEvent::ActiveEditorChanged(document) => {
+                format!("active {}", document.unwrap_or_default())
+            }
+        };
+        report("event", line);
     }
 
     fn on_settings_changed(&mut self, key: &str, value: Option<&str>) {
