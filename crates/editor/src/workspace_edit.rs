@@ -65,6 +65,19 @@ pub fn open_editor(path: &Path, cx: &App) -> Option<Entity<FileEditor>> {
         .find(|editor| editor.read(cx).path() == Some(path))
 }
 
+/// Every editor a file is open in for editing.
+pub fn open_editors(cx: &App) -> Vec<Entity<FileEditor>> {
+    cx.try_global::<OpenEditors>()
+        .map(|registry| {
+            registry
+                .editors
+                .iter()
+                .filter_map(WeakEntity::upgrade)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// One file's part of an applied edit.
 #[derive(Debug, Clone)]
 struct FileChange {

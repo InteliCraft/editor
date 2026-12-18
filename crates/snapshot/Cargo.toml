@@ -10,6 +10,7 @@ publish.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 anyhow.workspace = true
 editor = { path = "../editor" }
+find = { path = "../find" }
 code-views = { path = "../code-views" }
 actions = { path = "../actions" }
 ij-assets = { path = "../ij-assets" }

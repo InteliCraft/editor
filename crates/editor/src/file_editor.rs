@@ -9,9 +9,9 @@ use std::time::Duration;
 use actions::RunAction;
 use anyhow::{Context as _, Result, anyhow};
 use gpui_kit::base::input::{
-    Diagnostic, DiagnosticSeverity, Editor, EditorState, FoldPlaceholderRenderer, GutterColumn,
-    GutterDecoration, GutterDecorationCollection, IndentInline, InputEditsEvent, InputEvent,
-    InputHitArea, LineDecorationCollection, OverviewRulerDecoration,
+    Diagnostic, DiagnosticSeverity, Editor, EditorState, Escape, FoldPlaceholderRenderer,
+    GutterColumn, GutterDecoration, GutterDecorationCollection, IndentInline, InputEditsEvent,
+    InputEvent, InputHitArea, LineDecorationCollection, OverviewRulerDecoration,
     OverviewRulerDecorationCollection, OverviewRulerLane, RangeDecoration,
     RangeDecorationCollection, RangeDecorationStyle, Rope, RopeExt as _, TabSize, TextDecoration,
     TextDecorationCollection, ToggleCodeActions, Undo,
@@ -135,16 +135,16 @@ pub enum ScrollType {
 /// markers and breakpoints, diagnostics with the error stripe and the
 /// inspection widget, matched braces, and the right margin.
 pub struct FileEditor {
-    state: Entity<EditorState>,
+    pub(crate) state: Entity<EditorState>,
     syntax: SyntaxTree,
-    path: Option<PathBuf>,
+    pub(crate) path: Option<PathBuf>,
     language: Option<LanguageConfig>,
     document: TextDocument,
     saved_text: Rope,
     dirty: bool,
     load_state: LoadState,
     caret: (usize, usize),
-    look: EditorLook,
+    pub(crate) look: EditorLook,
     breakpoints: Breakpoints,
     breakpoint_rows: BreakpointRows,
     /// What a debugger shows here: the execution point, inline values and
@@ -179,7 +179,7 @@ pub struct FileEditor {
     /// engine's icon column is a fraction of the line height.
     gutter_snap: Pixels,
     _intentions_probe: Task<()>,
-    lsp: Option<EditorLspAttachment>,
+    pub(crate) lsp: Option<EditorLspAttachment>,
     _load: Option<Task<()>>,
     /// Text columns before the line numbers, such as VCS annotations.
     annotations: Option<crate::GutterAnnotations>,
@@ -196,6 +196,8 @@ pub struct FileEditor {
     /// Rename, Parameter Info, Quick Definition, Refactor This and the
     /// error hint.
     insight: CodeInsight,
+    /// Usage highlights under the caret and of Highlight Usages in File.
+    pub(crate) usages: crate::usages::UsageHighlights,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -404,6 +406,7 @@ impl FileEditor {
                 if this.probed_caret != Some(this.caret) {
                     this.probed_caret = Some(this.caret);
                     this.probe_intentions(window, cx);
+                    this.schedule_caret_highlights(window, cx);
                 }
             }),
             cx.observe_global::<Theme>(|this, cx| this.sync_look(cx)),
@@ -417,6 +420,7 @@ impl FileEditor {
             }),
         ];
 
+        let usages = crate::usages::UsageHighlights::new(&state, cx);
         Self {
             state,
             syntax,
@@ -460,6 +464,7 @@ impl FileEditor {
             pending_position: None,
             window: window.window_handle(),
             insight: CodeInsight::default(),
+            usages,
             _subscriptions: subscriptions,
         }
     }
@@ -896,6 +901,7 @@ impl FileEditor {
     fn on_edits(&mut self, event: &InputEditsEvent, cx: &mut Context<Self>) {
         self.caret_blink.update(cx, |blink, cx| blink.restart(cx));
         self.insight_on_edits(event, cx);
+        self.clear_usage_highlights_on_edit(cx);
         if let Some((edit, text)) = event.edits().last()
             && let Some(path) = self.path.clone()
         {
@@ -1150,9 +1156,24 @@ impl FileEditor {
                 self.state
                     .update(cx, |state, cx| state.show_hover(window, cx));
             }
+            // Navigate | Go to and Find Usages (`goto.rs`, `usages.rs`).
+            "GotoDeclaration"
+            | "GotoImplementation"
+            | "GotoTypeDeclaration"
+            | "GotoSuperMethod" => self.run_goto_action(action.id().as_str(), window, cx),
+            "FindUsages" => self.run_usages_action(crate::UsagesMode::FindWindow, window, cx),
+            "ShowUsages" => self.run_usages_action(crate::UsagesMode::Popup, window, cx),
+            "HighlightUsagesInFile" => self.toggle_usages_in_file(window, cx),
             id if insight::handles(id) => self.run_insight_action(id, window, cx),
             _ => cx.propagate(),
         }
+    }
+
+    /// Escape also removes the highlights of Highlight Usages in File; it
+    /// still reaches the engine.
+    fn on_escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+        self.clear_usages_in_file(cx);
+        cx.propagate();
     }
 
     /// Tab in the completion list inserts the item over the rest of the
@@ -1308,6 +1329,7 @@ impl FileEditor {
         self.sync_selection_mirror(cx);
         self.sync_diagnostics(cx);
         self.sync_execution_text(cx);
+        self.sync_usage_look(cx);
         cx.notify();
     }
 
@@ -1758,6 +1780,7 @@ impl Render for FileEditor {
             .capture_action(cx.listener(Self::on_indent_inline))
             .capture_action(cx.listener(Self::on_undo))
             .map(|this| self.insight_key_handlers(this, cx))
+            .capture_action(cx.listener(Self::on_escape))
             .on_action(cx.listener(Self::on_run_action))
             .child(Editor::new(&self.state).with_line_number_renderer(line_numbers))
             .children(self.render_indent_guides(metrics, cx))

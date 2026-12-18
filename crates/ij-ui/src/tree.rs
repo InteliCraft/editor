@@ -48,6 +48,8 @@ pub struct TreeNode {
     label: SharedString,
     icon: Option<IconKey>,
     secondary: Option<SharedString>,
+    prefix: Option<SharedString>,
+    emphasis: Vec<Range<usize>>,
     bold: bool,
     style: RowTextStyle,
 }
@@ -59,9 +61,24 @@ impl TreeNode {
             label: label.into(),
             icon: None,
             secondary: None,
+            prefix: None,
+            emphasis: Vec::new(),
             bold: false,
             style: RowTextStyle::Normal,
         }
+    }
+
+    /// Dimmer text before the label, such as a usage's line number.
+    pub fn prefix(mut self, text: impl Into<SharedString>) -> Self {
+        self.prefix = Some(text.into());
+        self
+    }
+
+    /// Byte ranges of the label drawn bold, such as a usage in its line
+    /// (`UsageTreeColors`).
+    pub fn emphasis(mut self, ranges: impl IntoIterator<Item = Range<usize>>) -> Self {
+        self.emphasis = ranges.into_iter().collect();
+        self
     }
 
     /// The node icon.
@@ -706,6 +723,12 @@ impl<D: TreeDelegate> RenderOnce for LazyTree<D> {
                     }
                     if let Some(secondary) = row.node.secondary.clone() {
                         tree_row = tree_row.secondary(secondary);
+                    }
+                    if let Some(prefix) = row.node.prefix.clone() {
+                        tree_row = tree_row.prefix(prefix);
+                    }
+                    if !row.node.emphasis.is_empty() {
+                        tree_row = tree_row.emphasis(row.node.emphasis.clone());
                     }
                     div()
                         .id(node_id.into())

@@ -73,6 +73,8 @@ struct RowContent {
     id: ElementId,
     text: SharedString,
     secondary: Option<SharedString>,
+    prefix: Option<SharedString>,
+    emphasis: Vec<Range<usize>>,
     icon: Option<IconKey>,
     selected: bool,
     focused: bool,
@@ -93,6 +95,8 @@ impl RowContent {
             id,
             text,
             secondary: None,
+            prefix: None,
+            emphasis: Vec::new(),
             icon: None,
             selected: false,
             focused: true,
@@ -153,31 +157,59 @@ impl RowContent {
             ..HighlightStyle::default()
         };
         let base = self.text_highlight(cx);
-        // Highlights must be sorted and disjoint: split the main text at the
-        // matches, which keep the base weight and underline.
+        let bold = HighlightStyle {
+            font_weight: Some(FontWeight::BOLD),
+            ..HighlightStyle::default()
+        };
+        // Split the main text at every match and emphasis boundary; each
+        // piece keeps the base weight and underline. Highlights must be
+        // sorted and disjoint.
+        let valid = |range: &&Range<usize>| range.end <= self.text.len() && range.start < range.end;
+        let mut cuts: Vec<usize> = vec![0, self.text.len()];
+        for range in self.matches.iter().chain(&self.emphasis).filter(valid) {
+            cuts.extend([range.start, range.end]);
+        }
+        cuts.retain(|cut| self.text.is_char_boundary(*cut));
+        cuts.sort_unstable();
+        cuts.dedup();
+        let inside = |ranges: &[Range<usize>], start: usize| {
+            ranges
+                .iter()
+                .any(|range| range.start <= start && start < range.end)
+        };
+        let offset = self.prefix.as_ref().map_or(0, |prefix| prefix.len() + 1);
         let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
-        let mut cursor = 0;
-        for range in self
-            .matches
-            .iter()
-            .filter(|range| range.end <= self.text.len() && range.start < range.end)
-        {
-            if range.start < cursor {
+        if let Some(prefix) = &self.prefix {
+            highlights.push((
+                0..prefix.len(),
+                HighlightStyle {
+                    color: Some(text_tokens.info_foreground().into()),
+                    ..HighlightStyle::default()
+                },
+            ));
+        }
+        for pair in cuts.windows(2) {
+            let (start, end) = (pair[0], pair[1]);
+            if start >= end {
                 continue;
             }
-            if cursor < range.start {
-                highlights.push((cursor..range.start, base));
+            let mut style = base;
+            if inside(&self.emphasis, start) {
+                style = style.highlight(bold);
             }
-            highlights.push((range.clone(), base.highlight(match_style)));
-            cursor = range.end;
+            if inside(&self.matches, start) {
+                style = style.highlight(match_style);
+            }
+            highlights.push((start + offset..end + offset, style));
         }
-        if cursor < self.text.len() {
-            highlights.push((cursor..self.text.len(), base));
-        }
+        let main = match &self.prefix {
+            Some(prefix) => format!("{prefix} {}", self.text),
+            None => self.text.to_string(),
+        };
         let text = match &self.secondary {
             Some(secondary) => {
-                let start = self.text.len() + 1;
-                let text = format!("{} {secondary}", self.text);
+                let start = main.len() + 1;
+                let text = format!("{main} {secondary}");
                 highlights.push((
                     start..text.len(),
                     HighlightStyle {
@@ -187,7 +219,7 @@ impl RowContent {
                 ));
                 SharedString::from(text)
             }
-            None => self.text.clone(),
+            None => SharedString::from(main),
         };
         StyledText::new(text).with_highlights(highlights)
     }
@@ -235,6 +267,18 @@ macro_rules! row_builders {
         /// Dimmer text after the main text, such as a path.
         pub fn secondary(mut self, text: impl Into<SharedString>) -> Self {
             self.content.secondary = Some(text.into());
+            self
+        }
+
+        /// Dimmer text before the main text, such as a line number.
+        pub fn prefix(mut self, text: impl Into<SharedString>) -> Self {
+            self.content.prefix = Some(text.into());
+            self
+        }
+
+        /// Byte ranges of the main text drawn bold.
+        pub fn emphasis(mut self, ranges: impl IntoIterator<Item = Range<usize>>) -> Self {
+            self.content.emphasis = ranges.into_iter().collect();
             self
         }
 

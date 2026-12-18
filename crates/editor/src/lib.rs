@@ -19,6 +19,7 @@ mod changes;
 mod debug;
 mod document;
 mod file_editor;
+mod goto;
 mod goto_line;
 mod grammar;
 mod gutter;
@@ -30,6 +31,7 @@ mod navigation;
 mod popup;
 mod style;
 mod syntax;
+mod usages;
 mod workspace_edit;
 
 pub use annotations::{ANNOTATE_ACTION, AnnotationLine, AnnotationMenuBuilder, GutterAnnotations};
@@ -48,16 +50,19 @@ pub use navigation::{
     NavigationHistory, NavigationHost, Place, go_back, go_forward, go_to_last_edit, navigate,
     open_place, set_navigation_host,
 };
+pub use popup::{TargetChooser, open_target_chooser};
 pub use style::{EditorLook, EditorMetrics, LineNumbers, SeverityLook};
 pub use syntax::{Breadcrumb, BreadcrumbKind};
+pub use usages::{UsageQuery, UsagesHost, UsagesMode, set_usages_host, show_usages};
 pub use workspace_edit::{
-    OpenEditors, UndoJournal, apply_workspace_edit, open_editor, track_open_editor,
+    OpenEditors, UndoJournal, apply_workspace_edit, open_editor, open_editors, track_open_editor,
 };
 
 /// Registers the built-in languages and the editor's grammar refinements.
 /// Call once, after `gpui_kit::init`.
 pub fn init(cx: &mut gpui_kit::App) {
     languages::register_builtin_languages(cx);
+    popup::bind_chooser_keys(cx);
     cx.set_global(lang_lsp::bridge::WorkspaceEditHost(std::rc::Rc::new(
         apply_workspace_edit,
     )));
