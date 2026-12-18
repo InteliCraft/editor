@@ -43,7 +43,8 @@ pub use rules::{DirEntry, ExcludeRules, FolderRole, compare_entries, is_hidden_n
 pub use sort::natural_cmp;
 pub use vfs::Vfs;
 pub use view::{
-    KEY_CONTEXT, ProjectNode, ProjectTree, ProjectView, ProjectViewEvent, location_text,
+    BeforeRename, KEY_CONTEXT, ProjectNode, ProjectTree, ProjectView, ProjectViewEvent,
+    location_text,
 };
 pub use watch::{RawChange, VfsEvent, WATCH_DEBOUNCE, coalesce, raw_changes};
 

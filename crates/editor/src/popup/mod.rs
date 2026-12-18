@@ -15,6 +15,7 @@
 //! [`anchored_popup`] from the engine's current-frame layout.
 
 mod documentation;
+mod hint;
 mod intentions;
 mod lookup;
 
@@ -29,7 +30,8 @@ use gpui_kit::{
 };
 use lsp_types::Hover;
 
-pub(crate) use documentation::DocumentationView;
+pub(crate) use documentation::{DocumentationView, highlighted};
+pub(crate) use hint::ErrorHintView;
 pub(crate) use intentions::{IntentionsView, bulb_icon};
 pub(crate) use lookup::{Lookup, LookupView};
 
@@ -296,6 +298,9 @@ pub(crate) enum Placement {
     /// Below the anchor's line, above it when there is no room below
     /// (`LookupUi.calculatePosition`).
     BelowLine,
+    /// Above the anchor's line, below it when there is no room above
+    /// (`HintManager.ABOVE`, as Parameter Info and error hints prefer).
+    AboveLine,
 }
 
 /// Places `content` at the text range `anchor`, from the engine's layout of
@@ -343,6 +348,16 @@ pub(crate) fn anchored_popup(
     .with_priority(1)
 }
 
+/// [`anchored_popup`] without an indent.
+pub(crate) fn anchored_popup_at(
+    state: &Entity<EditorState>,
+    anchor: Range<usize>,
+    placement: Placement,
+    content: AnyElement,
+) -> impl IntoElement {
+    anchored_popup(state, anchor, Pixels::ZERO, placement, content)
+}
+
 fn place(
     anchor: Bounds<Pixels>,
     size: Size<Pixels>,
@@ -350,12 +365,13 @@ fn place(
     placement: Placement,
     room: Bounds<Pixels>,
 ) -> gpui_kit::Point<Pixels> {
-    let Placement::BelowLine = placement;
     let below = anchor.bottom();
-    let y = if below + size.height > room.bottom() && anchor.top() - size.height >= room.top() {
-        anchor.top() - size.height
-    } else {
-        below
+    let above = anchor.top() - size.height;
+    let y = match placement {
+        Placement::BelowLine if below + size.height > room.bottom() && above >= room.top() => above,
+        Placement::BelowLine => below,
+        Placement::AboveLine if above < room.top() => below,
+        Placement::AboveLine => above,
     };
     let x = (anchor.left() - indent)
         .min(room.right() - size.width)

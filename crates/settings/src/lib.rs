@@ -18,6 +18,7 @@
 //! # }
 //! ```
 
+mod actions_on_save;
 mod appearance;
 mod dialog;
 mod nodejs;
@@ -42,8 +43,8 @@ pub use dialog::{KEY_CONTEXT, SettingsDialog};
 pub use page::SettingsPage;
 pub use plugins::{PluginCatalog, PluginRow, PluginState, set_plugin_catalog, set_plugin_manager};
 pub use store::{
-    AppearanceSettings, EditorFontSettings, EditorSettings, SettingsStore, UserSettings,
-    apply_settings,
+    ActionsOnSaveSettings, AppearanceSettings, EditorFontSettings, EditorSettings, SettingsStore,
+    UserSettings, apply_settings,
 };
 
 /// The action id that opens the dialog (`Ctrl+Alt+S` in the keymap).

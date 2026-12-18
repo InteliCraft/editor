@@ -7,6 +7,7 @@
 //! | Component | What it is |
 //! | --- | --- |
 //! | [`ActionButton`] | A square icon button of a toolbar or a tool window header. |
+//! | [`PushButton`], [`CheckBox`] | Dialog buttons and check boxes. |
 //! | [`ToolbarButton`] | A main toolbar button: icon only, or a widget with icon, text and chevron. |
 //! | [`StripeButton`] | A tool window button on the left or right stripe. |
 //! | [`ToolWindowHeader`] | The title bar of a tool window. |
@@ -30,6 +31,7 @@
 //! popup is open; previews use it to show every state at once.
 
 mod action_button;
+mod controls;
 mod editor_tab;
 mod island;
 mod link_label;
@@ -47,6 +49,7 @@ mod tooltip;
 mod tree;
 
 pub use action_button::ActionButton;
+pub use controls::{CheckBox, PushButton};
 pub use editor_tab::{EditorTab, EditorTabStrip};
 pub use island::{Island, IslandKind, IslandsFrame, island_insets};
 pub use link_label::LinkLabel;

@@ -243,7 +243,7 @@ impl TreeDelegate for StructureTree {
 }
 
 /// The New UI node icon of a symbol kind (`AllIcons.Nodes`).
-fn symbol_icon(kind: SymbolKind) -> IconKey {
+pub(crate) fn symbol_icon(kind: SymbolKind) -> IconKey {
     use icons::nodes;
     match kind {
         SymbolKind::FILE => icons::file_types::TEXT,

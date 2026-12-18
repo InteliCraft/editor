@@ -61,8 +61,16 @@ pub struct ProjectView {
     expanding_all: bool,
     always_select_opened: bool,
     dialog: Option<dialogs::NameDialog>,
+    before_rename: Option<BeforeRename>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// Runs before the Project view renames a file from `from` to `to`; the
+/// rename waits for the returned task. The host uses it to update
+/// references first, as IntelliJ's rename refactoring of a file does
+/// (`workspace/willRenameFiles` for a language server).
+pub type BeforeRename =
+    std::rc::Rc<dyn Fn(PathBuf, PathBuf, &mut Window, &mut App) -> gpui_kit::Task<()>>;
 
 impl EventEmitter<ProjectViewEvent> for ProjectView {}
 
@@ -111,6 +119,7 @@ impl ProjectView {
             expanding_all: false,
             always_select_opened: false,
             dialog: None,
+            before_rename: None,
             _subscriptions: subscriptions,
         };
         // Like `PsiDirectoryNode.shouldBeInitiallyExpanded`: roots start open.
@@ -387,6 +396,42 @@ impl ProjectView {
                 Err(error) => this.report(error, cx),
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// Sets what runs before a file is renamed from the view's Rename
+    /// dialog.
+    pub fn set_before_rename(
+        &mut self,
+        hook: impl Fn(PathBuf, PathBuf, &mut Window, &mut App) -> gpui_kit::Task<()> + 'static,
+    ) {
+        self.before_rename = Some(std::rc::Rc::new(hook));
+    }
+
+    /// Renames `path` to `new_name` as the Rename dialog does: the
+    /// [`Self::set_before_rename`] hook first, then the rename.
+    pub fn rename_with_refactoring(
+        &mut self,
+        path: &Path,
+        new_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(hook), Some(parent)) = (self.before_rename.clone(), path.parent()) else {
+            self.rename(path, new_name, cx);
+            return;
+        };
+        let to = parent.join(new_name);
+        if to == path {
+            return;
+        }
+        let before = hook(path.to_path_buf(), to, window, cx);
+        let (path, new_name) = (path.to_path_buf(), new_name.to_owned());
+        cx.spawn(async move |this, cx| {
+            before.await;
+            this.update(cx, |this, cx| this.rename(&path, &new_name, cx))
+                .ok();
         })
         .detach();
     }

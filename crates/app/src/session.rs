@@ -5,7 +5,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use code_views::{PROBLEMS_TOOL_WINDOW, ProblemsView, STRUCTURE_TOOL_WINDOW, StructureView};
+use code_views::{
+    HIERARCHY_TOOL_WINDOW, HierarchyView, PROBLEMS_TOOL_WINDOW, ProblemsView,
+    STRUCTURE_TOOL_WINDOW, StructureView,
+};
 use debugger::DebuggerController;
 use editor::{FileEditor, FileEditorEvent, LineSeparator};
 use gpui_kit::component::WindowExt as _;
@@ -75,6 +78,7 @@ pub struct ProjectSession {
     view: Entity<ProjectView>,
     structure: Entity<StructureView>,
     problems: Entity<ProblemsView>,
+    hierarchy: Entity<HierarchyView>,
     runs: Entity<RunController>,
     debugger: Entity<DebuggerController>,
     terminal: Entity<TerminalToolWindow>,
@@ -106,6 +110,7 @@ impl ProjectSession {
         let progress = cx.new(|_| TextStatusWidget::new(widget_ids::PROGRESS));
         let structure = cx.new(|cx| StructureView::new(window, cx));
         let problems = cx.new(|cx| ProblemsView::new(window, cx));
+        let hierarchy = cx.new(|cx| HierarchyView::new(window, cx));
         let terminal =
             cx.new(|cx| TerminalToolWindow::new(TerminalOptions::new(root.clone()), window, cx));
 
@@ -137,6 +142,7 @@ impl ProjectSession {
             for descriptor in code_view_tool_windows(&structure, &problems, cx) {
                 workspace.register_tool_window(descriptor, window, cx);
             }
+            workspace.register_tool_window(hierarchy_tool_window(&hierarchy, cx), window, cx);
             for descriptor in placeholder_tool_windows() {
                 // In a Git repository the Commit and Git windows are real.
                 let descriptor = match vcs_windows
@@ -240,6 +246,10 @@ impl ProjectSession {
             }),
         );
         let languages = Intelicraft::language_servers(cx);
+        // Renaming a file in the Project view updates its references first.
+        view.update(cx, |view, _| {
+            view.set_before_rename(will_rename_files_hook(languages.clone()))
+        });
         let servers = languages
             .as_ref()
             .map(|languages| languages.read(cx).manager().clone());
@@ -270,6 +280,7 @@ impl ProjectSession {
             view,
             structure,
             problems,
+            hierarchy,
             runs,
             debugger,
             terminal,
@@ -311,6 +322,11 @@ impl ProjectSession {
     /// The Problems tool window's content.
     pub fn problems_view(&self) -> &Entity<ProblemsView> {
         &self.problems
+    }
+
+    /// The Hierarchy tool window's content.
+    pub fn hierarchy_view(&self) -> &Entity<HierarchyView> {
+        &self.hierarchy
     }
 
     /// The Terminal tool window's content.
@@ -785,6 +801,78 @@ fn code_view_tool_windows(
         .own_header(true)
         .focus_target(problems_focus),
     ]
+}
+
+/// The Hierarchy tool window, on the right as in IntelliJ; it draws its
+/// own header.
+fn hierarchy_tool_window(
+    hierarchy: &Entity<HierarchyView>,
+    cx: &gpui_kit::App,
+) -> ToolWindowDescriptor {
+    let focus = hierarchy.read(cx).focus_handle(cx);
+    let content = hierarchy.clone();
+    ToolWindowDescriptor::new(
+        HIERARCHY_TOOL_WINDOW,
+        "Hierarchy",
+        icons::toolwindows::HIERARCHY,
+        ToolWindowAnchor::Right,
+        move |_, _| content.clone().into(),
+    )
+    .own_header(true)
+    .focus_target(focus)
+}
+
+/// Before the Project view renames a file: every running language server
+/// of the file that handles `workspace/willRenameFiles` is asked for the
+/// edits that keep references working (imports, `mod` paths), applied as
+/// one "Rename" undo group.
+fn will_rename_files_hook(
+    languages: Option<Entity<LanguageServers>>,
+) -> impl Fn(PathBuf, PathBuf, &mut Window, &mut gpui_kit::App) -> Task<()> + 'static {
+    move |from, to, window, cx| {
+        let Some(languages) = languages.as_ref() else {
+            return Task::ready(());
+        };
+        let manager = languages.read(cx).manager().read(cx);
+        let services: Vec<SharedLanguageService> = manager
+            .servers()
+            .filter(|(key, _)| from.starts_with(key.root()))
+            .filter_map(|(key, _)| manager.service(key))
+            .map(|service| -> SharedLanguageService { service })
+            .filter(|service| service.supports(Capability::WillRenameFiles))
+            .collect();
+        let (Ok(old_uri), Ok(new_uri)) = (lang_api::path_to_uri(&from), lang_api::path_to_uri(&to))
+        else {
+            return Task::ready(());
+        };
+        let rename = lang_api::lsp_types::FileRename {
+            old_uri: old_uri.as_str().to_owned(),
+            new_uri: new_uri.as_str().to_owned(),
+        };
+        let requests: Vec<_> = services
+            .iter()
+            .map(|service| service.will_rename_files(vec![rename.clone()]))
+            .collect();
+        window.spawn(cx, async move |cx| {
+            for request in requests {
+                let edit = match request.await {
+                    Ok(Some(edit)) => edit,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        log::debug!("willRenameFiles failed: {error:#}");
+                        continue;
+                    }
+                };
+                let applied = cx
+                    .update(|window, cx| editor::apply_workspace_edit(edit, "Rename", window, cx));
+                if let Ok(applied) = applied
+                    && let Err(error) = applied.await
+                {
+                    log::warn!("cannot update references before the rename: {error:#}");
+                }
+            }
+        })
+    }
 }
 
 /// How the Structure view finds the service answering document symbols

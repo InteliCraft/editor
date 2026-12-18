@@ -17,6 +17,7 @@ mod debug_scene;
 mod editor_scene;
 mod git_extras_scene;
 mod project_scene;
+mod refactoring_scene;
 mod run_console_scene;
 mod scenes;
 mod search_scene;

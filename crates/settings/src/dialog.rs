@@ -909,6 +909,7 @@ impl SettingsDialog {
             SettingsPage::Keymap => self.render_keymap(cx),
             SettingsPage::Plugins => self.render_plugins(cx),
             SettingsPage::NodeJs => self.render_nodejs(cx),
+            SettingsPage::ActionsOnSave => self.render_actions_on_save(cx),
             page if !page.children().is_empty() => self.render_group_page(cx),
             page => placeholder_page(page, cx),
         }
