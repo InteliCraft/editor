@@ -159,6 +159,24 @@ pub const SCENES: &[Scene] = &[
         size: (1280, 800),
         build: crate::git_extras_scene::build_blame,
     },
+    Scene {
+        name: "rename-inplace",
+        about: "Shift+F6 on `entry`: the in-place rename with its two occurrences",
+        size: (1000, 700),
+        build: crate::refactoring_scene::build_rename_inplace,
+    },
+    Scene {
+        name: "parameter-info",
+        about: "Ctrl+P on the second argument of `store.put(...)`: the Parameter Info hint",
+        size: (1000, 700),
+        build: crate::refactoring_scene::build_parameter_info,
+    },
+    Scene {
+        name: "call-hierarchy",
+        about: "the IDE frame with the Hierarchy tool window on the callers of `Store::put`",
+        size: (1280, 800),
+        build: crate::refactoring_scene::build_call_hierarchy,
+    },
 ];
 
 /// The scene called `name`.

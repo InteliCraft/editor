@@ -233,3 +233,19 @@ name = "blame"
 # eye. ij-look/shelf-*.png show the Shelf tab after shelving that change.
 size = "1280x800"
 themes = ["dark", "light"]
+
+# Refactoring and code insight (milestone 4). No IntelliJ references yet.
+[[scene]]
+name = "rename-inplace"
+size = "1000x700"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "parameter-info"
+size = "1000x700"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "call-hierarchy"
+size = "1280x800"
+themes = ["dark", "light"]
