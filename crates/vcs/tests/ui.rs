@@ -751,3 +751,66 @@ async fn a_commit_is_recorded_in_notifications_until_the_window_opens(cx: &mut T
     assert_eq!(cx.read(|cx| center.read(cx).unread_count()), 0);
     assert_eq!(cx.read(|cx| center.read(cx).unread_kind()), None);
 }
+
+#[gpui_kit::test]
+async fn a_message_breaking_the_commit_rules_asks_before_committing(cx: &mut TestAppContext) {
+    setup(cx);
+    let repo = repo();
+    repo.write("src/main.rs", "fn main() {}\n");
+    let opened = open(cx, &repo).await;
+    let commit = cx.read(|cx| opened.session.read(cx).commit_view().clone());
+    assert!(settle(cx, |cx| commit.read(cx).rows().len() == 2).await);
+    commit.update(cx, |commit, cx| {
+        commit.set_checked(&ChangeNode::File("src/main.rs".into()), true, cx)
+    });
+    cx.update(|cx| {
+        vcs::set_commit_message_rules(
+            vcs::CommitMessageRules {
+                blank_line_between_subject_and_body: true,
+                subject_limit: Some(20),
+                body_limit: Some(20),
+                wrap_body: true,
+            },
+            cx,
+        )
+    });
+    // Typing past the body's margin wraps at the last space.
+    win(cx, opened.window, |window, cx| {
+        let message = commit.read(cx).message_input().clone();
+        message.update(cx, |message, cx| {
+            message.set_value("Fix\n\n", window, cx);
+            let end = message.value().len();
+            message.set_selected_range(end..end, cx);
+            message.insert("one two three four five", window, cx);
+        });
+    });
+    cx.run_until_parked();
+    let typed = cx.read(|cx| commit.read(cx).message_input().read(cx).value().to_string());
+    assert_eq!(typed, "Fix\n\none two three four\nfive");
+
+    // No blank line after the subject: the commit asks instead.
+    win(cx, opened.window, |window, cx| {
+        let message = commit.read(cx).message_input().clone();
+        message.update(cx, |message, cx| {
+            message.set_value("Simplify main\nno blank line", window, cx)
+        });
+        commit.update(cx, |commit, cx| commit.commit(false, window, cx));
+    });
+    settle(cx, |_| false).await;
+    let log = vcs::git::read::log(repo.root(), 0, 10).unwrap();
+    assert_eq!(log[0].subject(), "Initial commit", "nothing was committed");
+    assert!(win(cx, opened.window, |window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        window.has_active_dialog(cx)
+    }));
+
+    // Commit Anyway.
+    win(cx, opened.window, |window, cx| {
+        commit.update(cx, |commit, cx| commit.commit_now(false, window, cx));
+    });
+    let committed = settle(cx, |_| {
+        vcs::git::read::log(repo.root(), 0, 10).is_ok_and(|log| log[0].subject() == "Simplify main")
+    })
+    .await;
+    assert!(committed);
+}

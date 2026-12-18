@@ -52,6 +52,7 @@ pub struct TreeNode {
     emphasis: Vec<Range<usize>>,
     bold: bool,
     style: RowTextStyle,
+    background: Option<gpui_kit::Hsla>,
 }
 
 impl TreeNode {
@@ -65,7 +66,20 @@ impl TreeNode {
             emphasis: Vec::new(),
             bold: false,
             style: RowTextStyle::Normal,
+            background: None,
         }
+    }
+
+    /// A background under the row, such as the scope's file color
+    /// (`ProjectViewTree.getFileColorFor`).
+    pub fn background(mut self, color: impl Into<gpui_kit::Hsla>) -> Self {
+        self.background = Some(color.into());
+        self
+    }
+
+    /// The row background, if any.
+    pub fn background_color(&self) -> Option<gpui_kit::Hsla> {
+        self.background
     }
 
     /// Dimmer text before the label, such as a usage's line number.
@@ -736,6 +750,7 @@ impl<D: TreeDelegate> RenderOnce for LazyTree<D> {
                         .role(Role::TreeItem)
                         .aria_label(row.node.label.clone())
                         .aria_selected(selected)
+                        .when_some(row.node.background, |this, color| this.bg(color))
                         .when(row.expandable, |this| this.aria_expanded(expanded))
                         .on_click(move |event, window, cx| {
                             click_entity.update(cx, |state, cx| {

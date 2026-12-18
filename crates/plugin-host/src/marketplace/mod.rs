@@ -8,7 +8,7 @@ mod index;
 mod model;
 
 pub use client::{
-    IndexFetch, MarketplaceClient, MarketplaceError, ProxySetting, RELEASE_HOSTS,
+    IndexFetch, MarketplaceClient, MarketplaceError, ProxySetting, RELEASE_HOSTS, proxy_url_for,
     set_proxy_resolver,
 };
 pub use index::{

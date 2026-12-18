@@ -34,6 +34,7 @@ pub struct EditorTab {
     name: SharedString,
     icon: Option<IconKey>,
     name_color: Option<Hsla>,
+    file_color: Option<Hsla>,
     selected: bool,
     active: bool,
     hovered: bool,
@@ -53,6 +54,7 @@ impl EditorTab {
             name: name.into(),
             icon: None,
             name_color: None,
+            file_color: None,
             selected: false,
             active: true,
             hovered: false,
@@ -88,6 +90,13 @@ impl EditorTab {
     }
 
     /// Colors the name, as IntelliJ does with a file's VCS status color.
+    /// The file color of the file's scope (Settings › File Colors), drawn
+    /// behind the tab (`EditorTabColorProvider`).
+    pub fn file_color(mut self, color: impl Into<Hsla>) -> Self {
+        self.file_color = Some(color.into());
+        self
+    }
+
     pub fn name_color(mut self, color: impl Into<Hsla>) -> Self {
         self.name_color = Some(color.into());
         self
@@ -230,6 +239,7 @@ impl RenderOnce for EditorTab {
             });
 
         let hover = tokens.hover_background();
+        let file_color = self.file_color;
         let shape = div()
             .flex()
             .flex_row()
@@ -241,6 +251,10 @@ impl RenderOnce for EditorTab {
             .pr(ij_px(tokens.close_button_gap() - 1, cx))
             .rounded(ij_radius(tokens.shape_arc(), cx))
             .bg(fill)
+            .when_some(
+                file_color.filter(|_| fill == IjColor::TRANSPARENT),
+                |this, color| this.bg(color),
+            )
             .border_1()
             .border_color(outline)
             .when(islands && !self.selected && !self.hovered, |this| {

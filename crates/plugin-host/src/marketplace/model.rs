@@ -279,6 +279,16 @@ impl Marketplace {
         }));
     }
 
+    /// Stops the update checks [`Self::start_update_checks`] started.
+    pub fn stop_update_checks(&mut self) {
+        self.check_task = None;
+    }
+
+    /// Whether the update checks run.
+    pub fn is_checking_for_updates(&self) -> bool {
+        self.check_task.is_some()
+    }
+
     fn fetch(&mut self, announce_updates: bool, cx: &mut Context<Self>) {
         let client = self.client(cx);
         self.loading = true;

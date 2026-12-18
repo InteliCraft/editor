@@ -40,6 +40,20 @@ impl CaretBlink {
         }
     }
 
+    /// Changes the blink period (zero keeps the caret shown) and restarts
+    /// the phase.
+    pub(crate) fn set_period(&mut self, period: Duration, cx: &mut Context<Self>) {
+        if self.period != period {
+            self.period = period;
+            self.restart(cx);
+        }
+    }
+
+    /// The blink period.
+    pub(crate) fn period(&self) -> Duration {
+        self.period
+    }
+
     /// Whether the caret is in its visible phase.
     pub(crate) fn visible(&self) -> bool {
         self.visible

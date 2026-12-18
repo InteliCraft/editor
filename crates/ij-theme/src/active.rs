@@ -69,6 +69,20 @@ impl IjTheme {
         Ok(Self::from_parts(kind, resolved, scheme))
     }
 
+    /// This theme with the editor color scheme `name` instead of its own
+    /// (Settings › Editor › Color Scheme).
+    pub fn with_scheme(&self, name: &str) -> Result<Self> {
+        let scheme = SchemeLoader::builtin()
+            .load(name)
+            .with_context(|| format!("loading the editor scheme `{name}`"))?;
+        Ok(Self::from_parts(self.kind, self.resolved.clone(), scheme))
+    }
+
+    /// The name of the editor color scheme the theme names.
+    pub fn default_scheme_name(&self) -> Option<&str> {
+        self.resolved.editor_scheme()
+    }
+
     fn from_parts(kind: IjThemeKind, resolved: ResolvedTheme, scheme: EditorColorScheme) -> Self {
         Self {
             kind,
@@ -153,6 +167,27 @@ struct ActiveState {
     themes: IjThemes,
     theme: Arc<IjTheme>,
     density: IjDensity,
+    /// The editor color scheme chosen in Settings, over the theme's own.
+    scheme: Option<String>,
+}
+
+impl ActiveState {
+    /// The theme of `kind` with the chosen scheme.
+    fn compose(&self, kind: IjThemeKind) -> Arc<IjTheme> {
+        let base = self.themes.get(kind);
+        match self.scheme.as_deref() {
+            Some(name) if base.default_scheme_name() != Some(name) => {
+                match base.with_scheme(name) {
+                    Ok(theme) => Arc::new(theme),
+                    Err(error) => {
+                        eprintln!("intelicraft: {error:#}");
+                        base.clone()
+                    }
+                }
+            }
+            _ => base.clone(),
+        }
+    }
 }
 
 impl Global for ActiveState {}
@@ -205,6 +240,7 @@ pub fn init(cx: &mut App) {
         themes,
         theme,
         density: IjDensity::Default,
+        scheme: None,
     });
     project(cx, Zoom::Reset);
 }
@@ -213,8 +249,26 @@ pub fn init(cx: &mut App) {
 /// Every window is refreshed.
 pub fn set_active(kind: IjThemeKind, cx: &mut App) {
     let state = cx.global_mut::<ActiveState>();
-    state.theme = state.themes.get(kind).clone();
+    state.theme = state.compose(kind);
     project(cx, Zoom::Keep);
+}
+
+/// Uses the built-in editor color scheme `name` instead of the theme's own,
+/// or with `None` the theme's own again. Every window is refreshed.
+pub fn set_editor_scheme(name: Option<&str>, cx: &mut App) {
+    let state = cx.global_mut::<ActiveState>();
+    if state.scheme.as_deref() == name {
+        return;
+    }
+    state.scheme = name.map(str::to_owned);
+    let kind = state.theme.kind();
+    state.theme = state.compose(kind);
+    project(cx, Zoom::Keep);
+}
+
+/// The editor color schemes that can be chosen, by name.
+pub fn editor_scheme_names() -> Vec<String> {
+    SchemeLoader::builtin().names().map(str::to_owned).collect()
 }
 
 /// Switches the density and projects the theme again. Every window is
@@ -287,4 +341,30 @@ pub fn ij_px_f(value: f32, cx: &App) -> Pixels {
 /// [`scale`]. Swing arcs are diameters.
 pub fn ij_radius(arc: i32, cx: &App) -> Pixels {
     px(arc as f32 / 2. * scale(cx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn the_chosen_scheme_replaces_the_themes_own(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            let names = editor_scheme_names();
+            assert!(names.iter().any(|name| name == "Darcula"), "{names:?}");
+            let own = cx.ij_theme().scheme().default_background();
+            set_editor_scheme(Some("Default"), cx);
+            let chosen = cx.ij_theme().scheme().default_background();
+            assert_ne!(own, chosen, "the light Default scheme over Islands Dark");
+            // Switching the theme keeps the chosen scheme.
+            set_active(IjThemeKind::IslandsLight, cx);
+            assert_eq!(cx.ij_theme().scheme().default_background(), chosen);
+            set_active(IjThemeKind::IslandsDark, cx);
+            set_editor_scheme(None, cx);
+            assert_eq!(cx.ij_theme().scheme().default_background(), own);
+        });
+    }
 }

@@ -28,6 +28,7 @@ mod indent_guides;
 mod inspection;
 mod languages;
 mod navigation;
+mod options;
 mod popup;
 mod style;
 mod syntax;
@@ -51,6 +52,10 @@ pub use languages::{PLAIN_TEXT, builtin_languages, grammar_for, language_for_pat
 pub use navigation::{
     NavigationHistory, NavigationHost, Place, go_back, go_forward, go_to_last_edit, navigate,
     open_place, set_current_place_host, set_navigation_host,
+};
+pub use options::{
+    DEFAULT_SOFT_WRAP_FILES, EditorOptions, StripTrailingSpaces, clean_up_on_save,
+    set_editor_options, smart_home_target,
 };
 pub use popup::{TargetChooser, open_target_chooser};
 pub use style::{EditorLook, EditorMetrics, LineNumbers, SeverityLook};

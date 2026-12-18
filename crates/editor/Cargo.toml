@@ -36,6 +36,7 @@ lang-lsp = { path = "../lang-lsp" }
 project = { path = "../project" }
 lsp-types = { version = "0.97.0", features = ["proposed"] }
 log = "0.4"
+similar = "2"
 # The grammar crate gpui-component parses with; the editor walks its trees
 # for folding, breadcrumbs and matched braces. `wasm` loads grammars that
 # plugins ship as WebAssembly (`wasm_grammar`); it links its own Wasmtime

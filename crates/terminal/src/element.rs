@@ -49,7 +49,7 @@ impl Metrics {
         let editor = EditorMetrics::resolve(cx);
         let tokens = cx.ij_tokens().terminal();
         // IntelliJ draws JetBrains Mono without ligatures by default.
-        let mut font = EditorMetrics::font();
+        let mut font = editor.font();
         font.features = gpui_kit::FontFeatures::disable_ligatures();
         let font_size = editor.font_size();
         let text_system = window.text_system();

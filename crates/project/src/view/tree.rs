@@ -173,9 +173,20 @@ impl TreeDelegate for ProjectTree {
                     crate::FileStatuses::status(path, cx)
                         .map_or(RowTextStyle::Normal, crate::FileStatus::text_style)
                 };
-                TreeNode::new(entry.name().clone())
+                let root = self
+                    .roots
+                    .iter()
+                    .find(|root| path.starts_with(root.as_ref()))
+                    .map(|root| root.as_ref());
+                let file_color =
+                    crate::FileColors::color_of(path, root, crate::FileColorPlace::ProjectView, cx);
+                let node = TreeNode::new(entry.name().clone())
                     .icon(icon)
-                    .text_style(style)
+                    .text_style(style);
+                match file_color {
+                    Some(color) => node.background(color),
+                    None => node,
+                }
             }
             None => {
                 let name = path

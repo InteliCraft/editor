@@ -50,6 +50,102 @@ impl NotificationKind {
     }
 }
 
+/// How a notification group's notifications show
+/// (`NotificationDisplayType`), set in Settings › Notifications.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NotificationDisplayType {
+    /// A balloon that hides by itself.
+    #[default]
+    Balloon,
+    /// A balloon that stays until closed.
+    StickyBalloon,
+    /// No balloon: an unread entry in the Notifications tool window.
+    ToolWindow,
+    /// No balloon: a read entry in the Notifications tool window.
+    None,
+}
+
+/// A registered notification group (`NotificationGroup`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotificationGroup {
+    id: SharedString,
+    display_name: SharedString,
+    default_display: NotificationDisplayType,
+}
+
+impl NotificationGroup {
+    pub fn id(&self) -> &SharedString {
+        &self.id
+    }
+
+    pub fn display_name(&self) -> &SharedString {
+        &self.display_name
+    }
+
+    /// The type the group shows with unless Settings says otherwise.
+    pub fn default_display(&self) -> NotificationDisplayType {
+        self.default_display
+    }
+}
+
+/// The registered groups and the display types Settings chose.
+#[derive(Default)]
+struct NotificationGroups {
+    groups: Vec<NotificationGroup>,
+    overrides: std::collections::HashMap<SharedString, NotificationDisplayType>,
+}
+
+impl gpui_kit::Global for NotificationGroups {}
+
+/// Registers a notification group, as a `<notificationGroup>` extension
+/// does; registering an id again replaces its name.
+pub fn register_notification_group(
+    id: impl Into<SharedString>,
+    display_name: impl Into<SharedString>,
+    default_display: NotificationDisplayType,
+    cx: &mut App,
+) {
+    let group = NotificationGroup {
+        id: id.into(),
+        display_name: display_name.into(),
+        default_display,
+    };
+    let groups = &mut cx.default_global::<NotificationGroups>().groups;
+    match groups.iter_mut().find(|existing| existing.id == group.id) {
+        Some(existing) => *existing = group,
+        None => groups.push(group),
+    }
+}
+
+/// Every registered group, sorted by name.
+pub fn notification_groups(cx: &App) -> Vec<NotificationGroup> {
+    let mut groups = cx
+        .try_global::<NotificationGroups>()
+        .map(|registry| registry.groups.clone())
+        .unwrap_or_default();
+    groups.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+    groups
+}
+
+/// Sets the display types Settings chose, replacing the earlier ones;
+/// groups not named show with their default.
+pub fn set_notification_display_types(
+    types: impl IntoIterator<Item = (SharedString, NotificationDisplayType)>,
+    cx: &mut App,
+) {
+    cx.default_global::<NotificationGroups>().overrides = types.into_iter().collect();
+}
+
+/// How notifications of `group` show: the type Settings chose, else none
+/// (the notification's own stickiness decides).
+fn display_override(group: Option<&SharedString>, cx: &App) -> Option<NotificationDisplayType> {
+    let group = group?;
+    cx.try_global::<NotificationGroups>()?
+        .overrides
+        .get(group)
+        .copied()
+}
+
 /// A link under a notification that runs an action id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotificationLink {
@@ -90,6 +186,8 @@ pub struct Notification {
     /// Whether the balloon hides by itself. Errors and warnings stay, as
     /// IntelliJ's sticky balloons do.
     sticky: Option<bool>,
+    /// The notification group, whose display type Settings sets.
+    group: Option<SharedString>,
 }
 
 impl Notification {
@@ -105,7 +203,20 @@ impl Notification {
             links: Vec::new(),
             timestamp: None,
             sticky: None,
+            group: None,
         }
+    }
+
+    /// Puts it in the notification group `group` (see
+    /// [`register_notification_group`]).
+    pub fn with_group(mut self, group: impl Into<SharedString>) -> Self {
+        self.group = Some(group.into());
+        self
+    }
+
+    /// Its notification group.
+    pub fn group(&self) -> Option<&SharedString> {
+        self.group.as_ref()
     }
 
     pub fn info(title: impl Into<SharedString>, content: impl Into<SharedString>) -> Self {
@@ -342,6 +453,19 @@ impl NotificationCenter {
             .max()
     }
 
+    /// Marks one notification read.
+    pub fn mark_read(&mut self, id: NotificationId, cx: &mut Context<Self>) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id == id && !entry.read)
+        {
+            entry.read = true;
+            cx.emit(NotificationCenterEvent::Changed);
+            cx.notify();
+        }
+    }
+
     /// Marks every notification read (`markAllRead`).
     pub fn mark_all_read(&mut self, cx: &mut Context<Self>) {
         if self.entries.iter().all(|entry| entry.read) {
@@ -394,8 +518,19 @@ impl NotificationCenter {
 
 /// Records `notification` in the Notifications tool window of `window`'s
 /// workspace, and shows its balloon.
+///
+/// The group's display type from Settings decides: "Tool window only" and
+/// "No popup" show no balloon (the latter records it as read), "Balloon"
+/// and "Sticky balloon" set whether it hides by itself.
 pub fn notify(window: &mut Window, notification: Notification, cx: &mut App) {
-    let key = record(window, &notification, cx);
+    let display = display_override(notification.group.as_ref(), cx);
+    let key = record(window, &notification, display, cx);
+    let notification = match display {
+        Some(NotificationDisplayType::Balloon) => notification.sticky(false),
+        Some(NotificationDisplayType::StickyBalloon) => notification.sticky(true),
+        Some(NotificationDisplayType::ToolWindow | NotificationDisplayType::None) => return,
+        None => notification,
+    };
     let balloon = notification.balloon(key, cx);
     window.push_notification(balloon, cx);
 }
@@ -408,19 +543,37 @@ pub fn notify_with_balloon(
     balloon: Balloon,
     cx: &mut App,
 ) {
-    record(window, &notification, cx);
+    let display = display_override(notification.group.as_ref(), cx);
+    record(window, &notification, display, cx);
+    let balloon = match display {
+        Some(NotificationDisplayType::Balloon) => balloon.autohide(true),
+        Some(NotificationDisplayType::StickyBalloon) => balloon.autohide(false),
+        Some(NotificationDisplayType::ToolWindow | NotificationDisplayType::None) => return,
+        None => balloon,
+    };
     window.push_notification(balloon, cx);
 }
 
 /// Records `notification` in the window's center, if the window has a
 /// workspace; returns a key unique among its balloons.
-fn record(window: &Window, notification: &Notification, cx: &mut App) -> SharedString {
+fn record(
+    window: &Window,
+    notification: &Notification,
+    display: Option<NotificationDisplayType>,
+    cx: &mut App,
+) -> SharedString {
     struct Unrecorded(u64);
     impl gpui_kit::Global for Unrecorded {}
     match Workspace::for_window(window, cx) {
         Some(workspace) => {
             let center = workspace.read(cx).notifications().clone();
-            let id = center.update(cx, |center, cx| center.add(notification.clone(), cx));
+            let id = center.update(cx, |center, cx| {
+                let id = center.add(notification.clone(), cx);
+                if display == Some(NotificationDisplayType::None) {
+                    center.mark_read(id, cx);
+                }
+                id
+            });
             format!("notification-{}", id.0).into()
         }
         None => {

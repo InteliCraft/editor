@@ -49,6 +49,80 @@ pub enum ProxySetting {
     /// This proxy URL, such as `http://proxy:3128` or
     /// `socks5://user:pass@host:1080`.
     Manual(String),
+    /// A proxy URL and the hosts reached without it (`localhost`,
+    /// `*.domain.com`, `192.168.*`): Settings › HTTP Proxy's "Manual proxy
+    /// configuration".
+    ManualExcept {
+        /// The proxy URL.
+        url: String,
+        /// "No proxy for:".
+        no_proxy: Vec<String>,
+    },
+}
+
+impl ProxySetting {
+    /// The proxy URL a request to `host` goes through, `None` for a direct
+    /// connection; [`Self::Environment`] reads the environment.
+    pub fn proxy_url_for(&self, host: &str) -> Option<String> {
+        match self {
+            Self::Direct => None,
+            Self::Environment => ureq::Proxy::try_from_env()
+                .filter(|proxy| {
+                    Uri::try_from(format!("https://{host}/"))
+                        .map(|uri| !proxy.is_no_proxy(&uri))
+                        .unwrap_or(true)
+                })
+                .map(|proxy| proxy.uri().to_string()),
+            Self::Manual(url) => Some(url.clone()),
+            Self::ManualExcept { url, no_proxy } => {
+                (!no_proxy.iter().any(|pattern| host_matches(pattern, host))).then(|| url.clone())
+            }
+        }
+    }
+}
+
+/// Whether `host` is one of IntelliJ's "No proxy for" patterns: `*`
+/// matches any run of characters (`*.domain.com`, `192.168.*`), and a
+/// leading dot or a bare domain also covers its subdomains.
+fn host_matches(pattern: &str, host: &str) -> bool {
+    let pattern = pattern.trim().to_ascii_lowercase();
+    let host = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    if pattern.is_empty() {
+        return false;
+    }
+    if !pattern.contains('*') {
+        let bare = pattern.trim_start_matches('.');
+        return host == bare || host.ends_with(&format!(".{bare}"));
+    }
+    let parts: Vec<&str> = pattern.split('*').collect();
+    let mut rest = host.as_str();
+    for (index, part) in parts.iter().enumerate() {
+        if index == 0 {
+            match rest.strip_prefix(part) {
+                Some(after) => rest = after,
+                None => return false,
+            }
+        } else if index == parts.len() - 1 {
+            return rest.ends_with(part);
+        } else {
+            match rest.find(part) {
+                Some(at) => rest = &rest[at + part.len()..],
+                None => return false,
+            }
+        }
+    }
+    rest.is_empty()
+}
+
+/// The proxy URL a marketplace request to `url` goes through under the
+/// installed resolver: what Settings › HTTP Proxy gives the HTTP agent.
+pub fn proxy_url_for(url: &str) -> Option<String> {
+    let uri = Uri::try_from(url).ok()?;
+    let host = uri.host()?;
+    if is_loopback(host.trim_matches(['[', ']'])) {
+        return None;
+    }
+    current_proxy_setting().proxy_url_for(host)
 }
 
 type ProxyResolver = Arc<dyn Fn() -> ProxySetting + Send + Sync>;
@@ -403,14 +477,17 @@ impl MarketplaceClient {
         } else {
             self.proxy.clone().unwrap_or_else(current_proxy_setting)
         };
-        let proxy =
-            match setting {
-                ProxySetting::Environment => ureq::Proxy::try_from_env(),
-                ProxySetting::Direct => None,
-                ProxySetting::Manual(url) => Some(ureq::Proxy::new(&url).map_err(|error| {
+        let host = uri.host().unwrap_or_default();
+        let proxy = match setting {
+            ProxySetting::Environment => ureq::Proxy::try_from_env(),
+            ProxySetting::Direct => None,
+            manual => match manual.proxy_url_for(host) {
+                Some(url) => Some(ureq::Proxy::new(&url).map_err(|error| {
                     MarketplaceError::Network(format!("bad proxy {url}: {error}"))
                 })?),
-            };
+                None => None,
+            },
+        };
         let config = ureq::Agent::config_builder()
             .max_redirects(0)
             .http_status_as_error(false)
@@ -475,6 +552,30 @@ fn resolve_location(base: &Uri, location: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn manual_proxy_skips_the_no_proxy_hosts() {
+        let setting = super::ProxySetting::ManualExcept {
+            url: "http://proxy.local:3128".into(),
+            no_proxy: vec![
+                "*.corp.example".into(),
+                "192.168.*".into(),
+                "intranet".into(),
+            ],
+        };
+        let via = |host: &str| setting.proxy_url_for(host);
+        assert_eq!(
+            via("github.com").as_deref(),
+            Some("http://proxy.local:3128")
+        );
+        assert_eq!(via("git.corp.example"), None);
+        assert_eq!(via("192.168.1.4"), None);
+        assert_eq!(via("docs.intranet"), None);
+        assert_eq!(
+            super::ProxySetting::Direct.proxy_url_for("github.com"),
+            None
+        );
+    }
+
     use super::*;
 
     #[test]

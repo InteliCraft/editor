@@ -525,3 +525,174 @@ fn ctrl_d_duplicates_the_caret_line(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(text_of(&editor, cx), "a\na\nb\n");
 }
+
+/// Settings › Editor › General: what a save does to the text, the smart
+/// Home key, soft wraps and the caret blink.
+mod editor_options {
+    use super::*;
+    use editor::{EditorOptions, StripTrailingSpaces};
+
+    fn set(cx: &mut VisualTestContext, change: impl FnOnce(&mut EditorOptions)) {
+        cx.update(|_, cx| {
+            let mut options = EditorOptions::get(cx);
+            change(&mut options);
+            editor::set_editor_options(options, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn type_at(editor: &Entity<FileEditor>, offset: usize, text: &str, cx: &mut VisualTestContext) {
+        let state = editor.read_with(cx, |editor, _| editor.editor_state().clone());
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_selected_range(offset..offset, cx);
+                state.insert(text, window, cx);
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn save_strips_trailing_spaces_of_modified_lines_and_adds_a_line_feed(cx: &mut TestAppContext) {
+        setup(cx);
+        let dir = scratch_dir("strip");
+        let path = dir.join("notes.rs");
+        std::fs::write(&path, "keep  \nedit\nlast").unwrap();
+        let open_path = path.clone();
+        let (editor, cx) =
+            cx.add_window_view(move |window, cx| FileEditor::open(open_path, window, cx));
+        cx.run_until_parked();
+        set(cx, |options| {
+            options.strip_trailing_spaces = StripTrailingSpaces::Modified;
+            options.keep_trailing_spaces_on_caret_line = false;
+            options.ensure_line_feed = true;
+        });
+        // "edit" becomes "edited   ".
+        type_at(&editor, 11, "ed   ", cx);
+        let save = editor.update(cx, |editor, cx| editor.save(cx));
+        cx.run_until_parked();
+        drop(save);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "keep  \nedited\nlast\n",
+            "only the modified line is stripped"
+        );
+        // The editor shows what was saved.
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(
+                editor.editor_state().read(cx).text().to_string(),
+                "keep  \nedited\nlast\n"
+            );
+            assert!(!editor.is_dirty());
+        });
+
+        set(cx, |options| {
+            options.strip_trailing_spaces = StripTrailingSpaces::All;
+        });
+        type_at(&editor, 0, "x", cx);
+        let save = editor.update(cx, |editor, cx| editor.save(cx));
+        cx.run_until_parked();
+        drop(save);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "xkeep\nedited\nlast\n"
+        );
+
+        set(cx, |options| {
+            options.strip_trailing_spaces = StripTrailingSpaces::None;
+        });
+        type_at(&editor, 0, "  ", cx);
+        type_at(&editor, 7, "  ", cx);
+        let save = editor.update(cx, |editor, cx| editor.save(cx));
+        cx.run_until_parked();
+        drop(save);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "  xkeep  \nedited\nlast\n"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[gpui_kit::test]
+    fn home_goes_to_the_indent_first_when_smart_home_is_on(cx: &mut TestAppContext) {
+        setup(cx);
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            FileEditor::from_text(
+                Some("main.rs".into()),
+                "fn f() {\n    let a;\n}\n",
+                window,
+                cx,
+            )
+        });
+        draw(cx);
+        cx.update(|window, cx| {
+            let focus = editor.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        let cursor = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, cx| editor.editor_state().read(cx).cursor())
+        };
+        editor.update(cx, |editor, cx| editor.select(17..17, cx));
+        cx.simulate_keystrokes("home");
+        assert_eq!(cursor(cx), 13, "to the first non-whitespace character");
+        cx.simulate_keystrokes("home");
+        assert_eq!(cursor(cx), 9, "then to the line start");
+
+        set(cx, |options| options.smart_home = false);
+        editor.update(cx, |editor, cx| editor.select(17..17, cx));
+        cx.simulate_keystrokes("home");
+        assert_eq!(cursor(cx), 9, "plain Home goes to the line start");
+    }
+
+    #[gpui_kit::test]
+    fn soft_wraps_and_caret_blinking_follow_the_options(cx: &mut TestAppContext) {
+        setup(cx);
+        let (markdown, cx) = cx.add_window_view(|window, cx| {
+            FileEditor::from_text(Some("README.md".into()), "# Read me\n", window, cx)
+        });
+        let rust = cx.update(|window, cx| {
+            gpui_kit::AppContext::new(cx, |cx| {
+                FileEditor::from_text(Some("main.rs".into()), "fn main() {}\n", window, cx)
+            })
+        });
+        markdown.read_with(cx, |editor, _| assert!(editor.is_soft_wrapped()));
+        rust.read_with(cx, |editor, _| assert!(!editor.is_soft_wrapped()));
+
+        set(cx, |options| {
+            options.soft_wrap_files = "*.rs".into();
+            options.caret_blinking = false;
+        });
+        markdown.read_with(cx, |editor, cx| {
+            assert!(!editor.is_soft_wrapped());
+            assert!(editor.caret_blink_period(cx).is_zero());
+        });
+        rust.read_with(cx, |editor, _| assert!(editor.is_soft_wrapped()));
+
+        set(cx, |options| {
+            options.caret_blinking = true;
+            options.caret_blink_period_ms = 800;
+            options.soft_wraps = false;
+        });
+        rust.read_with(cx, |editor, cx| {
+            assert!(!editor.is_soft_wrapped());
+            assert_eq!(editor.caret_blink_period(cx).as_millis(), 800);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_editor_font_follows_the_options(cx: &mut TestAppContext) {
+        setup(cx);
+        let (_editor, cx) = cx.add_window_view(|window, cx| {
+            FileEditor::from_text(Some("main.rs".into()), "fn main() {}\n", window, cx)
+        });
+        let before = cx.update(|_, cx| editor::EditorMetrics::resolve(cx).font_size());
+        set(cx, |options| {
+            options.font_size = 20.0;
+            options.font_family = "Fira Code".into();
+        });
+        cx.update(|_, cx| {
+            let metrics = editor::EditorMetrics::resolve(cx);
+            assert!(metrics.font_size() > before);
+            assert_eq!(metrics.family(), "Fira Code");
+        });
+    }
+}

@@ -13,7 +13,7 @@ use gpui_kit::{
     MouseButton, ParentElement as _, Pixels, RenderOnce, ScrollStrategy, SharedString, Styled as _,
     StyledText, UniformListScrollHandle, WeakEntity, Window, div, uniform_list,
 };
-use ij_assets::{EDITOR_FONT_FAMILY, IconKey, IconSize, IjIcon, icons};
+use ij_assets::{IconKey, IconSize, IjIcon, icons};
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_radius};
 use ij_ui::JbPopup;
 use lsp_types::{CompletionItem, CompletionItemKind};
@@ -391,7 +391,7 @@ impl RenderOnce for LookupView {
         // most characters (`LookupCellRenderer.calculateWidth`, with a "W"
         // between the name and the type text).
         let text_system = window.text_system();
-        let font_id = text_system.resolve_font(&EditorMetrics::font());
+        let font_id = text_system.resolve_font(&self.metrics.font());
         let advance = text_system.layout_width(font_id, font_size, 'W');
         let name = self
             .rows
@@ -439,7 +439,7 @@ impl RenderOnce for LookupView {
                 .w(width)
                 .bg(tokens.background())
                 .text_color(tokens.foreground())
-                .font_family(EDITOR_FONT_FAMILY)
+                .font_family(self.metrics.family())
                 .text_size(font_size)
                 .child(
                     div()

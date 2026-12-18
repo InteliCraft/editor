@@ -76,8 +76,8 @@ pub mod tokens;
 pub mod value;
 
 pub use active::{
-    ActiveIjTheme, IjTheme, IjThemeKind, IjThemes, ij_px, ij_px_f, ij_radius, init, scale,
-    set_active, set_density, themes,
+    ActiveIjTheme, IjTheme, IjThemeKind, IjThemes, editor_scheme_names, ij_px, ij_px_f, ij_radius,
+    init, scale, set_active, set_density, set_editor_scheme, themes,
 };
 pub use loader::{ResolvedTheme, ThemeLoader, UnresolvedColor, UnresolvedSite};
 pub use scheme::{EditorColorScheme, EffectType, SchemeLoader, TextAttributes};

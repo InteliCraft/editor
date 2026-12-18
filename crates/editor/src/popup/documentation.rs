@@ -12,7 +12,7 @@ use gpui_kit::{
     RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, TextRun,
     Window, div, rems,
 };
-use ij_assets::{EDITOR_FONT_FAMILY, UI_FONT_FAMILY};
+use ij_assets::UI_FONT_FAMILY;
 use ij_theme::{ActiveIjTheme as _, ij_px};
 use ij_ui::JbPopup;
 use lsp_types::{Hover, HoverContents, MarkedString};
@@ -152,7 +152,7 @@ impl DocumentationView {
     fn width(&self, window: &Window, cx: &App) -> Pixels {
         let tokens = *cx.ij_tokens().documentation();
         let text_system = window.text_system();
-        let code_font = text_system.resolve_font(&EditorMetrics::font());
+        let code_font = text_system.resolve_font(&self.metrics.font());
         let advance = text_system.layout_width(code_font, self.metrics.font_size(), 'W');
         let code = self
             .content
@@ -202,7 +202,7 @@ impl RenderOnce for DocumentationView {
             div()
                 .px(inner)
                 .py(space)
-                .font_family(EDITOR_FONT_FAMILY)
+                .font_family(self.metrics.family())
                 .text_size(self.metrics.font_size())
                 .whitespace_normal()
                 .child(highlighted(language, code, &self.look))

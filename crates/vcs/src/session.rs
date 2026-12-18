@@ -300,6 +300,11 @@ impl VcsSession {
                 };
                 let key = SharedString::from(format!("vcs-{title}"));
                 let message = (!text.is_empty()).then(|| SharedString::from(last_lines(&text)));
+                let group = if error {
+                    workspace::notification_group_ids::VCS_IMPORTANT
+                } else {
+                    workspace::notification_group_ids::VCS_NOTIFICATIONS
+                };
                 let record = if error {
                     workspace::Notification::error(
                         title.clone(),
@@ -310,7 +315,8 @@ impl VcsSession {
                         title.clone(),
                         message.clone().unwrap_or_default(),
                     )
-                };
+                }
+                .with_group(group);
                 let balloon = crate::widgets::balloon(key, title, message, error, cx);
                 workspace::notify_with_balloon(window, record, balloon, cx);
             }
@@ -370,7 +376,8 @@ impl VcsSession {
                         let message = format!("{error:#}");
                         workspace::notify(
                             window,
-                            workspace::Notification::error("Annotate failed", message),
+                            workspace::Notification::error("Annotate failed", message)
+                                .with_group(workspace::notification_group_ids::VCS_IMPORTANT),
                             cx,
                         );
                     }

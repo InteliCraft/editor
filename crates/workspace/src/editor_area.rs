@@ -184,6 +184,7 @@ fn render_tab_strip(
             .active(focused)
             .modified(item.is_modified(cx))
             .when_some(item.tab_title_color(cx), EditorTab::name_color)
+            .when_some(item.tab_background(cx), EditorTab::file_color)
             .when_some(item.tab_icon(cx), EditorTab::icon)
             .on_click({
                 let group = group.clone();

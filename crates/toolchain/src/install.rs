@@ -97,15 +97,54 @@ pub fn install(tool: &Tool, root: &Path) -> Result<PathBuf> {
     Ok(dest)
 }
 
+/// How tool downloads reach the network: Settings › HTTP Proxy.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum DownloadProxy {
+    /// curl's own handling of `HTTPS_PROXY`, `NO_PROXY` and the rest.
+    #[default]
+    Environment,
+    /// No proxy, whatever the environment says.
+    Direct,
+    /// This proxy URL, except for the `no_proxy` hosts.
+    Manual { url: String, no_proxy: Vec<String> },
+}
+
+static DOWNLOAD_PROXY: std::sync::RwLock<Option<DownloadProxy>> = std::sync::RwLock::new(None);
+
+/// Sets the proxy of tool downloads.
+pub fn set_download_proxy(proxy: DownloadProxy) {
+    *DOWNLOAD_PROXY
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = Some(proxy);
+}
+
+/// The curl options for the download proxy in effect.
+pub fn curl_proxy_args() -> Vec<String> {
+    let proxy = DOWNLOAD_PROXY
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+        .unwrap_or_default();
+    match proxy {
+        DownloadProxy::Environment => Vec::new(),
+        // An empty `--proxy` turns off the environment's proxy.
+        DownloadProxy::Direct => vec!["--proxy".into(), String::new()],
+        DownloadProxy::Manual { url, no_proxy } => {
+            let mut args = vec!["--proxy".into(), url];
+            if !no_proxy.is_empty() {
+                args.push("--noproxy".into());
+                args.push(no_proxy.join(","));
+            }
+            args
+        }
+    }
+}
+
 fn fetch(url: &str, to: &Path) -> Result<()> {
     let status = Command::new("curl")
-        .args([
-            "--fail",
-            "--location",
-            "--silent",
-            "--show-error",
-            "--output",
-        ])
+        .args(["--fail", "--location", "--silent", "--show-error"])
+        .args(curl_proxy_args())
+        .arg("--output")
         .arg(to)
         .arg(url)
         .status()

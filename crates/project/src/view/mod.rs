@@ -101,6 +101,10 @@ impl ProjectView {
             cx.observe_global::<crate::FileStatuses>(|this, cx| {
                 this.tree.update(cx, |tree, cx| tree.refresh(cx));
             }),
+            // Settings › File Colors.
+            cx.observe_global::<crate::FileColors>(|this, cx| {
+                this.tree.update(cx, |tree, cx| tree.refresh(cx));
+            }),
             cx.observe(&project, |this, project, cx| {
                 // A rename in the metadata changes the root label.
                 let name = project.read(cx).name().clone();

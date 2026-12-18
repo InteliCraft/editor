@@ -170,6 +170,26 @@ impl CommitView {
         let message = cx.new(|cx| TextareaState::new(window, cx).placeholder("Commit Message"));
         let shelf = cx.new(|cx| crate::ShelfView::new(repository.clone(), cx));
         let subscriptions = vec![
+            // "Wrap when typing reaches right margin".
+            cx.subscribe_in(
+                &message,
+                window,
+                |_, message, event: &gpui_kit::component::input::InputEvent, window, cx| {
+                    if !matches!(event, gpui_kit::component::input::InputEvent::Change) {
+                        return;
+                    }
+                    let rules = crate::CommitMessageRules::get(cx);
+                    let text = message.read(cx).value().to_string();
+                    let Some(wrapped) = rules.wrap(&text) else {
+                        return;
+                    };
+                    message.update(cx, |message, cx| {
+                        let cursor = message.cursor();
+                        message.set_value(wrapped, window, cx);
+                        message.set_selected_range(cursor..cursor, cx);
+                    });
+                },
+            ),
             cx.subscribe_in(&repository, window, Self::on_repository_event),
             cx.observe(&shelf, |this, shelf, cx| {
                 // The Shelf tab goes away with the last shelved list.
@@ -501,8 +521,39 @@ impl CommitView {
     }
 
     /// Commits the checked files with the message; with `push`, pushes
-    /// after a successful commit. Problems are reported in a balloon.
+    /// after a successful commit. Problems are reported in a balloon. A
+    /// message that breaks the commit message inspections of Settings ›
+    /// Commit asks first, with Commit Anyway.
     pub fn commit(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let message = self.message.read(cx).value().to_string();
+        let problems = crate::CommitMessageRules::get(cx).problems(&message);
+        if problems.is_empty() || message.trim().is_empty() {
+            self.commit_now(push, window, cx);
+            return;
+        }
+        let view = cx.entity().downgrade();
+        let description: SharedString = problems.join("\n").into();
+        let ok_text = if self.amend {
+            "Amend Commit Anyway"
+        } else {
+            "Commit Anyway"
+        };
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let view = view.clone();
+            alert
+                .title("Commit Message Has Problems")
+                .description(description.clone())
+                .ok_text(ok_text)
+                .show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    let _ = view.update(cx, |view, cx| view.commit_now(push, window, cx));
+                    true
+                })
+        });
+    }
+
+    /// [`Self::commit`] without the message inspections.
+    pub fn commit_now(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
         let message = self.message.read(cx).value().to_string();
         let changes: Vec<FileChange> = self
             .repository

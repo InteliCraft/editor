@@ -15,6 +15,8 @@ pub mod js;
 mod pinned;
 mod resolve;
 
-pub use install::{host_platform, install, sha256_of};
+pub use install::{
+    DownloadProxy, curl_proxy_args, host_platform, install, set_download_proxy, sha256_of,
+};
 pub use pinned::{Archive, Download, Source, TOOLS, Tool, tool};
 pub use resolve::{Resolved, ToolDirs, find_on_path};

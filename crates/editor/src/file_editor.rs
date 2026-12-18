@@ -11,7 +11,7 @@ use anyhow::{Context as _, Result, anyhow};
 use gpui_kit::base::input::{
     Diagnostic, DiagnosticSeverity, Editor, EditorState, Escape, FoldPlaceholderRenderer,
     GutterColumn, GutterDecoration, GutterDecorationCollection, IndentInline, InputEditsEvent,
-    InputEvent, InputHitArea, LineDecorationCollection, OverviewRulerDecoration,
+    InputEvent, InputHitArea, LineDecorationCollection, MoveHome, OverviewRulerDecoration,
     OverviewRulerDecorationCollection, OverviewRulerLane, RangeDecoration,
     RangeDecorationCollection, RangeDecorationStyle, Rope, RopeExt as _, TabSize, TextDecoration,
     TextDecorationCollection, ToggleCodeActions, Undo,
@@ -26,7 +26,7 @@ use gpui_kit::{
     ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription, Task, Window,
     canvas, div, fill, point, size,
 };
-use ij_assets::{EDITOR_FONT_FAMILY, IconKey, IjIcon};
+use ij_assets::{IconKey, IjIcon};
 use ij_theme::{ActiveIjTheme as _, ij_px};
 use lang_api::{DocumentId, LanguageConfig, SharedLanguageService};
 use lang_lsp::EditorLspAttachment;
@@ -197,6 +197,8 @@ pub struct FileEditor {
     change_gutter: GutterDecorationCollection,
     change_ruler: OverviewRulerDecorationCollection,
     caret_blink: Entity<CaretBlink>,
+    /// Whether the text is soft-wrapped (Settings › Editor › General).
+    soft_wrap: bool,
     popups: Entity<EditorPopups>,
     /// The intention light bulb: its row and icon.
     bulb: Option<(usize, IconKey)>,
@@ -314,6 +316,8 @@ impl FileEditor {
         let annotated = Rc::new(std::cell::Cell::new(false));
         let grammar = languages::grammar_for(language.as_ref()).to_owned();
         let tab_size = cx.ij_tokens().code_editor().tab_size().max(1) as usize;
+        let options = crate::EditorOptions::get(cx);
+        let soft_wrap = options.soft_wraps(path.as_deref());
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
                 .language(grammar)
@@ -322,7 +326,7 @@ impl FileEditor {
                 // The editor paints IntelliJ's indent guides itself
                 // (`indent_guides_overlay`).
                 .indent_guides(false)
-                .soft_wrap(false)
+                .soft_wrap(soft_wrap)
                 .show_whitespaces(false)
                 .active_line_only_when_focused(false)
                 .tab_size(TabSize {
@@ -383,11 +387,7 @@ impl FileEditor {
         let breakpoint_rows = BreakpointRows::default();
         let debug = DebugMarks::default();
         let editor_tokens = *cx.ij_tokens().code_editor();
-        let caret_blink = cx.new(|_| {
-            CaretBlink::new(Duration::from_millis(
-                editor_tokens.caret_blink_period_ms().max(0) as u64,
-            ))
-        });
+        let caret_blink = cx.new(|_| CaretBlink::new(options.blink_period()));
         let popups = new_popups(
             Duration::from_millis(editor_tokens.tooltip_delay_ms().max(0) as u64),
             cx,
@@ -459,6 +459,9 @@ impl FileEditor {
                 }
             }),
             cx.observe_global::<Theme>(|this, cx| this.sync_look(cx)),
+            cx.observe_global_in::<crate::EditorOptions>(window, |this, window, cx| {
+                this.sync_options(window, cx)
+            }),
             cx.observe(&caret_blink, |_, _, cx| cx.notify()),
             cx.observe(&popups, |_, _, cx| cx.notify()),
             cx.on_focus(&focus, window, |this, _, cx| {
@@ -499,6 +502,7 @@ impl FileEditor {
             change_gutter,
             change_ruler,
             caret_blink,
+            soft_wrap,
             popups,
             bulb: None,
             probed_caret: None,
@@ -545,6 +549,17 @@ impl FileEditor {
             }
         }
         cx.notify();
+    }
+
+    /// Whether the text is soft-wrapped: Settings › Editor › General ›
+    /// Soft Wraps, by file name.
+    pub fn is_soft_wrapped(&self) -> bool {
+        self.soft_wrap
+    }
+
+    /// How often the caret blinks; zero when it does not.
+    pub fn caret_blink_period(&self, cx: &App) -> Duration {
+        self.caret_blink.read(cx).period()
     }
 
     /// The engine state: text, selections, folding, LSP providers.
@@ -860,8 +875,71 @@ impl FileEditor {
         self.write_to_disk(cx)
     }
 
-    /// Writes the text to the file without the Actions on Save.
+    /// Writes the text to the file without the Actions on Save, after the
+    /// On Save clean-up of Settings › Editor › General (trailing spaces,
+    /// trailing blank lines, the final line break), applied in the editor
+    /// as an undoable edit.
     fn write_to_disk(&mut self, cx: &mut Context<Self>) -> Task<Result<()>> {
+        if self.path.is_none() {
+            return Task::ready(Err(anyhow!("the buffer has no file")));
+        }
+        let Some(cleaned) = self.cleaned_text(cx) else {
+            return self.write_now(cx);
+        };
+        let window = self.window;
+        cx.spawn(async move |this, cx| {
+            let applied = cx.update_window(window, |_, window, cx| {
+                this.update(cx, |this, cx| this.replace_all(cleaned, window, cx))
+            });
+            if !matches!(applied, Ok(Ok(()))) {
+                log::debug!("cannot apply the save clean-up: the window is gone");
+            }
+            this.update(cx, |this, cx| this.write_now(cx))?.await
+        })
+    }
+
+    /// The text the On Save options make of the current one, if it differs.
+    pub(crate) fn cleaned_text(&self, cx: &App) -> Option<String> {
+        let options = crate::EditorOptions::get(cx);
+        let state = self.state.read(cx);
+        let text = state.text().to_string();
+        let modified = if options.strip_trailing_spaces == crate::StripTrailingSpaces::Modified {
+            modified_ranges(&self.saved_text.to_string(), &text)
+        } else {
+            Vec::new()
+        };
+        crate::clean_up_on_save(&text, &options, &modified, Some(state.cursor()))
+    }
+
+    /// Replaces the whole text as one undo step, keeping the caret's line
+    /// and column where they still exist.
+    fn replace_all(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (old, cursor) = {
+            let state = self.state.read(cx);
+            (state.text().to_string(), state.cursor())
+        };
+        let caret = cursor.min(old.len());
+        let line = old[..caret].matches('\n').count();
+        let column = caret - old[..caret].rfind('\n').map_or(0, |ix| ix + 1);
+        let start = text
+            .split_inclusive('\n')
+            .take(line)
+            .map(str::len)
+            .sum::<usize>()
+            .min(text.len());
+        let end = text[start..].find('\n').map_or(text.len(), |ix| start + ix);
+        let mut target = (start + column).min(end);
+        while !text.is_char_boundary(target) {
+            target -= 1;
+        }
+        self.state.update(cx, |state, cx| {
+            state.set_selected_range(0..old.len(), cx);
+            state.replace(text, window, cx);
+            state.set_selected_range(target..target, cx);
+        });
+    }
+
+    fn write_now(&mut self, cx: &mut Context<Self>) -> Task<Result<()>> {
         let Some(path) = self.path.clone() else {
             return Task::ready(Err(anyhow!("the buffer has no file")));
         };
@@ -1219,6 +1297,36 @@ impl FileEditor {
         }
     }
 
+    /// Settings › Editor › General changed: soft wraps, the caret blink and
+    /// the font follow.
+    fn sync_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let options = crate::EditorOptions::get(cx);
+        let wrap = options.soft_wraps(self.path.as_deref());
+        self.soft_wrap = wrap;
+        self.state
+            .update(cx, |state, cx| state.set_soft_wrap(wrap, window, cx));
+        self.caret_blink
+            .update(cx, |blink, cx| blink.set_period(options.blink_period(), cx));
+        cx.notify();
+    }
+
+    /// Home with "Home moves caret to first non-whitespace character"
+    /// (`EditorActionUtil.moveCaretToLineStartIgnoringSoftWraps`): to the
+    /// indent, or from there to the line start. One caret only; several
+    /// carets keep the engine's Home.
+    fn on_home(&mut self, _: &MoveHome, _: &mut Window, cx: &mut Context<Self>) {
+        let options = crate::EditorOptions::get(cx);
+        let state = self.state.read(cx);
+        if !options.smart_home || state.selections().len() > 1 {
+            cx.propagate();
+            return;
+        }
+        let text = state.text().to_string();
+        let target = crate::smart_home_target(&text, state.cursor());
+        self.select(target..target, cx);
+        cx.stop_propagation();
+    }
+
     /// Escape also removes the highlights of Highlight Usages in File; it
     /// still reaches the engine.
     fn on_escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
@@ -1537,7 +1645,7 @@ impl FileEditor {
                     };
                     let gutter = state.line_number_width();
                     let text_system = window.text_system();
-                    let font_id = text_system.resolve_font(&EditorMetrics::font());
+                    let font_id = text_system.resolve_font(&metrics.font());
                     let advance = text_system.layout_width(font_id, metrics.font_size(), 'm');
                     // Column 0 is the text origin; the gutter covers anything
                     // scrolled under it.
@@ -1821,7 +1929,7 @@ impl Render for FileEditor {
             .overflow_hidden()
             .bg(self.look.background())
             .text_color(self.look.foreground())
-            .font_family(EDITOR_FONT_FAMILY)
+            .font_family(metrics.family())
             // IntelliJ draws JetBrains Mono without ligatures by default
             // (`FontPreferences.useLigatures`, false).
             .font_features(FontFeatures::disable_ligatures())
@@ -1832,6 +1940,7 @@ impl Render for FileEditor {
             .capture_action(cx.listener(Self::on_undo))
             .map(|this| self.insight_key_handlers(this, cx))
             .capture_action(cx.listener(Self::on_escape))
+            .capture_action(cx.listener(Self::on_home))
             .on_action(cx.listener(Self::on_run_action))
             .child(Editor::new(&self.state).with_line_number_renderer(line_numbers))
             .children(self.render_indent_guides(metrics, cx))
@@ -1917,4 +2026,25 @@ fn plugin_menu_items(group: &str, cx: &App) -> (Vec<MenuItem>, Vec<MenuItem>) {
         first.into_iter().map(|(id, _)| item(id)).collect(),
         rest.into_iter().map(|(id, _)| item(id)).collect(),
     )
+}
+
+/// The byte ranges of `current` that differ from `saved`, line by line: the
+/// "modified lines" of Remove trailing spaces on save.
+fn modified_ranges(saved: &str, current: &str) -> Vec<Range<usize>> {
+    let diff = similar::TextDiff::from_lines(saved, current);
+    let mut offsets = Vec::with_capacity(current.len() / 32 + 1);
+    let mut at = 0;
+    for line in current.split_inclusive('\n') {
+        offsets.push(at);
+        at += line.len();
+    }
+    offsets.push(at);
+    diff.ops()
+        .iter()
+        .filter(|op| !matches!(op.tag(), similar::DiffTag::Equal))
+        .map(|op| {
+            let lines = op.new_range();
+            offsets[lines.start.min(offsets.len() - 1)]..offsets[lines.end.min(offsets.len() - 1)]
+        })
+        .collect()
 }

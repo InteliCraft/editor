@@ -137,7 +137,7 @@ pub(crate) fn indent_guides_overlay(
             let gutter = state.line_number_width();
             let input = state.input_bounds();
             let text_system = window.text_system();
-            let font_id = text_system.resolve_font(&EditorMetrics::font());
+            let font_id = text_system.resolve_font(&metrics.font());
             let advance = text_system.layout_width(font_id, metrics.font_size(), 'm');
             let origin_x = text_bounds.origin.x + gutter;
             // The gutter covers what is scrolled under it.

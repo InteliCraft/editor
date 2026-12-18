@@ -374,7 +374,7 @@ fn layout_inline_values(
         return Vec::new();
     }
     let clip = Bounds::from_corners(point(text_left, input.top()), input.bottom_right());
-    let mut font = EditorMetrics::font();
+    let mut font = metrics.font();
     if look.italic {
         font.style = FontStyle::Italic;
     }

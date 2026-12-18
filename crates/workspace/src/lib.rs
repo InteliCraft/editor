@@ -45,9 +45,25 @@ pub use header::FrameButtons;
 pub use main_menu::{main_menu_actions, main_menu_groups};
 pub use notifications::{
     NOTIFICATIONS_TOOL_WINDOW, Notification, NotificationCenter, NotificationCenterEvent,
-    NotificationEntry, NotificationId, NotificationKind, NotificationLink, NotificationsView,
-    format_timestamp, notify, notify_with_balloon,
+    NotificationDisplayType, NotificationEntry, NotificationGroup, NotificationId,
+    NotificationKind, NotificationLink, NotificationsView, format_timestamp, notification_groups,
+    notify, notify_with_balloon, register_notification_group, set_notification_display_types,
 };
+/// The notification group ids Intelicraft registers.
+pub mod notification_group_ids {
+    /// "Plugin Updates": the marketplace found updates.
+    pub const PLUGIN_UPDATES: &str = "Plugin Updates";
+    /// "Plugin Notifications": what plugins show.
+    pub const PLUGINS: &str = "Plugin Notifications";
+    /// "Language Servers": a server is missing or a tool was installed.
+    pub const LANGUAGE_SERVERS: &str = "Language Servers";
+    /// "File Saving": a file could not be saved.
+    pub const FILE_SAVING: &str = "File Saving";
+    /// "Vcs Notifications": Git operations that worked.
+    pub const VCS_NOTIFICATIONS: &str = "Vcs Notifications";
+    /// "Vcs Important Messages": Git operations that failed.
+    pub const VCS_IMPORTANT: &str = "Vcs Important Messages";
+}
 pub use persistence::{LayoutStore, WorkspaceLayout};
 pub use status_bar::{StatusBarWidgetRegistry, StatusWidgetScope, TextStatusWidget, widget_ids};
 pub use tool_window::{

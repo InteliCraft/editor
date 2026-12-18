@@ -1021,6 +1021,27 @@ token_group! {
 }
 
 token_group! {
+    /// The File Colors palette (`FileColor.*`), the backgrounds Settings ›
+    /// File Colors gives a scope in the Project view and editor tabs.
+    FileColorTokens {
+        /// `FileColor.Yellow`, default `JBColor(0xFFFFE4, 0x494539)`.
+        yellow: IjColor,
+        /// `FileColor.Green`, default `JBColor(0xEFFAE7, 0x3D4B40)`.
+        green: IjColor,
+        /// `FileColor.Orange`, default `JBColor(0xF6E9DC, 0x4F4038)`.
+        orange: IjColor,
+        /// `FileColor.Rose`, default `JBColor(0xF2DCDA, 0x50383B)`.
+        rose: IjColor,
+        /// `FileColor.Violet`, default `JBColor(0xE6E0F1, 0x433D4F)`.
+        violet: IjColor,
+        /// `FileColor.Blue`, default `JBColor(0xEAF6FF, 0x3A4452)`.
+        blue: IjColor,
+        /// `FileColor.Gray`, default `JBColor(0xF5F5F5, 0x3C3F41)`.
+        gray: IjColor,
+    }
+}
+
+token_group! {
     /// Notification balloons and tool window notifications.
     NotificationTokens {
         /// `Notification.background`, default `JBColor(0xFFF8D1, 0x1D3857)`.
@@ -1681,6 +1702,7 @@ pub struct IjTokens {
     separator: SeparatorTokens,
     scrollbar: ScrollbarTokens,
     notification: NotificationTokens,
+    file_color: FileColorTokens,
     banner: BannerTokens,
     editor: EditorTokens,
     project_color: ProjectColorTokens,
@@ -1751,6 +1773,7 @@ impl IjTokens {
             separator: source.separator_tokens(),
             scrollbar: source.scrollbar_tokens(),
             notification: source.notification(),
+            file_color: source.file_color(),
             banner: source.banner(),
             editor: source.editor(),
             project_color: source.project_color(),
@@ -1819,6 +1842,8 @@ impl IjTokens {
         scrollbar: ScrollbarTokens,
         /// Notifications.
         notification: NotificationTokens,
+        /// The File Colors palette.
+        file_color: FileColorTokens,
         /// Inline banners.
         banner: BannerTokens,
         /// The editor area.
@@ -2534,6 +2559,18 @@ impl Source<'_> {
                 0x1A80_8080,
                 0x1A80_8080,
             ),
+        }
+    }
+
+    fn file_color(&self) -> FileColorTokens {
+        FileColorTokens {
+            yellow: self.color(&["FileColor.Yellow"], self.pick(0xFFFFE4, 0x494539)),
+            green: self.color(&["FileColor.Green"], self.pick(0xEFFAE7, 0x3D4B40)),
+            orange: self.color(&["FileColor.Orange"], self.pick(0xF6E9DC, 0x4F4038)),
+            rose: self.color(&["FileColor.Rose"], self.pick(0xF2DCDA, 0x50383B)),
+            violet: self.color(&["FileColor.Violet"], self.pick(0xE6E0F1, 0x433D4F)),
+            blue: self.color(&["FileColor.Blue"], self.pick(0xEAF6FF, 0x3A4452)),
+            gray: self.color(&["FileColor.Gray"], self.pick(0xF5F5F5, 0x3C3F41)),
         }
     }
 

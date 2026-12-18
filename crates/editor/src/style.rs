@@ -353,6 +353,7 @@ impl EditorLook {
         lane: LineNumberLane,
     ) -> LineNumbers {
         LineNumbers {
+            family: metrics.family,
             font_size: metrics.line_number_font_size,
             min_width: metrics.line_number_min_width,
             line_count,
@@ -378,6 +379,7 @@ impl EditorLook {
 /// the nominal size.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EditorMetrics {
+    family: &'static str,
     nominal_font_size: Pixels,
     font_size: Pixels,
     line_number_font_size: Pixels,
@@ -390,9 +392,9 @@ pub struct EditorMetrics {
 
 /// `size` adjusted so that the editor font's advance is a whole number of
 /// pixels, as Java's `FontMetrics.charWidth` rounds it.
-fn whole_advance_size(size: Pixels, cx: &App) -> Pixels {
+fn whole_advance_size(family: &'static str, size: Pixels, cx: &App) -> Pixels {
     let text_system = cx.text_system();
-    let font_id = text_system.resolve_font(&EditorMetrics::font());
+    let font_id = text_system.resolve_font(&gpui_kit::font(family));
     let advance = text_system.layout_width(font_id, size, 'm').as_f32();
     let whole = advance.round();
     if advance <= 0. || whole <= 0. {
@@ -413,16 +415,19 @@ impl EditorMetrics {
     /// Reads the editor tokens.
     pub fn resolve(cx: &App) -> Self {
         let tokens = cx.ij_tokens().code_editor();
-        let nominal = ij_px(tokens.font_size(), cx);
-        let line_numbers = ij_px(
-            tokens.font_size() + tokens.line_number_font_size_delta(),
-            cx,
-        );
+        // Settings › Editor › Font, when set; else the theme's defaults.
+        let options = cx.try_global::<crate::EditorOptions>();
+        let family = options.map_or(EDITOR_FONT_FAMILY, |options| options.family());
+        let size = options.map_or(tokens.font_size() as f32, |options| options.font_size);
+        let nominal = ij_theme::ij_px_f(size, cx);
+        let line_numbers =
+            ij_theme::ij_px_f(size + tokens.line_number_font_size_delta() as f32, cx);
         Self {
+            family,
             nominal_font_size: nominal,
-            font_size: whole_advance_size(nominal, cx),
-            line_number_font_size: whole_advance_size(line_numbers, cx),
-            line_spacing: tokens.line_spacing(),
+            font_size: whole_advance_size(family, nominal, cx),
+            line_number_font_size: whole_advance_size(family, line_numbers, cx),
+            line_spacing: options.map_or(tokens.line_spacing(), |options| options.line_spacing),
             // The engine's icon and fold columns stand for the line marker
             // and folding areas; the gaps of `createNewUILayout` around them
             // (after the line numbers, after the icons, at the gutter's end)
@@ -455,8 +460,13 @@ impl EditorMetrics {
     }
 
     /// The editor font.
-    pub fn font() -> Font {
-        gpui_kit::font(EDITOR_FONT_FAMILY)
+    pub fn font(&self) -> Font {
+        gpui_kit::font(self.family)
+    }
+
+    /// The editor font family.
+    pub fn family(&self) -> &'static str {
+        self.family
     }
 
     /// The width of a VCS change bar.
@@ -474,7 +484,7 @@ impl EditorMetrics {
     /// height without `fullLineHeightCursor`).
     pub fn font_height(&self, window: &Window) -> Pixels {
         let text_system = window.text_system();
-        let font_id = text_system.resolve_font(&Self::font());
+        let font_id = text_system.resolve_font(&self.font());
         // Measured runtime geometry, as in `line_height`.
         gpui_kit::px(java_font_height(
             text_system.ascent(font_id, self.nominal_font_size),
@@ -487,7 +497,7 @@ impl EditorMetrics {
     /// JetBrains Mono 13.
     pub fn line_height(&self, window: &Window) -> Pixels {
         let text_system = window.text_system();
-        let font_id = text_system.resolve_font(&Self::font());
+        let font_id = text_system.resolve_font(&self.font());
         let height = java_font_height(
             text_system.ascent(font_id, self.nominal_font_size),
             text_system.descent(font_id, self.nominal_font_size),
@@ -537,6 +547,7 @@ impl LineNumberLane {
 /// right-aligned, `LINE_NUMBERS_COLOR` with the caret row's number in
 /// `LINE_NUMBER_ON_CARET_ROW_COLOR`.
 pub struct LineNumbers {
+    family: &'static str,
     font_size: Pixels,
     /// The narrowest lane: room for a breakpoint.
     min_width: Pixels,
@@ -556,9 +567,9 @@ fn digits(number: usize) -> usize {
 }
 
 impl LineNumbers {
-    fn font(body_style: &TextStyle) -> Font {
+    fn font(&self, body_style: &TextStyle) -> Font {
         let mut font = body_style.font();
-        font.family = EDITOR_FONT_FAMILY.into();
+        font.family = self.family.into();
         font
     }
 }
@@ -573,7 +584,7 @@ impl EditorLineNumberRenderer for LineNumbers {
         if digit_count == 0 {
             return (Pixels::ZERO, self.gap);
         }
-        let font_id = window.text_system().resolve_font(&Self::font(body_style));
+        let font_id = window.text_system().resolve_font(&self.font(body_style));
         let width = "0123456789"
             .chars()
             .map(|digit| {
@@ -596,7 +607,7 @@ impl EditorLineNumberRenderer for LineNumbers {
         // Center both lines in the row, then move the numbers so their
         // baseline meets the text's.
         let text_system = window.text_system();
-        let font_id = text_system.resolve_font(&Self::font(body_style));
+        let font_id = text_system.resolve_font(&self.font(body_style));
         let body_size = body_style.font_size.to_pixels(window.rem_size());
         let metrics = |size: Pixels| {
             (
@@ -628,7 +639,7 @@ impl EditorLineNumberRenderer for LineNumbers {
         let covered = number.checked_sub(1).is_some_and(|row| (self.covered)(row));
         let run = TextRun {
             len: label.len(),
-            font: Self::font(body_style),
+            font: self.font(body_style),
             color: if covered { color.opacity(0.) } else { color },
             background_color: None,
             underline: None,

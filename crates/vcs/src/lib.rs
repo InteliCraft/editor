@@ -17,6 +17,7 @@ mod annotate;
 mod branch_dialog;
 mod branch_popup;
 mod change_popup;
+mod commit_message;
 mod commit_view;
 mod diff_view;
 pub mod git;
@@ -35,6 +36,7 @@ pub use annotate::{AnnotationColumns, color_sequence, format_annotation_date, gu
 pub use branch_dialog::{BranchDialog, BranchDialogKind};
 pub use branch_popup::{BranchAction, BranchPopup, PopupAction, PopupRow};
 pub use change_popup::ChangePopup;
+pub use commit_message::{CommitMessageRules, set_commit_message_rules};
 pub use commit_view::{
     ChangeGroup, ChangeNode, ChangeRow, CheckState, CommitTab, CommitView, CommitViewEvent,
 };
@@ -58,6 +60,19 @@ pub fn init(cx: &mut gpui_kit::App) {
         return;
     }
     cx.set_global(Initialized);
+    use workspace::{NotificationDisplayType, notification_group_ids as groups};
+    workspace::register_notification_group(
+        groups::VCS_NOTIFICATIONS,
+        "VCS Notifications",
+        NotificationDisplayType::Balloon,
+        cx,
+    );
+    workspace::register_notification_group(
+        groups::VCS_IMPORTANT,
+        "VCS Important Messages",
+        NotificationDisplayType::StickyBalloon,
+        cx,
+    );
     branch_popup::bind_keys(cx);
     log_view::bind_keys(cx);
     session::init(cx);

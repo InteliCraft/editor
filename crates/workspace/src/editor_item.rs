@@ -41,6 +41,12 @@ pub trait EditorItemView: Render + Focusable {
         None
     }
 
+    /// The tab background: the file color of the item's scope (Settings ›
+    /// File Colors). `None` keeps the tab's own.
+    fn tab_background(&self, cx: &App) -> Option<gpui_kit::Hsla> {
+        None
+    }
+
     /// The navigation path the status bar shows while the item is active,
     /// from the project root to the file (and symbol).
     fn breadcrumbs(&self, cx: &App) -> Vec<SharedString> {
@@ -72,6 +78,8 @@ pub trait EditorItem: 'static {
     fn is_modified(&self, cx: &App) -> bool;
     /// See [`EditorItemView::tab_title_color`].
     fn tab_title_color(&self, cx: &App) -> Option<gpui_kit::Hsla>;
+    /// See [`EditorItemView::tab_background`].
+    fn tab_background(&self, cx: &App) -> Option<gpui_kit::Hsla>;
     /// See [`EditorItemView::breadcrumbs`].
     fn breadcrumbs(&self, cx: &App) -> Vec<SharedString>;
     /// See [`EditorItemView::duplicate`].
@@ -99,6 +107,10 @@ impl<T: EditorItemView> EditorItem for Entity<T> {
 
     fn tab_title_color(&self, cx: &App) -> Option<gpui_kit::Hsla> {
         self.read(cx).tab_title_color(cx)
+    }
+
+    fn tab_background(&self, cx: &App) -> Option<gpui_kit::Hsla> {
+        self.read(cx).tab_background(cx)
     }
 
     fn breadcrumbs(&self, cx: &App) -> Vec<SharedString> {

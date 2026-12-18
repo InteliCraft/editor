@@ -224,7 +224,8 @@ impl PluginUiBridge {
         let notification = notification.clone();
         let result = window.update(cx, |_, window, cx| {
             let balloon = plugin_balloon(key, &notification, cx);
-            let record = crate::balloon::plugin_notification_record(&notification);
+            let record = crate::balloon::plugin_notification_record(&notification)
+                .with_group(workspace::notification_group_ids::PLUGINS);
             workspace::notify_with_balloon(window, record, balloon, cx);
         });
         if let Err(error) = result {
