@@ -119,6 +119,25 @@ pub(crate) fn prompt_for_project(cx: &mut App) {
     .detach();
 }
 
+/// New Project: there is no project wizard yet, so a new project is a
+/// folder the user picks or creates in the prompt; `then` opens it.
+pub(crate) fn prompt_for_new_project(cx: &mut App, then: impl FnOnce(PathBuf, &mut App) + 'static) {
+    let chosen = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some("Create".into()),
+    });
+    cx.spawn(async move |cx| {
+        if let Ok(Ok(Some(paths))) = chosen.await
+            && let Some(path) = paths.into_iter().next()
+        {
+            cx.update(|cx| then(path, cx));
+        }
+    })
+    .detach();
+}
+
 /// Opens the Home window (Intelicraft Home), a normal frame of the project
 /// window's size, as IntelliJ opens its Home. Choosing a project there opens
 /// its window and closes the Home window, as IntelliJ does.
@@ -164,24 +183,9 @@ fn on_welcome_event(welcome: AnyWindowHandle, event: &WelcomeEvent, cx: &mut App
         }
         // There is no project wizard yet: a new project is a folder the
         // user picks or creates in the prompt.
-        WelcomeEvent::NewProject => {
-            let chosen = cx.prompt_for_paths(PathPromptOptions {
-                files: false,
-                directories: true,
-                multiple: false,
-                prompt: Some("Create".into()),
-            });
-            cx.spawn(async move |cx| {
-                if let Ok(Ok(Some(paths))) = chosen.await
-                    && let Some(path) = paths.into_iter().next()
-                {
-                    cx.update(|cx| {
-                        on_welcome_event(welcome, &WelcomeEvent::OpenProject(path), cx);
-                    });
-                }
-            })
-            .detach();
-        }
+        WelcomeEvent::NewProject => prompt_for_new_project(cx, move |path, cx| {
+            on_welcome_event(welcome, &WelcomeEvent::OpenProject(path), cx);
+        }),
         // A file opens in a window for its folder.
         WelcomeEvent::OpenFile(path) => {
             let Some(folder) = path.parent().map(Path::to_path_buf) else {

@@ -25,6 +25,9 @@ use crate::popup;
 use crate::tests_view::{TestResultsEvent, TestResultsView, TestSelection};
 use crate::view::RunToolWindow;
 
+/// The name of Build Project's run tab.
+pub const BUILD_PROJECT: &str = "Build Project";
+
 /// The id of the Run tool window (`ToolWindowId.RUN`); `Alt+4` opens it.
 pub const RUN_TOOL_WINDOW: &str = "Run";
 
@@ -588,6 +591,25 @@ impl RunController {
         }
         self.show(window, cx);
         id
+    }
+
+    /// The configuration Build › Build Project runs: `cargo build` for a
+    /// Cargo project, none for other projects.
+    pub fn build_configuration(&self) -> Option<RunConfiguration> {
+        self.root.join("Cargo.toml").is_file().then(|| {
+            RunConfiguration::cargo(
+                BUILD_PROJECT,
+                crate::CargoSettings::new(crate::CargoCommand::Build),
+            )
+        })
+    }
+
+    /// Build › Build Project (`CompileDirty`): builds the project in a Run
+    /// tab, through the same executor as any run. Returns `None` when the
+    /// project has no build this can run.
+    pub fn build_project(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<RunId> {
+        let config = self.build_configuration()?;
+        Some(self.run(config, window, cx))
     }
 
     /// Shows a run of `config` whose process produced `output`, without

@@ -587,3 +587,67 @@ async fn a_jump_to_another_file_opens_it_and_back_returns(cx: &mut TestAppContex
     cx.run_until_parked();
     assert_eq!(place(cx), target);
 }
+
+#[gpui_kit::test]
+async fn about_opens_the_intelicraft_about_dialog(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    start(cx, options(&fixture));
+    let (window, _) = open(cx, &fixture.root).await;
+    win(cx, window, |window, cx| {
+        assert!(actions::run_action("About", window, cx));
+    });
+    cx.run_until_parked();
+    win(cx, window, |window, cx| {
+        assert!(window.has_active_dialog(cx), "About opened");
+    });
+    let text = intelicraft::about_text();
+    assert!(text.starts_with("Intelicraft "), "{text}");
+    assert!(!text.contains("JetBrains"), "{text}");
+}
+
+#[gpui_kit::test]
+async fn the_app_menu_commands_are_enabled(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    start(cx, options(&fixture));
+    let (window, _) = open(cx, &fixture.root).await;
+    win(cx, window, |window, cx| {
+        for id in [
+            "Exit",
+            "CloseProject",
+            "NewProject",
+            "Synchronize",
+            "About",
+            "Help.KeymapReference",
+            "NextTab",
+            "PreviousTab",
+            "UnsplitAll",
+            "Git.Pull",
+            "Git.Branches",
+            "CompileDirty",
+        ] {
+            assert!(actions::is_action_enabled(id, window, cx), "{id}");
+        }
+        // Still without a handler: disabled.
+        assert!(!actions::is_action_enabled("InvalidateCaches", window, cx));
+    });
+}
+
+#[gpui_kit::test]
+async fn reload_all_from_disk_takes_an_external_change(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    start(cx, options(&fixture));
+    let (window, workspace) = open(cx, &fixture.root).await;
+    let main = fixture.root.join("src/main.rs");
+    win(cx, window, |window, cx| {
+        intelicraft::open_file(&workspace, &main, window, cx);
+    });
+    cx.run_until_parked();
+    let editor = active_tab(cx, &workspace).read_with(cx, |tab, _| tab.editor().clone());
+    std::fs::write(&main, "fn main() {}\n").unwrap();
+    win(cx, window, |window, cx| {
+        assert!(actions::run_action("Synchronize", window, cx));
+    });
+    cx.run_until_parked();
+    let text = cx.read(|cx| editor.read(cx).editor_state().read(cx).text().to_string());
+    assert_eq!(text, "fn main() {}\n", "the editor reloaded the file");
+}

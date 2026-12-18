@@ -247,6 +247,62 @@ async fn split_right_creates_a_second_group(cx: &mut TestAppContext) {
     });
 }
 
+fn run(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &'static str) {
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        window.dispatch_action(Box::new(actions::RunAction::new(id)), cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+async fn next_and_previous_tab_cycle_through_the_group(cx: &mut TestAppContext) {
+    setup(cx);
+    let (handle, workspace) = open(cx, None).await;
+    let ids = ws(cx, handle, &workspace, |workspace, window, cx| {
+        ["a.rs", "b.rs", "c.rs"]
+            .map(|title| workspace.open_item(placeholder(title, cx), window, cx))
+    });
+    let active = |cx: &mut TestAppContext| cx.read(|cx| workspace.read(cx).active_tab());
+    assert_eq!(active(cx), Some(ids[2]));
+    run(cx, handle, "NextTab");
+    assert_eq!(active(cx), Some(ids[0]), "wraps to the first tab");
+    run(cx, handle, "PreviousTab");
+    assert_eq!(active(cx), Some(ids[2]), "wraps back to the last tab");
+    run(cx, handle, "PreviousTab");
+    assert_eq!(active(cx), Some(ids[1]));
+}
+
+#[gpui_kit::test]
+async fn unsplit_all_merges_the_groups(cx: &mut TestAppContext) {
+    setup(cx);
+    let (handle, workspace) = open(cx, None).await;
+    ws(cx, handle, &workspace, |workspace, window, cx| {
+        workspace.open_item(placeholder("lib.rs", cx), window, cx);
+        workspace.open_item(placeholder("main.rs", cx), window, cx);
+    });
+    run(cx, handle, "SplitVertically");
+    // A tab only the second group has.
+    ws(cx, handle, &workspace, |workspace, window, cx| {
+        workspace.open_item(placeholder("other.rs", cx), window, cx);
+    });
+    cx.read(|cx| assert_eq!(workspace.read(cx).editor_group_count(cx), 2));
+
+    run(cx, handle, "UnsplitAll");
+    cx.read(|cx| {
+        let workspace = workspace.read(cx);
+        assert_eq!(workspace.editor_group_count(cx), 1);
+        // The split's copy of main.rs closed; other.rs moved over.
+        let titles: Vec<_> = workspace
+            .items(cx)
+            .into_iter()
+            .map(|(_, item)| item.tab_title(cx).to_string())
+            .collect();
+        assert_eq!(titles, ["lib.rs", "main.rs", "other.rs"]);
+        assert!(workspace.active_tab().is_some());
+    });
+}
+
 #[gpui_kit::test]
 async fn layout_round_trips_through_the_store(cx: &mut TestAppContext) {
     setup(cx);

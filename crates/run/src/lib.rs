@@ -50,7 +50,7 @@ pub use console::{
     strip_ansi,
 };
 pub use context::{Runnable, RunnableKind, runnable_at, runnable_at_in, runnables, runnables_in};
-pub use controller::{RUN_TOOL_WINDOW, RunController, RunEvent, RunId, RunStatus};
+pub use controller::{BUILD_PROJECT, RUN_TOOL_WINDOW, RunController, RunEvent, RunId, RunStatus};
 pub use detect::{CargoWorkspace, PackageInfo, TargetInfo, TargetKind, cargo_metadata};
 pub use dialog::{EditConfigurationsDialog, open_edit_configurations};
 pub use js::{
@@ -127,6 +127,12 @@ pub fn init(cx: &mut App) {
             header_position(window, cx).unwrap_or_else(|| popup::default_position(window));
         with_controller(window, cx, |controller, window, cx| {
             controller.choose_configuration(position, window, cx)
+        })
+    });
+    // Build | Build Project: `cargo build` in a Run tab.
+    registry.on_run("CompileDirty", |window, cx| {
+        with_controller(window, cx, |controller, window, cx| {
+            controller.build_project(window, cx);
         })
     });
     registry.on_run("editRunConfigurations", |window, cx| {

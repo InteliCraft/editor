@@ -722,6 +722,127 @@ impl Workspace {
         self.activate_tab(moved, window, cx);
     }
 
+    /// The editor tab groups in tree order: each group's node and tabs.
+    fn tab_groups(&self, cx: &App) -> Vec<(gpui_kit::base::dock::NodeId, Vec<PanelId>)> {
+        let Some(tree) = self.dock.read(cx).layout(DockPlacement::Center) else {
+            return Vec::new();
+        };
+        let mut groups = Vec::new();
+        tree.root().walk(&mut |node| {
+            if let PaneRef::Tabs { panels, .. } = node.kind()
+                && !panels.is_empty()
+            {
+                groups.push((node.id(), panels.to_vec()));
+            }
+        });
+        groups
+    }
+
+    /// Select Next Tab / Select Previous Tab (`NextTab`, `PreviousTab`):
+    /// the neighbouring tab of the active tab's group, wrapping around.
+    pub fn select_adjacent_tab(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = self.active_panel else {
+            return;
+        };
+        let groups = self.tab_groups(cx);
+        let Some(tabs) = groups
+            .iter()
+            .map(|(_, tabs)| tabs)
+            .find(|tabs| tabs.contains(&active))
+        else {
+            return;
+        };
+        let Some(ix) = tabs.iter().position(|tab| *tab == active) else {
+            return;
+        };
+        let next = if forward {
+            (ix + 1) % tabs.len()
+        } else {
+            (ix + tabs.len() - 1) % tabs.len()
+        };
+        let next = tabs[next];
+        self.activate_tab(next, window, cx);
+    }
+
+    /// Unsplit All (`UnsplitAll`): every tab moves into the first group,
+    /// and a split's copy of a tab that group shows already closes.
+    pub fn unsplit_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let groups = self.tab_groups(cx);
+        let Some(((target, first), rest)) = groups.split_first() else {
+            return;
+        };
+        let state_of = |this: &Self, id: PanelId, cx: &App| {
+            this.panel_entity(id, cx)
+                .and_then(|panel| panel.read(cx).item().persisted_state(cx))
+        };
+        let mut shown: Vec<_> = first
+            .iter()
+            .filter_map(|id| state_of(self, *id, cx))
+            .collect();
+        let active = self.active_panel;
+        let mut keep_active = active;
+        for (_, tabs) in rest {
+            for &id in tabs {
+                let state = state_of(self, id, cx);
+                let duplicate = state
+                    .as_ref()
+                    .and_then(|state| shown.iter().position(|shown| shown == state));
+                match duplicate {
+                    Some(_) => {
+                        if let Some(panel) = self.panel_entity(id, cx) {
+                            if active == Some(id) {
+                                keep_active = self.tab_with_state(state.as_ref(), first, cx);
+                            }
+                            self.dock
+                                .update(cx, |dock, cx| dock.remove_panel(panel, window, cx));
+                        }
+                    }
+                    None => {
+                        let target = *target;
+                        self.dock.update(cx, |dock, cx| {
+                            dock.move_panel(
+                                id,
+                                InsertTarget::Tabs {
+                                    node: target,
+                                    ix: None,
+                                    activate: false,
+                                },
+                                window,
+                                cx,
+                            )
+                        });
+                        shown.extend(state);
+                    }
+                }
+            }
+        }
+        self.sync_panels(window, cx);
+        if let Some(tab) = keep_active {
+            self.activate_tab(tab, window, cx);
+        }
+    }
+
+    /// The tab of `tabs` whose item has `state`.
+    fn tab_with_state(
+        &self,
+        state: Option<&crate::EditorItemState>,
+        tabs: &[PanelId],
+        cx: &App,
+    ) -> Option<PanelId> {
+        let state = state?;
+        tabs.iter().copied().find(|id| {
+            self.panel_entity(*id, cx)
+                .and_then(|panel| panel.read(cx).item().persisted_state(cx))
+                .as_ref()
+                == Some(state)
+        })
+    }
+
     /// Moves focus to the active editor, or to the empty editor area.
     pub fn focus_editor_area(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_panel.and_then(|id| self.panel_entity(id, cx)) {

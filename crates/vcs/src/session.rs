@@ -44,6 +44,7 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("Vcs.Push", "Push…", "vcs/push"),
     ("Vcs.UpdateProject", "Update Project…", "vcs/update"),
     ("Git.Fetch", "Fetch", "vcs/fetch"),
+    ("Git.Pull", "Pull…", ""),
     ("Git.Branch", "New Branch…", "general/add"),
     ("Git.CreateNewBranch", "New Branch…", "general/add"),
     ("Git.CheckoutRevision", "Checkout Tag or Revision…", ""),
@@ -103,6 +104,7 @@ pub fn init(cx: &mut App) {
         this.update_project(cx)
     });
     on(registry, "Git.Fetch", |this, _, cx| this.fetch(cx));
+    on(registry, "Git.Pull", |this, _, cx| this.pull(cx));
     for id in ["Git.Branch", "Git.CreateNewBranch"] {
         on(registry, id, |this, window, cx| {
             this.new_branch(None, window, cx)
@@ -775,6 +777,15 @@ impl VcsSession {
     pub fn update_project(&mut self, cx: &mut Context<Self>) {
         self.repository.update(cx, |repository, cx| {
             repository.run("Update Project", |git| async move { git.pull().await }, cx);
+        });
+    }
+
+    /// Git › Pull: `git pull` of the current branch's upstream. IntelliJ
+    /// asks for the remote and branch first; with no Pull dialog yet this
+    /// pulls what the upstream tracks.
+    pub fn pull(&mut self, cx: &mut Context<Self>) {
+        self.repository.update(cx, |repository, cx| {
+            repository.run("Pull", |git| async move { git.pull().await }, cx);
         });
     }
 

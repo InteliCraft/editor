@@ -25,6 +25,7 @@ mod file_tab;
 mod js_debug;
 mod keymap;
 mod language_servers;
+mod menu_actions;
 mod plugins;
 mod search_files;
 mod session;
@@ -49,6 +50,7 @@ pub use keymap::default_keymap_name;
 pub use language_servers::{
     LanguageServers, LanguageServersEvent, builtin_servers, executable_exists,
 };
+pub use menu_actions::{KEYBOARD_SHORTCUTS_PDF, PRODUCT_NAME, about_text};
 pub use plugins::Plugins;
 pub use session::{PROJECT_TOOL_WINDOW, ProjectSession, TERMINAL_TOOL_WINDOW, open_file, save_all};
 pub use storage::Storage;
@@ -259,6 +261,7 @@ pub fn init(options: AppOptions, cx: &mut App) {
         window_projects: HashMap::new(),
     });
     register_handlers(cx);
+    menu_actions::register(cx);
     js_debug::register(cx);
     init_search_and_settings(cx);
 }

@@ -153,6 +153,17 @@ fn register_handlers(cx: &mut App) {
             this.split(SplitDirection::Down, window, cx)
         });
     });
+    // Window | Editor Tabs: Select Next/Previous Tab (Alt+Right/Left).
+    for (id, forward) in [("NextTab", true), ("PreviousTab", false)] {
+        registry.on_run(id, move |window, cx| {
+            with_workspace(window, cx, |this, window, cx| {
+                this.select_adjacent_tab(forward, window, cx)
+            });
+        });
+    }
+    registry.on_run("UnsplitAll", |window, cx| {
+        with_workspace(window, cx, |this, window, cx| this.unsplit_all(window, cx));
+    });
     // `CloseContent` (Ctrl+F4) closes the active editor tab; `CloseEditor`
     // is its keymap-less twin.
     for id in ["CloseContent", "CloseEditor"] {

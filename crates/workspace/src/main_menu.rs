@@ -193,6 +193,7 @@ const GROUPS: &[(&str, &[Entry])] = &[
             Action("SearchEverywhere", "Search Everywhere"),
             Action("HelpTopics", "Help"),
             Action("ShowTips", "Tip of the Day"),
+            Action("Help.KeymapReference", "Keyboard Shortcuts PDF"),
             Separator,
             Action("About", "About"),
         ],

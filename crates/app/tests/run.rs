@@ -388,3 +388,45 @@ async fn running_saves_modified_files_first(cx: &mut TestAppContext) {
     let text = cx.read(|cx| runs.read(cx).console_text(id, cx).unwrap());
     assert!(text.lines().any(|line| line == "// unsaved"), "{text}");
 }
+
+#[gpui_kit::test]
+async fn build_project_runs_cargo_build(cx: &mut TestAppContext) {
+    if std::process::Command::new("cargo")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("cargo is not installed; skipping");
+        return;
+    }
+    let fixture = fixture();
+    let (window, _) = open(cx, &fixture).await;
+    let runs = controller(cx, window);
+    win(cx, window, |window, cx| {
+        assert!(actions::is_action_enabled("CompileDirty", window, cx));
+        assert!(actions::run_action("CompileDirty", window, cx));
+    });
+    cx.run_until_parked();
+    let id = cx.read(|cx| {
+        runs.read(cx)
+            .runs()
+            .find(|(_, config, _)| config.name == run::BUILD_PROJECT)
+            .map(|(id, _, _)| id)
+            .expect("a Build Project run")
+    });
+    wait_until(
+        cx,
+        &runs,
+        Duration::from_secs(300),
+        "cargo build",
+        finished(id),
+    )
+    .await;
+    let text = cx.read(|cx| runs.read(cx).console_text(id, cx).unwrap());
+    assert!(text.starts_with("cargo build\n"), "{text}");
+    assert!(
+        text.trim_end()
+            .ends_with("Process finished with exit code 0"),
+        "{text}"
+    );
+}
