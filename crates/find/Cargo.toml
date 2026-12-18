@@ -1,0 +1,33 @@
+[package]
+name = "find"
+description = "Intelicraft's usage views and Find in Files: the Find tool window, Show Usages, and the Find in Files popup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+anyhow.workspace = true
+actions = { path = "../actions" }
+editor = { path = "../editor" }
+ij-assets = { path = "../ij-assets" }
+ij-theme = { path = "../ij-theme" }
+ij-ui = { path = "../ij-ui" }
+lang-api = { path = "../lang-api" }
+lang-lsp = { path = "../lang-lsp" }
+project = { path = "../project" }
+workspace = { path = "../workspace" }
+lsp-types = { version = "0.97.0", features = ["proposed"] }
+futures = "0.3"
+log = "0.4"
+# The ripgrep search crates (MIT OR Unlicense).
+grep-matcher = "0.1"
+grep-regex = "0.1"
+grep-searcher = "0.1"
+ignore = "0.4"
+regex = "1"
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+tempfile = "3"

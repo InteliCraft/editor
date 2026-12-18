@@ -27,6 +27,7 @@ actions = { path = "../actions" }
 code-views = { path = "../code-views" }
 debugger = { path = "../debugger" }
 editor = { path = "../editor" }
+find = { path = "../find" }
 ij-assets = { path = "../ij-assets" }
 ij-theme = { path = "../ij-theme" }
 ij-ui = { path = "../ij-ui" }

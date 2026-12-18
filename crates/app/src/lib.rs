@@ -220,6 +220,7 @@ pub fn init(options: AppOptions, cx: &mut App) {
         return;
     }
     editor::init(cx);
+    find::init(cx);
     project::init(cx);
     vcs::init(cx);
     install_recent_projects(&options.storage, cx);
