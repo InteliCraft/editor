@@ -94,6 +94,24 @@ pub const SCENES: &[Scene] = &[
         build: crate::settings_scene::build,
     },
     Scene {
+        name: "settings-editor-general",
+        about: "the Settings dialog's content on Editor > General",
+        size: (900, 700),
+        build: crate::settings_scene::build_editor_general,
+    },
+    Scene {
+        name: "settings-http-proxy",
+        about: "the Settings dialog's content on System Settings > HTTP Proxy",
+        size: (900, 700),
+        build: crate::settings_scene::build_http_proxy,
+    },
+    Scene {
+        name: "settings-commit",
+        about: "the Settings dialog's content on Version Control > Commit",
+        size: (900, 700),
+        build: crate::settings_scene::build_commit,
+    },
+    Scene {
         name: "app",
         about: "the composed IDE over a fixture Rust project: Project view, two file tabs, status bar",
         size: (1280, 800),

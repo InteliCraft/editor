@@ -285,3 +285,20 @@ themes = ["dark", "light"]
 name = "plugins-detail"
 size = "900x700"
 themes = ["dark", "light"]
+
+# Settings pages backed by features (milestone 4). No IntelliJ references
+# yet. In memory: nothing is read from or written to the user's settings.
+[[scene]]
+name = "settings-editor-general"
+size = "900x700"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "settings-http-proxy"
+size = "900x700"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "settings-commit"
+size = "900x700"
+themes = ["dark", "light"]
