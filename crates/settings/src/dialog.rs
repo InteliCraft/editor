@@ -35,6 +35,17 @@ pub(crate) const UI_FONT_SIZES: [u32; 12] = [10, 11, 12, 13, 14, 15, 16, 18, 20,
 
 pub(crate) type TextSelect = SelectState<Vec<SharedString>>;
 
+/// What a text field writes into the pending settings.
+type InputApply = Rc<dyn Fn(&mut UserSettings, &str)>;
+/// What picking the item at an index of a combo box writes.
+type ChoiceApply = Rc<dyn Fn(&mut UserSettings, usize)>;
+
+/// A combo box of a page and what picking an item does.
+pub(crate) struct Choice {
+    pub(crate) select: Entity<TextSelect>,
+    apply: ChoiceApply,
+}
+
 /// One row of the Keymap page.
 struct KeymapRow {
     text: SharedString,
@@ -78,6 +89,15 @@ pub struct SettingsDialog {
     plugins_page: Option<Entity<PluginsPage>>,
     /// Tools > <plugin name> pages.
     pub(crate) plugin_settings: PluginSettingsState,
+    /// The text fields of the feature pages, by element id.
+    inputs: HashMap<SharedString, (Entity<InputState>, InputApply)>,
+    /// The combo boxes of the feature pages, by element id.
+    choices: HashMap<SharedString, Choice>,
+    /// Advanced Settings: the plugin repository's index URL, applied to the
+    /// marketplace (which keeps it with the plugins).
+    pub(crate) index_url: Option<String>,
+    /// Advanced Settings' search field.
+    pub(crate) advanced_search: Option<Entity<InputState>>,
     dialog: Option<DialogId>,
     _subscriptions: Vec<Subscription>,
 }
@@ -242,6 +262,10 @@ impl SettingsDialog {
             keymap_scroll: UniformListScrollHandle::new(),
             plugins_page: None,
             plugin_settings: PluginSettingsState::default(),
+            inputs: HashMap::new(),
+            choices: HashMap::new(),
+            index_url: None,
+            advanced_search: None,
             dialog: None,
             _subscriptions: subscriptions,
         };
@@ -259,7 +283,112 @@ impl SettingsDialog {
                 .push(cx.observe(&marketplace, |_, _, cx| cx.notify()));
         }
         this.watch_plugin_settings(window, cx);
+        this.create_page_controls(window, cx);
         this
+    }
+
+    /// Creates the text fields and combo boxes of the feature pages.
+    fn create_page_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_editor_general_controls(window, cx);
+        self.create_color_scheme_controls(window, cx);
+        self.create_commit_inputs(window, cx);
+        self.create_debugger_inputs(window, cx);
+        self.create_notification_choices(window, cx);
+        self.create_file_color_controls(window, cx);
+        self.create_language_server_inputs(window, cx);
+        self.create_proxy_inputs(window, cx);
+        self.create_advanced_controls(window, cx);
+    }
+
+    /// Adds a text field `id` showing `value`; each edit runs `apply` on the
+    /// pending settings.
+    pub(crate) fn text_input(
+        &mut self,
+        id: impl Into<SharedString>,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        apply: impl Fn(&mut UserSettings, &str) + 'static,
+    ) {
+        let id = id.into();
+        let input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx);
+            input.set_value(value.to_owned(), window, cx);
+            input
+        });
+        let key = id.clone();
+        self._subscriptions.push(cx.subscribe(
+            &input,
+            move |this, input, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    let text = input.read(cx).value().to_string();
+                    if let Some((_, apply)) = this.inputs.get(&key) {
+                        let apply = apply.clone();
+                        apply(&mut this.pending, &text);
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+        self.inputs.insert(id, (input, Rc::new(apply)));
+    }
+
+    /// The text field `id` of a feature page.
+    pub fn input(&self, id: &str) -> Option<&Entity<InputState>> {
+        self.inputs.get(id).map(|(input, _)| input)
+    }
+
+    /// Adds a combo box `id` over `items` with `selected` picked; picking
+    /// runs `apply` with the item's index.
+    pub(crate) fn choice(
+        &mut self,
+        id: impl Into<SharedString>,
+        items: Vec<SharedString>,
+        selected: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        apply: impl Fn(&mut UserSettings, usize) + 'static,
+    ) {
+        let id = id.into();
+        let select = cx.new(|cx| SelectState::new(items, selected.map(IndexPath::new), window, cx));
+        let key = id.clone();
+        self._subscriptions.push(cx.subscribe(
+            &select,
+            move |this, select, event: &SelectEvent<Vec<SharedString>>, cx| {
+                if let SelectEvent::Confirm(Some(_)) = event
+                    && let Some(index) = select.read(cx).selected_index(cx)
+                {
+                    this.choose(&key, index.row, cx);
+                }
+            },
+        ));
+        self.choices.insert(
+            id,
+            Choice {
+                select,
+                apply: Rc::new(apply),
+            },
+        );
+    }
+
+    /// Advanced Settings' search field.
+    pub fn advanced_search(&self) -> Option<&Entity<InputState>> {
+        self.advanced_search.as_ref()
+    }
+
+    /// The combo box `id` of a feature page.
+    pub(crate) fn choice_select(&self, id: &str) -> Option<&Entity<TextSelect>> {
+        self.choices.get(id).map(|choice| &choice.select)
+    }
+
+    /// Picks the item at `index` of the combo box `id`, as choosing it in
+    /// the drop-down does.
+    pub fn choose(&mut self, id: &str, index: usize, cx: &mut Context<Self>) {
+        if let Some(choice) = self.choices.get(id) {
+            let apply = choice.apply.clone();
+            apply(&mut self.pending, index);
+            cx.notify();
+        }
     }
 
     pub(crate) fn push_subscription(&mut self, subscription: Subscription) {
@@ -304,6 +433,7 @@ impl SettingsDialog {
     /// Whether the pending settings differ from the ones in effect.
     pub fn is_modified(&self, cx: &App) -> bool {
         self.plugin_settings.is_modified()
+            || self.index_url_modified(cx)
             || cx
                 .try_global::<SettingsStore>()
                 .map(|store| store.settings() != &self.pending)
@@ -328,6 +458,7 @@ impl SettingsDialog {
             eprintln!("intelicraft: cannot save settings: {error:#}");
         }
         self.apply_plugin_settings(cx);
+        self.apply_index_url(cx);
         cx.notify();
     }
 
@@ -674,7 +805,7 @@ impl SettingsDialog {
             )
     }
 
-    fn render_font(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_font(&self, cx: &mut Context<Self>) -> AnyElement {
         let tokens = *cx.ij_tokens().settings();
         let combo = ij_px(tokens.combo_width(), cx);
         let editor = &self.pending.editor;
@@ -848,6 +979,15 @@ impl SettingsDialog {
             },
             SettingsPage::NodeJs => self.render_nodejs(cx),
             SettingsPage::ActionsOnSave => self.render_actions_on_save(cx),
+            SettingsPage::EditorGeneral => self.render_editor_general(cx),
+            SettingsPage::ColorScheme => self.render_color_scheme(cx),
+            SettingsPage::Commit => self.render_commit(cx),
+            SettingsPage::Debugger => self.render_debugger(cx),
+            SettingsPage::Notifications => self.render_notifications(cx),
+            SettingsPage::FileColors => self.render_file_colors(cx),
+            SettingsPage::LanguageServers => self.render_language_servers(cx),
+            SettingsPage::HttpProxy => self.render_proxy(cx),
+            SettingsPage::AdvancedSettings => self.render_advanced(cx),
             page @ SettingsPage::PluginSettings(_) => self.render_plugin_settings(page, cx),
             page if !self.children_of(page).is_empty() => self.render_group_page(cx),
             page => placeholder_page(page, cx),

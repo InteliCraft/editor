@@ -152,6 +152,11 @@ impl CheckBox {
         self
     }
 
+    pub(crate) fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
     /// Runs `handler` with the new state when the box is toggled.
     pub(crate) fn on_click(
         mut self,
@@ -365,6 +370,12 @@ pub(crate) fn comment(lines: &[&'static str], cx: &App) -> AnyElement {
                 .map(|line| div().whitespace_nowrap().child(*line)),
         )
         .into_any_element()
+}
+
+/// `element` on a row of its own, at the start: a check box or radio
+/// button in a column, which would otherwise stretch.
+pub(crate) fn line(element: impl IntoElement) -> gpui_kit::Div {
+    div().flex().flex_row().items_center().child(element)
 }
 
 /// A group title with the line after it (`TitledSeparator`).

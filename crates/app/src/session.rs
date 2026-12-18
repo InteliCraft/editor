@@ -11,7 +11,6 @@ use code_views::{
 };
 use debugger::DebuggerController;
 use editor::{FileEditor, FileEditorEvent, LineSeparator};
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, EntityId, Focusable as _, SharedString, Subscription, Task,
     WeakEntity, Window,
@@ -694,7 +693,9 @@ impl ProjectSession {
         };
         let key = SharedString::from(key);
         let balloon = plugin_ui::plugin_balloon(key, &notification, cx);
-        window.push_notification(balloon, cx);
+        let record = plugin_ui::plugin_notification_record(&notification)
+            .with_group(workspace::notification_group_ids::LANGUAGE_SERVERS);
+        workspace::notify_with_balloon(window, record, balloon, cx);
     }
 
     fn schedule_placement_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {

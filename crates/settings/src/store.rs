@@ -9,6 +9,11 @@ use ij_theme::tokens::{EDITOR_FONT_FAMILY, EDITOR_FONT_SIZE, EDITOR_LINE_SPACING
 use ij_theme::{ActiveIjTheme as _, IjDensity, IjThemeKind};
 use serde::{Deserialize, Serialize};
 
+use crate::sections::{
+    AdvancedSettings, ColorSchemeSettings, CommitSettings, DebuggerSettings, EditorGeneralSettings,
+    FileColorSettings, LanguageServerSettings, NotificationSettings, ProxySettings,
+};
+
 /// Appearance & Behavior > Appearance.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -97,6 +102,24 @@ pub struct UserSettings {
     pub editor: EditorFontSettings,
     /// `[actions_on_save]`.
     pub actions_on_save: ActionsOnSaveSettings,
+    /// `[editor_general]`.
+    pub editor_general: EditorGeneralSettings,
+    /// `[color_scheme]`.
+    pub color_scheme: ColorSchemeSettings,
+    /// `[commit]`.
+    pub commit: CommitSettings,
+    /// `[debugger]`.
+    pub debugger: DebuggerSettings,
+    /// `[notifications]`.
+    pub notifications: NotificationSettings,
+    /// `[file_colors]`.
+    pub file_colors: FileColorSettings,
+    /// `[language_servers]`.
+    pub language_servers: LanguageServerSettings,
+    /// `[proxy]`.
+    pub proxy: ProxySettings,
+    /// `[advanced]`.
+    pub advanced: AdvancedSettings,
 }
 
 impl UserSettings {
@@ -123,11 +146,18 @@ impl UserSettings {
                 })
                 .unwrap_or_default(),
             actions_on_save: ActionsOnSaveSettings::get(cx),
+            ..Self::default()
         }
     }
 
-    /// The TOML text.
+    /// The TOML text. The proxy password is left out unless "Remember"
+    /// is on.
     pub fn to_toml(&self) -> String {
+        if !self.proxy.remember_password && !self.proxy.password.is_empty() {
+            let mut saved = self.clone();
+            saved.proxy.password.clear();
+            return toml::to_string_pretty(&saved).unwrap_or_default();
+        }
         toml::to_string_pretty(self).unwrap_or_default()
     }
 }
@@ -289,6 +319,9 @@ pub(crate) fn apply_to_app(settings: &UserSettings, cx: &mut App) {
     if cx.try_global::<ActionsOnSaveSettings>() != Some(&settings.actions_on_save) {
         cx.set_global(settings.actions_on_save);
     }
+    let scheme = Some(settings.color_scheme.scheme.as_str()).filter(|name| !name.is_empty());
+    ij_theme::set_editor_scheme(scheme, cx);
+    crate::proxy::install(&settings.proxy);
     cx.refresh_windows();
 }
 

@@ -46,7 +46,8 @@ pub fn builtin_servers() -> Vec<LspServerConfig> {
 /// Starts a server process; the TypeScript server's command is resolved
 /// for the project at `root` first.
 fn launch(config: &LspServerConfig, root: &Path) -> anyhow::Result<StartedServer> {
-    if config.id().as_ref() == TYPESCRIPT_SERVER {
+    // A path from Settings › Language Servers runs as given.
+    if config.id().as_ref() == TYPESCRIPT_SERVER && config.command() == Path::new("tsc") {
         let server = typescript_server(root, &ToolDirs::detect())
             .ok_or_else(|| anyhow::anyhow!("TypeScript is not installed"))?;
         log::info!(target: "lsp", "TypeScript server for {}: {server:?}", root.display());
@@ -72,7 +73,7 @@ enum Resolution {
 /// projects get `deno lsp` instead of the TypeScript server. Blocking.
 fn resolve(server_id: SharedString, command: &Path, root: &Path) -> Resolution {
     let key = |id: SharedString| ServerKey::new(id, root);
-    if server_id.as_ref() == TYPESCRIPT_SERVER {
+    if server_id.as_ref() == TYPESCRIPT_SERVER && command == Path::new("tsc") {
         return match js_server(root, &ToolDirs::detect()) {
             JsServer::Deno(_) => Resolution::Use(key(DENO_SERVER.into())),
             JsServer::TypeScript(_) => Resolution::Use(key(server_id)),
@@ -125,6 +126,15 @@ pub fn install_action_id(name: &str) -> String {
     format!("Intelicraft.InstallTool.{name}")
 }
 
+/// Settings › Language Servers for one server.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerOverride {
+    /// Unchecked: the server is never started.
+    pub disabled: bool,
+    /// The executable to run instead of the configured command.
+    pub path: Option<PathBuf>,
+}
+
 /// A server a plugin contributed for a language.
 struct PluginServer {
     plugin_id: SharedString,
@@ -144,6 +154,10 @@ pub struct LanguageServers {
     plugin_servers: Vec<PluginServer>,
     reported: HashSet<SharedString>,
     commands: HashMap<SharedString, PathBuf>,
+    /// Every configuration as registered, with who provided it.
+    configs: Vec<(LspServerConfig, SharedString)>,
+    /// Settings › Language Servers, by server id.
+    overrides: HashMap<SharedString, ServerOverride>,
     /// Editors waiting for a tool to be installed, with their project root.
     pending: Vec<(WeakEntity<FileEditor>, PathBuf)>,
     installing: HashSet<&'static str>,
@@ -185,6 +199,10 @@ impl LanguageServers {
             .iter()
             .map(|config| (config.id().clone(), config.command().to_path_buf()))
             .collect();
+        let registered = configs
+            .iter()
+            .map(|config| (config.clone(), SharedString::from("Built-in")))
+            .collect();
         let manager = cx.new(|_| {
             let mut manager = LspServerManager::with_launcher(Arc::new(launch));
             for config in configs {
@@ -210,6 +228,8 @@ impl LanguageServers {
             plugin_servers: Vec::new(),
             reported: HashSet::new(),
             commands,
+            configs: registered,
+            overrides: HashMap::new(),
             pending: Vec::new(),
             installing: HashSet::new(),
             _subscription: subscription,
@@ -230,12 +250,21 @@ impl LanguageServers {
         cx: &mut Context<Self>,
     ) {
         let server_id = config.id().clone();
+        let origin = contribution.as_ref().map_or_else(
+            || SharedString::from("Plugin"),
+            |(plugin, _)| plugin.clone(),
+        );
+        self.configs
+            .retain(|(existing, _)| existing.id() != &server_id);
+        self.configs.push((config.clone(), origin));
+        let config = self.effective(config);
         self.commands
             .insert(server_id.clone(), config.command().to_path_buf());
         // A replaced configuration gets a fresh chance to warn.
         self.reported.remove(&server_id);
         self.manager
             .update(cx, |manager, _| manager.register_config(config));
+        cx.notify();
         if let Some((plugin_id, language_id)) = contribution {
             self.plugin_servers.retain(|server| {
                 !(server.plugin_id == plugin_id
@@ -248,6 +277,66 @@ impl LanguageServers {
                 server_id,
             });
         }
+    }
+
+    /// `config` with the executable Settings sets for it.
+    fn effective(&self, config: LspServerConfig) -> LspServerConfig {
+        match self
+            .overrides
+            .get(config.id())
+            .and_then(|server| server.path.clone())
+        {
+            Some(path) => {
+                let args = config.arg_list().to_vec();
+                config.command_line(path, args)
+            }
+            None => config,
+        }
+    }
+
+    /// Applies Settings › Language Servers: disabled servers are not
+    /// started for new editors, and a path replaces the configured
+    /// command (for servers started from now on).
+    pub fn set_overrides(
+        &mut self,
+        overrides: HashMap<SharedString, ServerOverride>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overrides == overrides {
+            return;
+        }
+        self.overrides = overrides;
+        self.reported.clear();
+        let configs: Vec<LspServerConfig> = self
+            .configs
+            .iter()
+            .map(|(config, _)| self.effective(config.clone()))
+            .collect();
+        for config in configs {
+            self.commands
+                .insert(config.id().clone(), config.command().to_path_buf());
+            self.manager
+                .update(cx, |manager, _| manager.register_config(config));
+        }
+        cx.notify();
+    }
+
+    /// Every server, with who provided it ("Built-in" or the plugin id).
+    pub fn servers(&self) -> Vec<(LspServerConfig, SharedString)> {
+        self.configs.clone()
+    }
+
+    /// Whether Settings lets the server `server_id` start.
+    pub fn is_enabled(&self, server_id: &str) -> bool {
+        !self
+            .overrides
+            .get(server_id)
+            .is_some_and(|server| server.disabled)
+    }
+
+    /// The command `server_id` starts with.
+    pub fn command_of(&self, server_id: &str) -> Option<&Path> {
+        self.commands.get(server_id).map(PathBuf::as_path)
     }
 
     /// Forgets the language associations `plugin_id` contributed. Running
@@ -283,6 +372,9 @@ impl LanguageServers {
         let Some(server_id) = self.server_for(editor.read(cx)) else {
             return;
         };
+        if !self.is_enabled(&server_id) {
+            return;
+        }
         let Some(command) = self.commands.get(&server_id).cloned() else {
             return;
         };
@@ -294,6 +386,14 @@ impl LanguageServers {
                 .background_spawn(async move { resolve(server_id, &command, &lookup_root) })
                 .await;
             let key = match resolution {
+                // Deno projects get `deno lsp`, which can be off too.
+                Resolution::Use(key) | Resolution::Missing(key)
+                    if !this
+                        .read_with(cx, |this, _| this.is_enabled(key.server_id()))
+                        .unwrap_or(false) =>
+                {
+                    return;
+                }
                 Resolution::Use(key) => key,
                 Resolution::Missing(key) => {
                     let _ = this.update(cx, |this, cx| this.report_missing(&key, cx));

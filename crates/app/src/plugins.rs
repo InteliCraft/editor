@@ -116,10 +116,18 @@ fn start_marketplace(
         }
     })
     .detach();
-    // After the first window, like discovery.
+    // After the first window, like discovery; unless Advanced Settings
+    // turned the checks off (the settings sync starts and stops them later).
     let checking = marketplace.downgrade();
     cx.spawn(async move |cx| {
-        let _ = checking.update(cx, |marketplace, cx| marketplace.start_update_checks(cx));
+        let _ = checking.update(cx, |marketplace, cx| {
+            let enabled = cx
+                .try_global::<settings::SettingsStore>()
+                .is_none_or(|store| store.settings().advanced.plugin_update_checks);
+            if enabled && !marketplace.is_checking_for_updates() {
+                marketplace.start_update_checks(cx);
+            }
+        });
     })
     .detach();
     marketplace
@@ -147,6 +155,7 @@ fn announce_updates(marketplace: &Entity<Marketplace>, cx: &mut App) {
         workspace::notify(
             window,
             workspace::Notification::info("Plugin updates available", content)
+                .with_group(workspace::notification_group_ids::PLUGIN_UPDATES)
                 .with_link("Update", UPDATE_PLUGINS)
                 .with_link("Show Plugins", settings::SHOW_PLUGINS),
             cx,

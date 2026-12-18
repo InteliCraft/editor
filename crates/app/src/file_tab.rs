@@ -144,7 +144,8 @@ impl FileTab {
                     Notification::new(NotificationKind::Error, title, message.clone());
                 let key = SharedString::from(format!("save-failed-{}", self.path.display()));
                 let balloon = plugin_ui::plugin_balloon(key, &notification, cx);
-                let record = plugin_ui::plugin_notification_record(&notification);
+                let record = plugin_ui::plugin_notification_record(&notification)
+                    .with_group(workspace::notification_group_ids::FILE_SAVING);
                 workspace::notify_with_balloon(window, record, balloon, cx);
             }
             FileEditorEvent::LoadFailed { .. } | FileEditorEvent::DirtyChanged { .. } => {
@@ -195,6 +196,15 @@ impl EditorItemView for FileTab {
         let status = project::FileStatuses::status(&self.path, cx)?;
         let color = status.text_style().foreground(cx.ij_tokens())?;
         Some(color.into())
+    }
+
+    fn tab_background(&self, cx: &App) -> Option<gpui_kit::Hsla> {
+        project::FileColors::color_of(
+            &self.path,
+            Some(&self.project.root),
+            project::FileColorPlace::EditorTab,
+            cx,
+        )
     }
 
     fn breadcrumbs(&self, cx: &App) -> Vec<SharedString> {

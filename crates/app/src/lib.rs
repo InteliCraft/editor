@@ -29,6 +29,7 @@ mod menu_actions;
 mod plugins;
 mod search_files;
 mod session;
+mod settings_sync;
 mod storage;
 mod window_placement;
 mod windows;
@@ -271,6 +272,9 @@ pub fn init(options: AppOptions, cx: &mut App) {
 fn init_search_and_settings(cx: &mut App) {
     let storage = Intelicraft::storage(cx);
     settings::init_with_path(storage.settings_file(), cx);
+    register_notification_groups(cx);
+    // The feature pages of Settings drive their features.
+    settings_sync::install(cx);
     // Settings › Tools › Actions on Save drive the editor's saves.
     sync_save_actions(cx);
     cx.observe_global::<settings::ActionsOnSaveSettings>(sync_save_actions)
@@ -285,6 +289,35 @@ fn init_search_and_settings(cx: &mut App) {
             }
             None => settings::set_plugin_manager(plugins.manager().clone(), cx),
         }
+    }
+}
+
+/// The notification groups of the application's own balloons.
+fn register_notification_groups(cx: &mut App) {
+    use workspace::{NotificationDisplayType, notification_group_ids as groups};
+    for (id, name, display) in [
+        (
+            groups::PLUGIN_UPDATES,
+            "Plugin Updates",
+            NotificationDisplayType::Balloon,
+        ),
+        (
+            groups::PLUGINS,
+            "Plugin Notifications",
+            NotificationDisplayType::Balloon,
+        ),
+        (
+            groups::LANGUAGE_SERVERS,
+            "Language Servers",
+            NotificationDisplayType::StickyBalloon,
+        ),
+        (
+            groups::FILE_SAVING,
+            "File Saving",
+            NotificationDisplayType::StickyBalloon,
+        ),
+    ] {
+        workspace::register_notification_group(id, name, display, cx);
     }
 }
 

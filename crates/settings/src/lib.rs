@@ -2,9 +2,15 @@
 //!
 //! - [`SettingsDialog`]: IntelliJ's Settings (`Ctrl+Alt+S`): a searchable
 //!   tree, the page under a breadcrumb, OK / Cancel / Apply. Pages:
-//!   Appearance (theme, UI font size, compact mode), Editor > Font, Keymap,
-//!   Plugins, and Tools › <plugin name> for each plugin that declares
-//!   `[settings]`; the rest of IntelliJ's tree shows placeholders.
+//!   Appearance (theme, UI font size, compact mode), Notifications, File
+//!   Colors, HTTP Proxy, Editor > General, Font and Color Scheme, Keymap,
+//!   Plugins, Version Control > Commit, Debugger, Language Servers, Node.js,
+//!   Actions on Save, Tools › <plugin name> for each plugin that declares
+//!   `[settings]`, and Advanced Settings; the rest of IntelliJ's tree shows
+//!   placeholders. The feature pages' settings are tables of
+//!   `settings.toml` ([`UserSettings`]); the application hands them to the
+//!   features, except the color scheme and the HTTP proxy, which this crate
+//!   applies itself.
 //! - [`SettingsStore`]: `settings.toml` in the user's config directory,
 //!   applied at startup by [`init`].
 //! - [`EditorSettings`]: the editor font, a global the editor reads and
@@ -20,14 +26,23 @@
 //! ```
 
 mod actions_on_save;
+mod advanced;
 mod appearance;
+mod commit;
+mod debugger;
 mod dialog;
+mod editor_general;
+mod file_colors;
+mod language_servers;
 mod nodejs;
+mod notifications;
 mod page;
 mod plugin_dialogs;
 mod plugin_settings;
 mod plugins;
 mod plugins_page;
+mod proxy;
+mod sections;
 mod store;
 mod widgets;
 
@@ -44,6 +59,11 @@ use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f};
 use ij_ui::ActionButton;
 
 pub use dialog::{KEY_CONTEXT, SettingsDialog};
+pub use file_colors::rule_color_id;
+pub use language_servers::{
+    LanguageServerInfo, server_enabled_id, server_path_input_id, set_language_server_catalog,
+};
+pub use notifications::{display_choice_id, display_from, display_to};
 pub use page::{PluginPage, SettingsPage};
 pub use plugin_dialogs::{
     PermissionDialog, RepositoryDialog, capability_lines, install_permission_prompts,
@@ -51,6 +71,13 @@ pub use plugin_dialogs::{
 };
 pub use plugins::{set_marketplace, set_plugin_manager, update_count};
 pub use plugins_page::{PluginsHeader, PluginsPage, PluginsTab};
+pub use proxy::{download_proxy, marketplace_proxy};
+pub use sections::{
+    AdvancedSettings, ColorSchemeSettings, CommitSettings, DebuggerSettings, EditorGeneralSettings,
+    FileColor, FileColorRule, FileColorSettings, LanguageServerSetting, LanguageServerSettings,
+    NON_PROJECT_SCOPE, NotificationDisplay, NotificationSettings, ProxyMode, ProxySettings,
+    StripTrailingSpaces, TESTS_SCOPE,
+};
 pub use store::{
     ActionsOnSaveSettings, AppearanceSettings, EditorFontSettings, EditorSettings, SettingsStore,
     UserSettings, apply_settings,
