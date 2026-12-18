@@ -212,6 +212,10 @@ pub(crate) struct GutterBackground {
     pub(crate) end_inset: Pixels,
 }
 
+/// The overlay's prepaint: the input bounds, the gutter covers and the
+/// laid-out icons.
+type OverlayLayout = (Bounds<Pixels>, Vec<(Bounds<Pixels>, Hsla)>, Vec<AnyElement>);
+
 pub(crate) fn gutter_overlay(
     state: WeakEntity<EditorState>,
     marks: Vec<GutterMark>,
@@ -274,14 +278,7 @@ pub(crate) fn gutter_overlay(
             }
             (input, covers, icons)
         },
-        |bounds,
-         (input, covers, mut icons): (
-            Bounds<Pixels>,
-            Vec<(Bounds<Pixels>, Hsla)>,
-            Vec<AnyElement>,
-        ),
-         window,
-         cx| {
+        |bounds, (input, covers, mut icons): OverlayLayout, window, cx| {
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 for (cover, color) in covers {
                     window.paint_quad(gpui_kit::fill(cover, color));
