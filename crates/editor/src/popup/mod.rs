@@ -17,6 +17,7 @@
 mod documentation;
 mod intentions;
 mod lookup;
+mod targets;
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -32,6 +33,8 @@ use lsp_types::Hover;
 pub(crate) use documentation::DocumentationView;
 pub(crate) use intentions::{IntentionsView, bulb_icon};
 pub(crate) use lookup::{Lookup, LookupView};
+pub use targets::{TargetChooser, open_target_chooser};
+pub(crate) use targets::{TargetRow, bind_keys as bind_chooser_keys};
 
 use crate::popup::intentions::Intentions;
 

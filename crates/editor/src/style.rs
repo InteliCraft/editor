@@ -38,6 +38,9 @@ pub struct EditorLook {
     matched_brace: HighlightStyle,
     folded_text: HighlightStyle,
     errors: SeverityLook,
+    /// Usage highlights: under the caret (`IdentifierHighlighterPass`) and
+    /// Highlight Usages in File (`HighlightUsagesHandler`), read and write.
+    usages: [SeverityLook; 4],
     warnings: SeverityLook,
     weak_warnings: SeverityLook,
     information: SeverityLook,
@@ -145,6 +148,14 @@ impl EditorLook {
         let weak_warnings = SeverityLook::new(scheme, "WEAK_WARNING_ATTRIBUTES", metrics);
         let information = SeverityLook::new(scheme, "INFORMATION_ATTRIBUTES", metrics);
 
+        let usages = [
+            "IDENTIFIER_UNDER_CARET_ATTRIBUTES",
+            "WRITE_IDENTIFIER_UNDER_CARET_ATTRIBUTES",
+            "SEARCH_RESULT_ATTRIBUTES",
+            "WRITE_SEARCH_RESULT_ATTRIBUTES",
+        ]
+        .map(|key| SeverityLook::new(scheme, key, metrics));
+
         let fold_size = ij_px(tokens.fold_icon_size(), cx);
         let fold_color = Hsla::from(tokens.fold_icon_color());
         let mode = if theme.is_dark() {
@@ -227,6 +238,7 @@ impl EditorLook {
             matched_brace,
             folded_text,
             errors,
+            usages,
             warnings,
             weak_warnings,
             information,
@@ -309,6 +321,12 @@ impl EditorLook {
     /// `FOLDED_TEXT_ATTRIBUTES`.
     pub fn folded_text(&self) -> HighlightStyle {
         self.folded_text
+    }
+
+    /// The look of a usage highlight: under the caret or persistent
+    /// (Highlight Usages in File), of a read or a write access.
+    pub(crate) fn usage(&self, persistent: bool, write: bool) -> &SeverityLook {
+        &self.usages[usize::from(persistent) * 2 + usize::from(write)]
     }
 
     /// The look of a diagnostic severity: errors, warnings, weak warnings

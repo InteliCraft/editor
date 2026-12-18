@@ -35,6 +35,7 @@ lang-api = { path = "../lang-api" }
 lang-lsp = { path = "../lang-lsp" }
 lsp-types = { version = "0.97.0", features = ["proposed"] }
 log = "0.4"
+project = { path = "../project" }
 # The grammar crate gpui-component parses with; the editor walks its trees
 # for folding, breadcrumbs and matched braces.
 tree-sitter = "0.27.2"
@@ -42,3 +43,4 @@ tree-sitter = "0.27.2"
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 futures = "0.3"
+tempfile = "3"

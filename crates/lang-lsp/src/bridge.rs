@@ -172,6 +172,11 @@ impl EditorLspAttachment {
         self.sync.borrow().version
     }
 
+    /// The service the document is attached to.
+    pub fn service(&self) -> Arc<dyn LanguageService> {
+        self.sync.borrow().service.clone()
+    }
+
     /// Tell the service the document was saved.
     pub fn did_save(&self, text: Option<&str>) -> Result<()> {
         let sync = self.sync.borrow();
