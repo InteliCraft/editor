@@ -369,6 +369,35 @@ async fn the_branch_popup_lists_actions_and_branches(cx: &mut TestAppContext) {
     )));
 }
 
+#[gpui_kit::test]
+async fn vcs_branches_in_the_main_menu_opens_the_branch_popup(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+    setup(cx);
+    let repo = repo();
+    let opened = open(cx, &repo).await;
+    win(cx, opened.window, |window, cx| {
+        window.render_frame(cx);
+        window.click("main-menu", cx);
+        let group = window.find_by_label("VCS").bounds().center();
+        window.pointer_move(group, None, cx);
+    });
+    cx.run_until_parked();
+    win(cx, opened.window, |window, cx| {
+        window.render_frame(cx);
+        let item = window.find_by_label("Branches…");
+        assert_ne!(item.disabled(), Some(true), "Branches… is enabled");
+        let at = item.bounds().center();
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(at, gpui_kit::MouseButton::Left, cx);
+    });
+    cx.run_until_parked();
+    win(cx, opened.window, |window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        assert!(window.has_active_dialog(cx), "the branch popup is open");
+    });
+}
+
 /// Opens `src/main.rs` in an editor the session tracks, types `hello` over
 /// `hi`, waits for the Modified marker, and clicks it: the editor reports
 /// the click as it does for the gutter's change-marker lane.

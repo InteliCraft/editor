@@ -38,7 +38,9 @@ pub use double_modifier::DoubleModifierDetector;
 pub use group::{EDITOR_POPUP_MENU, GroupAnchor, GroupItem, PROJECT_VIEW_POPUP_MENU, TOOLS_MENU};
 pub use install::{ActiveKeymap, InstallReport, install_keymap};
 pub use keymap::{Keymap, KeymapLibrary, LINUX_DEFAULT_KEYMAP, ResolvedKeymap, ShortcutWarning};
-pub use registry::{ActionHandler, ActionRegistry, RunAction, handle_run_action, run_action};
+pub use registry::{
+    ActionHandler, ActionRegistry, RunAction, handle_run_action, is_action_enabled, run_action,
+};
 pub use shortcut::{
     KeyStroke, KeyboardShortcut, ModifierKey, ModifierSet, MouseShortcut, Shortcut, ShortcutError,
     display_shortcut,

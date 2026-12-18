@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use actions::{ActionRegistry, KeymapLibrary, LINUX_DEFAULT_KEYMAP, install_keymap};
-use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Bounds, Context, Entity, Modifiers, TestAppContext, Window,
     WindowBounds, WindowOptions, px, size,
@@ -370,6 +370,88 @@ async fn main_menu_opens_from_the_hamburger(cx: &mut TestAppContext) {
             }
         }
     });
+}
+
+/// Opens the main menu's `group` submenu by hovering its row.
+fn open_menu_group(cx: &mut TestAppContext, handle: AnyWindowHandle, group: &str) {
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        window.click("main-menu", cx);
+        let row = window.find_by_label(group).bounds().center();
+        window.pointer_move(row, None, cx);
+    });
+    cx.run_until_parked();
+    win(cx, handle, |window, cx| window.render_frame(cx));
+}
+
+/// Clicks the menu item labelled `label`.
+fn click_menu_item(cx: &mut TestAppContext, handle: AnyWindowHandle, label: &str) {
+    win(cx, handle, |window, cx| {
+        let item = window.find_by_label(label).bounds().center();
+        window.pointer_move(item, None, cx);
+        window.pointer_down(item, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(item, gpui_kit::MouseButton::Left, cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+async fn a_main_menu_item_without_a_handler_is_disabled_and_inert(cx: &mut TestAppContext) {
+    setup(cx);
+    let dispatched = Rc::new(RefCell::new(Vec::<String>::new()));
+    cx.update(|cx| {
+        let dispatched = dispatched.clone();
+        // Reached when no handler takes the action.
+        cx.on_action(move |action: &actions::RunAction, _| {
+            dispatched.borrow_mut().push(action.id().to_string());
+        });
+    });
+    let (handle, workspace) = open(cx, None).await;
+    open_menu_group(cx, handle, "File");
+    let item = win(cx, handle, |window, _| {
+        window.find_by_label("Invalidate Caches…")
+    });
+    assert_eq!(item.disabled(), Some(true), "a dead id draws disabled");
+
+    click_menu_item(cx, handle, "Invalidate Caches…");
+    assert!(
+        dispatched.borrow().is_empty(),
+        "clicking it dispatches nothing"
+    );
+    cx.read(|cx| assert!(workspace.read(cx).is_main_menu_open()));
+}
+
+#[gpui_kit::test]
+async fn a_main_menu_item_with_a_handler_is_enabled_and_runs(cx: &mut TestAppContext) {
+    setup(cx);
+    let ran = Rc::new(RefCell::new(0));
+    cx.update(|cx| {
+        let ran = ran.clone();
+        ActionRegistry::global_mut(cx).on_run("SaveAll", move |_, _| *ran.borrow_mut() += 1);
+    });
+    let (handle, workspace) = open(cx, None).await;
+    open_menu_group(cx, handle, "File");
+    let item = win(cx, handle, |window, _| window.find_by_label("Save All"));
+    assert_ne!(item.disabled(), Some(true));
+
+    click_menu_item(cx, handle, "Save All");
+    assert_eq!(*ran.borrow(), 1);
+    cx.read(|cx| assert!(!workspace.read(cx).is_main_menu_open()));
+}
+
+#[gpui_kit::test]
+async fn a_main_menu_item_a_focused_view_handles_is_enabled(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(|cx| {
+        // Only the workspace root is on the focus path here.
+        ActionRegistry::global_mut(cx).handle_in_view("Workspace", ["InvalidateCaches"]);
+    });
+    let (handle, _workspace) = open(cx, None).await;
+    open_menu_group(cx, handle, "File");
+    let item = win(cx, handle, |window, _| {
+        window.find_by_label("Invalidate Caches…")
+    });
+    assert_ne!(item.disabled(), Some(true));
 }
 
 fn win<R>(

@@ -223,6 +223,9 @@ pub struct Workspace {
     active_panel: Option<PanelId>,
     detector: DoubleModifierDetector,
     main_menu: Option<(Entity<PopupMenu>, Subscription)>,
+    /// What had focus when the last mouse button went down, before the
+    /// click moved it: the main menu acts on that view.
+    focus_before_click: Option<FocusHandle>,
     /// Where the header's VCS widget was last laid out, for the branch
     /// popup to open under it.
     vcs_widget_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
@@ -329,6 +332,7 @@ impl Workspace {
             active_panel: None,
             detector: DoubleModifierDetector::new(),
             main_menu: None,
+            focus_before_click: None,
             vcs_widget_bounds: Default::default(),
             search: None,
             empty_editor: None,
@@ -787,11 +791,15 @@ impl Workspace {
                 )
             })
             .collect();
-        let action_context = self.focus.clone();
+        // Items act on, and are enabled for, the focused view; dismissing
+        // the menu returns focus there.
+        let action_context = window.focused(cx).unwrap_or_else(|| self.focus.clone());
+        let target = main_menu::MenuTarget::capture(window);
         let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
             main_menu::build_menu(
                 menu.action_context(action_context.clone()),
                 tool_windows.clone(),
+                target.clone(),
                 window,
                 cx,
             )
@@ -898,6 +906,12 @@ impl Workspace {
                             .tooltip("Main Menu")
                             .selected(self.main_menu.is_some())
                             .on_click(cx.listener(|this, _, window, cx| {
+                                // The menu acts on the view that had focus
+                                // before the click, as IntelliJ's menus act
+                                // on the last focused component.
+                                if let Some(before) = this.focus_before_click.take() {
+                                    before.focus(window, cx);
+                                }
                                 this.open_main_menu(window, cx);
                             })),
                     ),
@@ -1631,6 +1645,9 @@ impl Render for Workspace {
             })
             .font_family(ij_assets::UI_FONT_FAMILY)
             .text_color(tokens.text().foreground())
+            .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
+                this.focus_before_click = window.focused(cx);
+            }))
             .on_action(actions::handle_run_action)
             .on_action(cx.listener(Self::on_focus_editor))
             .on_action(cx.listener(Self::close_overlay))

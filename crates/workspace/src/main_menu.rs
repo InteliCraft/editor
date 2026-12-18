@@ -2,9 +2,11 @@
 //! actions, registered as [`ActionSpec`]s and shown from the hamburger
 //! button as a popup menu.
 
+use std::rc::Rc;
+
 use actions::{ActionId, ActionRegistry, ActionSpec, GroupItem, RunAction};
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::{App, Context, SharedString, Window};
+use gpui_kit::{App, Context, KeyContext, SharedString, Window};
 
 /// One entry of a main menu group.
 #[derive(Clone, Copy)]
@@ -242,25 +244,66 @@ fn action_text(id: &str, cx: &App) -> SharedString {
         .unwrap_or_else(|| SharedString::from(id.to_owned()))
 }
 
+/// What the main menu enables: the key contexts on the focus path of the
+/// view the menu acts on, captured when it opens (the popup takes focus
+/// after that).
+#[derive(Clone)]
+pub(crate) struct MenuTarget {
+    contexts: Rc<[KeyContext]>,
+}
+
+impl MenuTarget {
+    /// The target for the window's current focus.
+    pub(crate) fn capture(window: &Window) -> Self {
+        Self {
+            contexts: window.context_stack().into(),
+        }
+    }
+
+    /// Whether `id` is enabled: it has a handler, or a view on the focus
+    /// path handles it.
+    fn is_enabled(&self, id: &str, cx: &App) -> bool {
+        cx.try_global::<ActionRegistry>()
+            .is_some_and(|registry| registry.is_enabled(id, &self.contexts))
+    }
+}
+
+/// Adds the item for `id`, greyed out and inert when it is not enabled, as
+/// IntelliJ shows actions whose `update` disables them.
+fn action_item(
+    menu: PopupMenu,
+    id: impl Into<ActionId>,
+    text: SharedString,
+    target: &MenuTarget,
+    cx: &App,
+) -> PopupMenu {
+    let id = id.into();
+    let disabled = !target.is_enabled(id.as_str(), cx);
+    menu.menu_with_disabled(text, Box::new(RunAction::new(id)), disabled)
+}
+
 /// Fills the hamburger popup: one submenu per group. Items dispatch
-/// [`RunAction`], so their shortcuts come from the active keymap.
-/// `extra_view_items` adds the tool window activations to the View group.
+/// [`RunAction`], so their shortcuts come from the active keymap; items no
+/// handler and no view on `target`'s focus path can run are disabled.
+/// `tool_windows` adds the tool window activations to the View group.
 pub(crate) fn build_menu(
     menu: PopupMenu,
     tool_windows: Vec<(ActionId, SharedString)>,
+    target: MenuTarget,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let mut menu = menu;
     for (name, entries) in GROUPS {
         let tool_windows = tool_windows.clone();
+        let target = target.clone();
         let entries: &'static [Entry] = entries;
         let is_view = *name == "View";
         let is_tools = *name == "Tools";
         menu = menu.submenu(*name, window, cx, move |mut submenu, _, cx| {
             if is_view && !tool_windows.is_empty() {
                 for (id, title) in &tool_windows {
-                    submenu = submenu.menu(title.clone(), Box::new(RunAction::new(id.clone())));
+                    submenu = action_item(submenu, id.clone(), title.clone(), &target, cx);
                 }
                 submenu = submenu.separator();
             }
@@ -277,13 +320,13 @@ pub(crate) fn build_menu(
             for item in items {
                 submenu = match item {
                     GroupItem::Own(Action(id, _)) => {
-                        submenu.menu(action_text(id, cx), Box::new(RunAction::new(id)))
+                        action_item(submenu, id, action_text(id, cx), &target, cx)
                     }
                     GroupItem::Own(Separator) => submenu.separator(),
-                    GroupItem::Added(id) => submenu.menu(
-                        action_text(id.as_str(), cx),
-                        Box::new(RunAction::new(id.clone())),
-                    ),
+                    GroupItem::Added(id) => {
+                        let text = action_text(id.as_str(), cx);
+                        action_item(submenu, id, text, &target, cx)
+                    }
                 };
             }
             submenu

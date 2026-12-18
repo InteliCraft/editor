@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use gpui_kit::{Action, App, Global, SharedString, Window};
+use gpui_kit::{Action, App, Global, KeyContext, SharedString, Window};
 use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,9 @@ pub struct ActionRegistry {
     handlers: IndexMap<ActionId, ActionHandler>,
     /// Actions added to groups, by group id, in the order they were added.
     groups: IndexMap<SharedString, Vec<(ActionId, GroupAnchor)>>,
+    /// The ids views handle themselves through their own [`RunAction`]
+    /// listener, by the views' key context identifier.
+    view_actions: IndexMap<SharedString, Vec<ActionId>>,
 }
 
 impl Global for ActionRegistry {}
@@ -119,6 +122,36 @@ impl ActionRegistry {
         self.handlers.contains_key(id)
     }
 
+    /// Declares that a view whose element has the key context `context`
+    /// handles `ids` in its own [`RunAction`] listener, so they are enabled
+    /// while focus is in that view (see [`is_enabled`](Self::is_enabled)).
+    pub fn handle_in_view(
+        &mut self,
+        context: impl Into<SharedString>,
+        ids: impl IntoIterator<Item = impl Into<ActionId>>,
+    ) {
+        let handled = self.view_actions.entry(context.into()).or_default();
+        for id in ids {
+            let id = id.into();
+            if !handled.contains(&id) {
+                handled.push(id);
+            }
+        }
+    }
+
+    /// Whether `id` can run with focus where the key contexts are
+    /// `contexts` (outermost first, as `Window::context_stack` gives them):
+    /// it has a handler, or a view on that path declared it with
+    /// [`handle_in_view`](Self::handle_in_view). IntelliJ greys out the
+    /// actions this is false for, and clicking them does nothing.
+    pub fn is_enabled(&self, id: &str, contexts: &[KeyContext]) -> bool {
+        self.has_handler(id)
+            || self.view_actions.iter().any(|(context, ids)| {
+                ids.iter().any(|handled| handled.as_str() == id)
+                    && contexts.iter().any(|stack| stack.contains(context))
+            })
+    }
+
     /// Adds `action` to the group `group` (for example
     /// [`TOOLS_MENU`](crate::TOOLS_MENU)), or moves it to `anchor` when it
     /// is there already. Unregistering the action removes it again.
@@ -178,6 +211,13 @@ pub fn run_action(id: &str, window: &mut Window, cx: &mut App) -> bool {
     true
 }
 
+/// Whether `id` can run with the window's current focus: see
+/// [`ActionRegistry::is_enabled`].
+pub fn is_action_enabled(id: &str, window: &Window, cx: &App) -> bool {
+    cx.try_global::<ActionRegistry>()
+        .is_some_and(|registry| registry.is_enabled(id, &window.context_stack()))
+}
+
 /// The [`RunAction`] listener for the workspace root:
 /// `div().on_action(actions::handle_run_action)`.
 ///
@@ -214,6 +254,22 @@ mod tests {
         registry.unregister("GotoAction");
         assert!(registry.spec("GotoAction").is_none());
         assert!(!registry.has_handler("GotoAction"));
+    }
+
+    #[test]
+    fn enabled_by_handler_or_by_a_view_on_the_focus_path() {
+        let mut registry = ActionRegistry::default();
+        registry.on_run("SaveAll", |_, _| {});
+        registry.handle_in_view("FileEditor", ["$Copy"]);
+        let editor = [
+            KeyContext::parse("Workspace").unwrap(),
+            KeyContext::parse("FileEditor").unwrap(),
+        ];
+        let tree = [KeyContext::parse("Workspace").unwrap()];
+        assert!(registry.is_enabled("SaveAll", &tree));
+        assert!(registry.is_enabled("$Copy", &editor));
+        assert!(!registry.is_enabled("$Copy", &tree));
+        assert!(!registry.is_enabled("Dead", &editor));
     }
 
     #[test]

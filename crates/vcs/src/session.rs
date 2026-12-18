@@ -38,6 +38,8 @@ const CHERRY_PICK: &str = "Cherry-Pick";
 /// The actions this crate registers, with IntelliJ's ids, texts and icons.
 const ACTIONS: &[(&str, &str, &str)] = &[
     ("Vcs.Branches", "Branches…", ""),
+    // Git's own id for the same popup: VCS › Branches… and its shortcut.
+    ("Git.Branches", "Branches…", ""),
     ("CheckinProject", "Commit…", "vcs/commit"),
     ("Vcs.Push", "Push…", "vcs/push"),
     ("Vcs.UpdateProject", "Update Project…", "vcs/update"),
@@ -88,9 +90,11 @@ pub fn init(cx: &mut App) {
             }
         });
     };
-    on(registry, "Vcs.Branches", |this, window, cx| {
-        this.open_branches(window, cx);
-    });
+    for id in ["Vcs.Branches", "Git.Branches"] {
+        on(registry, id, |this, window, cx| {
+            this.open_branches(window, cx);
+        });
+    }
     on(registry, "CheckinProject", |this, window, cx| {
         this.activate_commit(window, cx)
     });
