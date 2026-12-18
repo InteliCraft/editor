@@ -1,0 +1,29 @@
+[package]
+name = "toolchain"
+description = "External tools Intelicraft drives: the pinned table, resolution and installation, JavaScript runtimes and their debug adapters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+dirs = "6"
+log = "0.4"
+sha2 = "0.10"
+# The JavaScript debug adapter descriptors (feature `dap`).
+dap = { path = "../dap", optional = true }
+process = { path = "../process", optional = true }
+
+[features]
+dap = ["dep:dap", "dep:process"]
+
+[dev-dependencies]
+futures = "0.3"
+smol = "2"
+tempfile = "3"
+
+[[test]]
+name = "js_debug"
+required-features = ["dap"]

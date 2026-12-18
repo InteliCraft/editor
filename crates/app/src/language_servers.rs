@@ -3,19 +3,88 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use editor::FileEditor;
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, WeakEntity,
 };
-use lang_lsp::{LspManagerEvent, LspServerConfig, LspServerManager, ServerKey, ServerStatus};
+use lang_lsp::{
+    LanguageServer, LspManagerEvent, LspServerConfig, LspServerManager, ServerKey, ServerStatus,
+    StartedServer,
+};
+use serde_json::json;
+use toolchain::ToolDirs;
+use toolchain::js::{JsServer, js_server, typescript_server};
+
+/// The id of the TypeScript/JavaScript server (TypeScript 7's
+/// `tsc --lsp --stdio`). Its command is resolved per project when it
+/// starts: the project's TypeScript 7+, else the pinned one.
+pub const TYPESCRIPT_SERVER: &str = "typescript";
+/// The id of `deno lsp`, which serves JavaScript and TypeScript in Deno
+/// projects instead of [`TYPESCRIPT_SERVER`].
+pub const DENO_SERVER: &str = "deno";
 
 /// The language servers Intelicraft knows without any plugin.
 pub fn builtin_servers() -> Vec<LspServerConfig> {
+    // The Deno extension's defaults, as `deno lsp` expects them.
+    let deno = json!({ "enable": true, "lint": true });
     vec![
         LspServerConfig::new("rust-analyzer", "rust-analyzer")
             .root_markers(["Cargo.toml", "rust-project.json"]),
+        LspServerConfig::new(TYPESCRIPT_SERVER, "tsc")
+            .args(["--lsp", "--stdio"])
+            .root_markers(["package.json", "tsconfig.json", "jsconfig.json"]),
+        LspServerConfig::new(DENO_SERVER, "deno")
+            .args(["lsp"])
+            .initialization_options(deno.clone())
+            .settings(json!({ "deno": deno }))
+            .root_markers(["deno.json", "deno.jsonc"]),
     ]
+}
+
+/// Starts a server process; the TypeScript server's command is resolved
+/// for the project at `root` first.
+fn launch(config: &LspServerConfig, root: &Path) -> anyhow::Result<StartedServer> {
+    if config.id().as_ref() == TYPESCRIPT_SERVER {
+        let server = typescript_server(root, &ToolDirs::detect())
+            .ok_or_else(|| anyhow::anyhow!("TypeScript is not installed"))?;
+        log::info!(target: "lsp", "TypeScript server for {}: {server:?}", root.display());
+        let config = config
+            .clone()
+            .command_line(server.command(), server.args().iter().cloned());
+        return LanguageServer::spawn(config, root);
+    }
+    LanguageServer::spawn(config.clone(), root)
+}
+
+/// What [`LanguageServers::attach`] found for an editor's project.
+enum Resolution {
+    /// Start (or reuse) this server.
+    Use(ServerKey),
+    /// The server's executable is missing.
+    Missing(ServerKey),
+    /// A pinned tool the server needs is not installed; it can be.
+    MissingTool(ServerKey, &'static toolchain::Tool),
+}
+
+/// Which server serves the project at `root` for `server_id`: Deno
+/// projects get `deno lsp` instead of the TypeScript server. Blocking.
+fn resolve(server_id: SharedString, command: &Path, root: &Path) -> Resolution {
+    let key = |id: SharedString| ServerKey::new(id, root);
+    if server_id.as_ref() == TYPESCRIPT_SERVER {
+        return match js_server(root, &ToolDirs::detect()) {
+            JsServer::Deno(_) => Resolution::Use(key(DENO_SERVER.into())),
+            JsServer::TypeScript(_) => Resolution::Use(key(server_id)),
+            JsServer::MissingDeno => Resolution::Missing(key(DENO_SERVER.into())),
+            JsServer::MissingTypeScript(tool) => Resolution::MissingTool(key(server_id), tool),
+        };
+    }
+    if executable_exists(command, root) {
+        Resolution::Use(key(server_id))
+    } else {
+        Resolution::Missing(key(server_id))
+    }
 }
 
 /// What [`LanguageServers`] reports.
@@ -33,7 +102,27 @@ pub enum LanguageServersEvent {
         title: SharedString,
         /// What to do about it.
         message: SharedString,
+        /// The pinned tool that would fix it, offered as an Install
+        /// action (`Intelicraft.InstallTool.<name>`).
+        install: Option<SharedString>,
     },
+    /// A tool was installed (or failed to), on behalf of the project at
+    /// `root`.
+    ToolInstalled {
+        /// The project that asked for it.
+        root: PathBuf,
+        /// "TypeScript 7.1.2 installed", or "Cannot install TypeScript".
+        title: SharedString,
+        /// Details; empty on success.
+        message: SharedString,
+        /// Whether it worked.
+        success: bool,
+    },
+}
+
+/// The action id of the Install link for the pinned tool `name`.
+pub fn install_action_id(name: &str) -> String {
+    format!("Intelicraft.InstallTool.{name}")
 }
 
 /// A server a plugin contributed for a language.
@@ -55,6 +144,9 @@ pub struct LanguageServers {
     plugin_servers: Vec<PluginServer>,
     reported: HashSet<SharedString>,
     commands: HashMap<SharedString, PathBuf>,
+    /// Editors waiting for a tool to be installed, with their project root.
+    pending: Vec<(WeakEntity<FileEditor>, PathBuf)>,
+    installing: HashSet<&'static str>,
     _subscription: Subscription,
 }
 
@@ -68,7 +160,7 @@ impl LanguageServers {
             .map(|config| (config.id().clone(), config.command().to_path_buf()))
             .collect();
         let manager = cx.new(|_| {
-            let mut manager = LspServerManager::new();
+            let mut manager = LspServerManager::with_launcher(Arc::new(launch));
             for config in configs {
                 manager.register_config(config);
             }
@@ -88,6 +180,8 @@ impl LanguageServers {
             plugin_servers: Vec::new(),
             reported: HashSet::new(),
             commands,
+            pending: Vec::new(),
+            installing: HashSet::new(),
             _subscription: subscription,
         }
     }
@@ -162,17 +256,27 @@ impl LanguageServers {
         let Some(command) = self.commands.get(&server_id).cloned() else {
             return;
         };
-        let key = ServerKey::new(server_id, root);
         let editor = editor.downgrade();
+        let root = root.to_path_buf();
         cx.spawn(async move |this, cx| {
-            let lookup_root = key.root().to_path_buf();
-            let found = cx
-                .background_spawn(async move { executable_exists(&command, &lookup_root) })
+            let lookup_root = root.clone();
+            let resolution = cx
+                .background_spawn(async move { resolve(server_id, &command, &lookup_root) })
                 .await;
-            if !found {
-                let _ = this.update(cx, |this, cx| this.report_missing(&key, cx));
-                return;
-            }
+            let key = match resolution {
+                Resolution::Use(key) => key,
+                Resolution::Missing(key) => {
+                    let _ = this.update(cx, |this, cx| this.report_missing(&key, cx));
+                    return;
+                }
+                Resolution::MissingTool(key, tool) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.pending.push((editor.clone(), root.clone()));
+                        this.report_missing_tool(&key, tool, cx);
+                    });
+                    return;
+                }
+            };
             let Ok(start) = this.update(cx, |this, cx| {
                 this.manager
                     .update(cx, |manager, cx| manager.ensure_server(key.clone(), cx))
@@ -206,11 +310,103 @@ impl LanguageServers {
         self.report(key, title, reason, cx);
     }
 
+    /// IntelliJ's "<Tool> is not installed" balloon, with Install.
+    fn report_missing_tool(
+        &mut self,
+        key: &ServerKey,
+        tool: &'static toolchain::Tool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.installing.contains(tool.name) {
+            return;
+        }
+        let title = format!("{} is not installed", tool.display_name).into();
+        let message = format!(
+            "Code insight for JavaScript and TypeScript needs the {} {} language server.",
+            tool.display_name, tool.version
+        )
+        .into();
+        self.report_with(key, title, message, Some(tool.name.into()), cx);
+    }
+
+    /// Installs the pinned tool `name` into the user's tools directory,
+    /// then attaches the editors that were waiting for it.
+    pub fn install_tool(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(tool) = toolchain::tool(name) else {
+            log::warn!("no pinned tool {name}");
+            return;
+        };
+        if !self.installing.insert(tool.name) {
+            return;
+        }
+        let root = self
+            .pending
+            .first()
+            .map(|(_, root)| root.clone())
+            .unwrap_or_default();
+        cx.spawn(async move |this, cx| {
+            let installed = cx
+                .background_spawn(async move {
+                    let dirs = ToolDirs::detect();
+                    let target = dirs
+                        .user_root()
+                        .ok_or_else(|| anyhow::anyhow!("no user data directory"))?;
+                    toolchain::install(tool, target)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.installing.remove(tool.name);
+                let (title, message, success) = match installed {
+                    Ok(dir) => {
+                        log::info!("installed {} at {}", tool.name, dir.display());
+                        (
+                            format!("{} {} installed", tool.display_name, tool.version),
+                            String::new(),
+                            true,
+                        )
+                    }
+                    Err(error) => (
+                        format!("Cannot install {}", tool.display_name),
+                        format!("{error:#}"),
+                        false,
+                    ),
+                };
+                // A later failure may warn again.
+                this.reported.retain(|id| id.as_ref() != TYPESCRIPT_SERVER);
+                cx.emit(LanguageServersEvent::ToolInstalled {
+                    root,
+                    title: title.into(),
+                    message: message.into(),
+                    success,
+                });
+                if success {
+                    for (editor, root) in std::mem::take(&mut this.pending) {
+                        if let Some(editor) = editor.upgrade() {
+                            this.attach(&editor, &root, cx);
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     fn report(
         &mut self,
         key: &ServerKey,
         title: SharedString,
         message: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        self.report_with(key, title, message, None, cx);
+    }
+
+    fn report_with(
+        &mut self,
+        key: &ServerKey,
+        title: SharedString,
+        message: SharedString,
+        install: Option<SharedString>,
         cx: &mut Context<Self>,
     ) {
         if !self.reported.insert(key.server_id().clone()) {
@@ -222,6 +418,7 @@ impl LanguageServers {
             root: key.root().to_path_buf(),
             title,
             message,
+            install,
         });
     }
 }

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use code_views::{PROBLEMS_TOOL_WINDOW, ProblemsView, STRUCTURE_TOOL_WINDOW, StructureView};
+use debugger::DebuggerController;
 use editor::{FileEditor, FileEditorEvent, LineSeparator};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
@@ -75,6 +76,7 @@ pub struct ProjectSession {
     structure: Entity<StructureView>,
     problems: Entity<ProblemsView>,
     runs: Entity<RunController>,
+    debugger: Entity<DebuggerController>,
     terminal: Entity<TerminalToolWindow>,
     vcs: Option<Entity<VcsSession>>,
     root: PathBuf,
@@ -161,6 +163,33 @@ impl ProjectSession {
         let run_store = storage.run_configurations_file(&root);
         let run_root = root.clone();
         let runs = cx.new(|cx| RunController::new(workspace, run_root, run_store, window, cx));
+        let debugger = {
+            let debug_root = root.clone();
+            let opener_workspace = workspace.downgrade();
+            cx.new(|cx| {
+                let mut debugger =
+                    DebuggerController::new(workspace, &runs, debug_root, window, cx);
+                // The debugger opens the file it stopped in as any other
+                // navigation does.
+                debugger.set_file_opener(std::rc::Rc::new(move |path, window, cx| {
+                    let workspace = opener_workspace.upgrade()?;
+                    let tab = open_file(&workspace, path, window, cx);
+                    Some(tab.read(cx).editor().clone())
+                }));
+                debugger
+            })
+        };
+        // The Services window replaces its placeholder, in the same place.
+        let services = run::ServicesView::tool_window(&runs, cx);
+        workspace.update(cx, |workspace, cx| {
+            workspace.register_tool_window(services, window, cx);
+        });
+        // So does the Notifications window, which shows the window's
+        // balloon history.
+        let notifications = workspace::NotificationsView::tool_window(workspace, cx);
+        workspace.update(cx, |workspace, cx| {
+            workspace.register_tool_window(notifications, window, cx);
+        });
 
         let mut subscriptions = vec![
             cx.subscribe_in(&view, window, Self::on_project_view_event),
@@ -209,6 +238,7 @@ impl ProjectSession {
             structure,
             problems,
             runs,
+            debugger,
             terminal,
             vcs,
             placement_file: storage.window_placement_file(&root),
@@ -256,7 +286,7 @@ impl ProjectSession {
     }
 
     /// The Terminal tool window hides on its Hide button and when its last
-    /// tab closes.
+    /// tab closes; a Ctrl+clicked file link opens the file.
     fn on_terminal_event(
         &mut self,
         _: &Entity<TerminalToolWindow>,
@@ -264,6 +294,17 @@ impl ProjectSession {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let TerminalToolWindowEvent::OpenFile { path, line, column } = event {
+            if path.is_file()
+                && let Some(tab) = self.open_file(path, window, cx)
+                && let Some(line) = line
+            {
+                let offset = line_offset(path, *line, column.unwrap_or(1));
+                let editor = tab.read(cx).editor().clone();
+                editor.update(cx, |editor, cx| editor.navigate_to(offset, cx));
+            }
+            return;
+        }
         if let TerminalToolWindowEvent::Hide = event
             && let Some(workspace) = self.workspace.upgrade()
         {
@@ -274,6 +315,11 @@ impl ProjectSession {
                 workspace.focus_editor_area(window, cx);
             });
         }
+    }
+
+    /// The debugger of this window: its sessions and breakpoints.
+    pub fn debugger(&self) -> &Entity<DebuggerController> {
+        &self.debugger
     }
 
     /// The run configurations and runs of this window.
@@ -391,6 +437,8 @@ impl ProjectSession {
             .update(cx, |view, cx| view.set_editor(editor.clone(), cx));
         self.runs
             .update(cx, |runs, cx| runs.set_editor(editor.clone(), window, cx));
+        self.debugger
+            .update(cx, |debugger, cx| debugger.set_editor(editor.clone(), cx));
         if let Some(vcs) = &self.vcs {
             vcs.update(cx, |vcs, cx| vcs.set_active_editor(editor.clone(), cx));
         }
@@ -526,18 +574,48 @@ impl ProjectSession {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let LanguageServersEvent::Unavailable {
-            server_id,
-            root,
-            title,
-            message,
-        } = event;
-        if root != &self.root {
-            return;
-        }
-        let notification =
-            Notification::new(NotificationKind::Warning, title.clone(), message.clone());
-        let key = SharedString::from(format!("language-server-{server_id}"));
+        let (key, notification) = match event {
+            LanguageServersEvent::Unavailable {
+                server_id,
+                root,
+                title,
+                message,
+                install,
+            } => {
+                if root != &self.root {
+                    return;
+                }
+                let mut notification =
+                    Notification::new(NotificationKind::Warning, title.clone(), message.clone());
+                if let Some(tool) = install {
+                    notification = notification.with_action(plugin_host::NotificationAction::new(
+                        "Install",
+                        crate::language_servers::install_action_id(tool),
+                    ));
+                }
+                (format!("language-server-{server_id}"), notification)
+            }
+            LanguageServersEvent::ToolInstalled {
+                root,
+                title,
+                message,
+                success,
+            } => {
+                if root != &self.root {
+                    return;
+                }
+                let kind = if *success {
+                    NotificationKind::Information
+                } else {
+                    NotificationKind::Error
+                };
+                (
+                    format!("tool-installed-{title}"),
+                    Notification::new(kind, title.clone(), message.clone()),
+                )
+            }
+        };
+        let key = SharedString::from(key);
         let balloon = plugin_ui::plugin_balloon(key, &notification, cx);
         window.push_notification(balloon, cx);
     }
@@ -689,6 +767,27 @@ fn terminal_tool_window(
     .focus_target(terminal.focus_handle(cx))
 }
 
+/// The byte offset of 1-based `line` and `column` in the file at `path`,
+/// clamped to the file; 0 when it cannot be read.
+fn line_offset(path: &Path, line: u32, column: u32) -> usize {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return 0;
+    };
+    let mut offset = 0;
+    for (ix, row) in text.split_inclusive('\n').enumerate() {
+        if ix + 1 == line as usize {
+            let row = row.trim_end_matches(['\n', '\r']);
+            let column = row
+                .char_indices()
+                .nth(column.saturating_sub(1) as usize)
+                .map_or(row.len(), |(byte, _)| byte);
+            return offset + column;
+        }
+        offset += row.len();
+    }
+    offset
+}
+
 /// The tool windows whose features do not exist yet, so the stripes look
 /// like IntelliJ's.
 fn placeholder_tool_windows() -> Vec<ToolWindowDescriptor> {
@@ -709,12 +808,14 @@ fn placeholder_tool_windows() -> Vec<ToolWindowDescriptor> {
             ToolWindowAnchor::Left,
             "No changes",
         ),
+        // Replaced by the real window once the run controller exists; this
+        // keeps its stripe position.
         placeholder(
             "Services",
             "Services",
             icons::toolwindows::SERVICES,
             ToolWindowAnchor::Bottom,
-            "No services",
+            "No services configured.",
         ),
         placeholder(
             "Version Control",

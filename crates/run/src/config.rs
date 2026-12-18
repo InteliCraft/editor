@@ -198,6 +198,111 @@ impl ShellSettings {
     }
 }
 
+/// A JavaScript runtime command:
+/// `<runtime> [command] <runtime args> <script> <args>`, as IntelliJ's
+/// Node.js (`NodeJsRunConfiguration`), Deno and Bun configurations run.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct JsSettings {
+    /// The runtime's subcommand: `run`, `test` or `task` for Deno and Bun;
+    /// none for Node.js.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// The file to run (relative to the working directory), or the
+    /// package script or task name.
+    pub script: String,
+    /// Options to the runtime, before the script (`--inspect`, `-A`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runtime_args: Vec<String>,
+    /// Arguments to the script.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// The interpreter; the runtime on `PATH` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interpreter: Option<PathBuf>,
+}
+
+impl JsSettings {
+    /// Runs `script` with no subcommand (Node.js).
+    pub fn script(script: impl Into<String>) -> Self {
+        Self {
+            script: script.into(),
+            ..Self::default()
+        }
+    }
+
+    /// `<command> <script>` (Deno and Bun).
+    pub fn command(command: impl Into<String>, script: impl Into<String>) -> Self {
+        Self {
+            command: Some(command.into()),
+            script: script.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Sets the runtime options.
+    pub fn runtime_args<I: IntoIterator<Item = S>, S: Into<String>>(mut self, args: I) -> Self {
+        self.runtime_args = args.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Sets the script arguments.
+    pub fn args<I: IntoIterator<Item = S>, S: Into<String>>(mut self, args: I) -> Self {
+        self.args = args.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// The arguments after the runtime executable.
+    pub fn command_line(&self) -> Vec<String> {
+        self.command
+            .iter()
+            .cloned()
+            .chain(self.runtime_args.iter().cloned())
+            .chain((!self.script.is_empty()).then(|| self.script.clone()))
+            .chain(self.args.iter().cloned())
+            .collect()
+    }
+
+    /// Whether it runs tests (`deno test`, `bun test`, `node --test`).
+    pub fn is_test(&self) -> bool {
+        self.command.as_deref() == Some("test") || self.runtime_args.iter().any(|a| a == "--test")
+    }
+}
+
+/// An npm script (IntelliJ's `NpmRunConfiguration`):
+/// `npm run <script> -- <args>`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NpmSettings {
+    /// The `package.json` script.
+    pub script: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// The package manager; `npm` on `PATH` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_manager: Option<PathBuf>,
+}
+
+impl NpmSettings {
+    /// `npm run <script>`.
+    pub fn new(script: impl Into<String>) -> Self {
+        Self {
+            script: script.into(),
+            ..Self::default()
+        }
+    }
+
+    /// The arguments after `npm`.
+    pub fn command_line(&self) -> Vec<String> {
+        let mut args = vec!["run".to_owned(), self.script.clone()];
+        if !self.args.is_empty() {
+            args.push("--".into());
+            args.extend(self.args.iter().cloned());
+        }
+        args
+    }
+}
+
 /// The kind of a configuration and its kind-specific settings.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -207,6 +312,15 @@ pub enum ConfigurationKind {
     Cargo(CargoSettings),
     /// A shell script.
     ShellScript(ShellSettings),
+    /// A Node.js script.
+    #[serde(rename = "nodejs")]
+    NodeJs(JsSettings),
+    /// A Deno command (`deno run`, `deno test`, `deno task`).
+    Deno(JsSettings),
+    /// A Bun command (`bun run`, `bun test`).
+    Bun(JsSettings),
+    /// An npm script.
+    Npm(NpmSettings),
 }
 
 impl ConfigurationKind {
@@ -216,7 +330,28 @@ impl ConfigurationKind {
         match self {
             Self::Cargo(_) => CARGO_TYPE,
             Self::ShellScript(_) => SHELL_SCRIPT_TYPE,
+            Self::NodeJs(_) => NODE_JS_TYPE,
+            Self::Deno(_) => DENO_TYPE,
+            Self::Bun(_) => BUN_TYPE,
+            Self::Npm(_) => NPM_TYPE,
         }
+    }
+
+    /// The JavaScript runtime settings of a Node.js, Deno or Bun
+    /// configuration.
+    pub fn js_settings(&self) -> Option<&JsSettings> {
+        match self {
+            Self::NodeJs(settings) | Self::Deno(settings) | Self::Bun(settings) => Some(settings),
+            _ => None,
+        }
+    }
+
+    /// Whether it runs JavaScript (Node.js, Deno, Bun or npm).
+    pub fn is_javascript(&self) -> bool {
+        matches!(
+            self,
+            Self::NodeJs(_) | Self::Deno(_) | Self::Bun(_) | Self::Npm(_)
+        )
     }
 }
 
@@ -224,6 +359,23 @@ impl ConfigurationKind {
 pub const CARGO_TYPE: &str = "Cargo";
 /// The name of the Shell Script configuration type.
 pub const SHELL_SCRIPT_TYPE: &str = "Shell Script";
+/// The name of the Node.js configuration type.
+pub const NODE_JS_TYPE: &str = "Node.js";
+/// The name of the Deno configuration type.
+pub const DENO_TYPE: &str = "Deno";
+/// The name of the Bun configuration type.
+pub const BUN_TYPE: &str = "Bun";
+/// The name of the npm configuration type.
+pub const NPM_TYPE: &str = "npm";
+/// Every configuration type, in the order the Add menu offers them.
+pub const CONFIGURATION_TYPES: [&str; 6] = [
+    CARGO_TYPE,
+    SHELL_SCRIPT_TYPE,
+    NODE_JS_TYPE,
+    DENO_TYPE,
+    BUN_TYPE,
+    NPM_TYPE,
+];
 
 /// One environment variable.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -319,6 +471,24 @@ impl RunConfiguration {
             }
             ConfigurationKind::Cargo(_) => icons::run_configurations::APPLICATION,
             ConfigurationKind::ShellScript(_) => icons::file_types::SHELL,
+            ConfigurationKind::NodeJs(settings)
+            | ConfigurationKind::Deno(settings)
+            | ConfigurationKind::Bun(settings)
+                if settings.is_test() =>
+            {
+                icons::run_configurations::JUNIT
+            }
+            ConfigurationKind::NodeJs(settings)
+            | ConfigurationKind::Deno(settings)
+            | ConfigurationKind::Bun(settings)
+                if is_typescript_file(&settings.script) =>
+            {
+                icons::file_types::TYPE_SCRIPT
+            }
+            ConfigurationKind::NodeJs(_)
+            | ConfigurationKind::Deno(_)
+            | ConfigurationKind::Bun(_)
+            | ConfigurationKind::Npm(_) => icons::file_types::JAVA_SCRIPT,
         }
     }
 
@@ -356,12 +526,50 @@ impl RunConfiguration {
             ConfigurationKind::ShellScript(settings) => {
                 process::Spec::new(&settings.interpreter).args(["-c", settings.script.as_str()])
             }
+            ConfigurationKind::NodeJs(settings) => {
+                js_spec(settings, "node").args(settings.command_line())
+            }
+            ConfigurationKind::Deno(settings) => {
+                js_spec(settings, "deno").args(settings.command_line())
+            }
+            ConfigurationKind::Bun(settings) => {
+                js_spec(settings, "bun").args(settings.command_line())
+            }
+            ConfigurationKind::Npm(settings) => {
+                let npm = settings
+                    .package_manager
+                    .clone()
+                    .unwrap_or_else(|| PathBuf::from("npm"));
+                process::Spec::new(npm).args(settings.command_line())
+            }
         };
         let spec = spec.cwd(cwd).env("CARGO_TERM_COLOR", "always");
+        // The console understands colors; runtimes off a terminal need to
+        // be told.
+        let spec = if self.kind.is_javascript() {
+            spec.env("FORCE_COLOR", "1")
+        } else {
+            spec
+        };
         self.env
             .iter()
             .fold(spec, |spec, var| spec.env(&var.name, &var.value))
     }
+}
+
+fn js_spec(settings: &JsSettings, runtime: &str) -> process::Spec {
+    let interpreter = settings
+        .interpreter
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(runtime));
+    process::Spec::new(interpreter)
+}
+
+/// Whether `script` names a TypeScript file.
+pub(crate) fn is_typescript_file(script: &str) -> bool {
+    [".ts", ".tsx", ".mts", ".cts"]
+        .iter()
+        .any(|ext| script.ends_with(ext))
 }
 
 /// The run configurations of one project, as the Run widget and the Edit

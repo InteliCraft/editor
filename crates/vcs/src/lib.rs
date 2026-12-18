@@ -13,6 +13,7 @@
 //!
 //! Call [`init`] once after `workspace::init`.
 
+mod annotate;
 mod branch_dialog;
 mod branch_popup;
 mod change_popup;
@@ -24,22 +25,25 @@ mod log_view;
 mod overlay;
 mod repository;
 mod session;
+mod shelf_view;
 #[doc(hidden)]
 pub mod testing;
 mod toolbar;
 mod widgets;
 
+pub use annotate::{AnnotationColumns, color_sequence, format_annotation_date, gutter_annotations};
 pub use branch_dialog::{BranchDialog, BranchDialogKind};
 pub use branch_popup::{BranchAction, BranchPopup, PopupAction, PopupRow};
 pub use change_popup::ChangePopup;
 pub use commit_view::{
-    ChangeGroup, ChangeNode, ChangeRow, CheckState, CommitView, CommitViewEvent,
+    ChangeGroup, ChangeNode, ChangeRow, CheckState, CommitTab, CommitView, CommitViewEvent,
 };
 pub use diff_view::{DIFF_CONTEXT, DiffLoader, DiffRequest, DiffView};
 pub use line_status::{LINE_STATUS_DEBOUNCE, LineStatusEvent, LineStatusTracker, change_markers};
-pub use log_view::{DateFilter, LOG_PAGE_SIZE, LogView, LogViewEvent, format_date};
+pub use log_view::{DateFilter, GitTab, LOG_PAGE_SIZE, LogView, LogViewEvent, format_date};
 pub use repository::{REFRESH_DEBOUNCE, Repository, RepositoryEvent};
 pub use session::{COMMIT_TOOL_WINDOW, VCS_TOOL_WINDOW, VcsSession};
+pub use shelf_view::{ShelfNode, ShelfView, ShelfViewEvent, ShelveDialog};
 pub use widgets::{CheckBox, PushButton, balloon};
 
 /// The right title of a diff of local changes, as IntelliJ names it.

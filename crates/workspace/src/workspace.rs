@@ -36,7 +36,8 @@ use crate::editor_item::{
     EditorPanelEvent, PlaceholderEditor,
 };
 use crate::header::{
-    FrameButtonRow, FrameButtons, ProductIcon, ProjectWidget, frame_gradient, project_color_index,
+    FrameButtonRow, FrameButtons, ProductIcon, ProjectWidget, frame_gradient,
+    next_project_color_index, project_color_index, valid_color_index,
 };
 use crate::main_menu;
 use crate::persistence::{LayoutStore, WorkspaceLayout};
@@ -223,6 +224,8 @@ pub struct Workspace {
     empty_editor: Option<AnyView>,
     store: Option<LayoutStore>,
     save_task: Option<Task<()>>,
+    /// The balloon history the Notifications tool window shows.
+    notifications: Entity<crate::NotificationCenter>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -251,6 +254,7 @@ impl Workspace {
         });
         dock.update(cx, |dock, cx| dock.set_center_emptiable(true, window, cx));
         let status_bar = cx.new(StatusBarWidgetRegistry::new);
+        let notifications = cx.new(|_| crate::NotificationCenter::new());
 
         if let Some(layout) = &saved {
             tool_windows.update(cx, |manager, _| {
@@ -266,10 +270,14 @@ impl Workspace {
         }
 
         let subscriptions = vec![
-            cx.subscribe_in(&tool_windows, window, |this, _, event, _, cx| match event {
-                ToolWindowEvent::LayoutChanged => this.schedule_save(cx),
-                ToolWindowEvent::Registered(_) => cx.notify(),
+            cx.subscribe_in(&tool_windows, window, |this, _, event, _, cx| {
+                this.sync_notifications_panel(cx);
+                match event {
+                    ToolWindowEvent::LayoutChanged => this.schedule_save(cx),
+                    ToolWindowEvent::Registered(_) => cx.notify(),
+                }
             }),
+            cx.observe(&notifications, |_, _, cx| cx.notify()),
             cx.subscribe_in(&dock, window, |this, _, event, window, cx| {
                 if let DockEvent::LayoutChanged = event {
                     this.sync_panels(window, cx);
@@ -292,10 +300,12 @@ impl Workspace {
         })
         .detach();
 
+        let color_index = Self::resolve_color_index(&project, store.as_ref(), saved.as_ref());
+        let new_color = saved.as_ref().and_then(WorkspaceLayout::color_index) != Some(color_index);
         let focus = cx.focus_handle();
         let editor_focus = cx.focus_handle();
         let mut this = Self {
-            color_index: project_color_index(project.root()),
+            color_index,
             run_widget: RunWidgetState {
                 configuration: project.run_configuration.clone(),
                 runnable: project.run_configuration.is_some(),
@@ -318,10 +328,15 @@ impl Workspace {
             empty_editor: None,
             store,
             save_task: None,
+            notifications,
             _subscriptions: subscriptions,
         };
         this.sync_panels(window, cx);
         this.focus_editor_area(window, cx);
+        if new_color {
+            // Keep the new project's color with its layout.
+            this.schedule_save(cx);
+        }
         this
     }
 
@@ -335,6 +350,49 @@ impl Workspace {
     /// The project.
     pub fn project(&self) -> &ProjectInfo {
         &self.project
+    }
+
+    /// The project's palette entry, as `ProjectWindowCustomizerService`
+    /// resolves it: the entry saved with the layout; for a project opened
+    /// the first time, the entry after the last new project's (saved back);
+    /// without a store, the path's hash.
+    fn resolve_color_index(
+        project: &ProjectInfo,
+        store: Option<&LayoutStore>,
+        saved: Option<&WorkspaceLayout>,
+    ) -> usize {
+        if let Some(index) = valid_color_index(saved.and_then(WorkspaceLayout::color_index)) {
+            return index;
+        }
+        let Some(store) = store else {
+            return project_color_index(project.root());
+        };
+        // `Random().nextInt(COLOR_COUNT)` for the first project ever.
+        let random = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.subsec_nanos() as usize);
+        let index = next_project_color_index(store.last_color_index(), random);
+        if let Err(error) = store.save_last_color_index(index) {
+            eprintln!("intelicraft: could not save the project color: {error:#}");
+        }
+        index
+    }
+
+    /// The palette entry of the frame gradient and the project avatar.
+    pub fn project_color_index(&self) -> usize {
+        self.color_index
+    }
+
+    /// Gives the project the palette entry `index` (wrapped into the
+    /// palette), as choosing a color in the project widget does, and saves
+    /// it with the layout.
+    pub fn set_project_color_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        let index = index % crate::header::PROJECT_COLOR_COUNT as usize;
+        if self.color_index != index {
+            self.color_index = index;
+            self.schedule_save(cx);
+            cx.notify();
+        }
     }
 
     /// The window bounds of the header's VCS widget, once laid out;
@@ -381,6 +439,22 @@ impl Workspace {
     /// The status bar widgets.
     pub fn status_bar(&self) -> &Entity<StatusBarWidgetRegistry> {
         &self.status_bar
+    }
+
+    /// The notifications of this window, shown by the Notifications tool
+    /// window.
+    pub fn notifications(&self) -> &Entity<crate::NotificationCenter> {
+        &self.notifications
+    }
+
+    /// Opening the Notifications tool window reads its notifications.
+    fn sync_notifications_panel(&mut self, cx: &mut Context<Self>) {
+        let visible = self
+            .tool_windows
+            .read(cx)
+            .is_visible(crate::NOTIFICATIONS_TOOL_WINDOW);
+        self.notifications
+            .update(cx, |center, cx| center.set_panel_visible(visible, cx));
     }
 
     /// The editor area's dock.
@@ -665,6 +739,7 @@ impl Workspace {
         let manager = self.tool_windows.read(cx);
         let dock = self.dock.read(cx).dump(cx);
         WorkspaceLayout::new(manager.visible_ids(), manager.weights(), Some(&dock))
+            .with_color_index(self.color_index)
     }
 
     /// Writes the layout to the store now. Without a store it does nothing.
@@ -994,6 +1069,12 @@ impl Workspace {
             descriptor.title().clone(),
         )
         .side(side)
+        .badge(
+            (id.as_ref() == crate::NOTIFICATIONS_TOOL_WINDOW)
+                .then(|| self.notifications.read(cx).unread_kind())
+                .flatten()
+                .map(|kind| crate::notifications::badge_color(kind, cx)),
+        )
         .open(manager.is_visible(&id))
         .focused(manager.is_active(&id, window, cx))
         .on_click(cx.listener(move |this, _, window, cx| {

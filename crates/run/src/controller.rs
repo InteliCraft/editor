@@ -19,7 +19,7 @@ use workspace::{RunWidgetState, ToolWindowAnchor, ToolWindowDescriptor, Workspac
 
 use crate::config::{RunConfiguration, RunConfigurations};
 use crate::console::{ActiveConsole, Console, ContentType};
-use crate::context::{Runnable, runnable_at, runnables};
+use crate::context::{Runnable, runnable_at_in, runnables_in};
 use crate::detect::{CargoWorkspace, cargo_metadata};
 use crate::popup;
 use crate::tests_view::{TestResultsEvent, TestResultsView, TestSelection};
@@ -62,6 +62,9 @@ pub enum RunEvent {
     ConfigurationsChanged,
     /// The active editor's run markers changed.
     MarkersChanged,
+    /// The user asked to debug this configuration (the Debug action, the
+    /// gutter popup's "Debug 'X'"). The debugger starts the session.
+    DebugRequested(RunConfiguration),
 }
 
 /// One tab: a configuration's latest run.
@@ -137,6 +140,9 @@ struct Controllers(HashMap<AnyWindowHandle, WeakEntity<RunController>>);
 
 impl Global for Controllers {}
 
+/// Says whether a configuration can be debugged.
+type Debuggable = Rc<dyn Fn(&RunConfiguration) -> bool>;
+
 /// The run feature of one project window: its run configurations, the runs
 /// of the Run tool window, the header's Run widget, and the run markers of
 /// the active Rust editor.
@@ -159,6 +165,10 @@ pub struct RunController {
     stripe_button: bool,
     marked: Option<MarkedEditor>,
     marker_task: Option<Task<()>>,
+    /// Which configurations the debugger can debug; none without one.
+    debuggable: Option<Debuggable>,
+    /// The live debug sessions, counted by the Run widget with the runs.
+    debug_sessions: usize,
     _detect: Option<Task<()>>,
     _save: Option<Task<()>>,
 }
@@ -205,6 +215,8 @@ impl RunController {
             stripe_button: false,
             marked: None,
             marker_task: None,
+            debuggable: None,
+            debug_sessions: 0,
             _detect: None,
             _save: None,
         };
@@ -309,24 +321,40 @@ impl RunController {
         }));
     }
 
-    /// Runs `cargo metadata` and adds the default configurations once.
+    /// Runs `cargo metadata` and reads `package.json` scripts and
+    /// `deno.json` tasks, and adds the default configurations once.
     fn detect(&mut self, cx: &mut Context<Self>) {
-        if !self.root.join("Cargo.toml").is_file() {
-            return;
-        }
         let root = self.root.clone();
-        let metadata = cx.background_spawn(cargo_metadata(root));
+        let js_root = root.clone();
+        let js = cx.background_spawn(async move { crate::js::detect_configurations(&js_root) });
+        let metadata = root
+            .join("Cargo.toml")
+            .is_file()
+            .then(|| cx.background_spawn(cargo_metadata(root)));
         self._detect = Some(cx.spawn(async move |this, cx| {
-            let workspace = match metadata.await {
-                Ok(workspace) => workspace,
-                Err(error) => {
-                    log::info!("no Cargo configurations: {error:#}");
-                    return;
-                }
+            let js = js.await;
+            let workspace = match metadata {
+                Some(metadata) => match metadata.await {
+                    Ok(workspace) => Some(workspace),
+                    Err(error) => {
+                        log::info!("no Cargo configurations: {error:#}");
+                        None
+                    }
+                },
+                None => None,
             };
+            if workspace.is_none() && js.is_empty() {
+                return;
+            }
             let _ = this.update(cx, |this, cx| {
-                let defaults = workspace.default_configurations();
-                this.cargo = Some(workspace);
+                let mut defaults = workspace
+                    .as_ref()
+                    .map(CargoWorkspace::default_configurations)
+                    .unwrap_or_default();
+                defaults.extend(js);
+                if let Some(workspace) = workspace {
+                    this.cargo = Some(workspace);
+                }
                 if this.configurations.add_detected(defaults) {
                     this.configurations_changed(cx);
                 }
@@ -345,11 +373,89 @@ impl RunController {
             configuration: selected.map(|config| SharedString::from(config.name.clone())),
             icon: selected.map(RunConfiguration::icon),
             runnable: selected.is_some(),
-            // There is no debugger yet.
-            debuggable: false,
-            running: self.running_count(),
+            debuggable: selected.is_some_and(|config| self.is_debuggable(config)),
+            running: self.running_count() + self.debug_sessions,
         };
         workspace.update(cx, |workspace, cx| workspace.set_run_widget(state, cx));
+    }
+
+    // Debugging: the debugger crate starts sessions; this controller only
+    // knows what can be debugged and how many sessions are alive.
+
+    /// Sets which configurations can be debugged. The debugger installs
+    /// it; without one nothing is debuggable.
+    pub fn set_debuggable(
+        &mut self,
+        debuggable: impl Fn(&RunConfiguration) -> bool + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.debuggable = Some(Rc::new(debuggable));
+        self.sync_widget(cx);
+        cx.notify();
+    }
+
+    /// Whether `config` can be debugged.
+    pub fn is_debuggable(&self, config: &RunConfiguration) -> bool {
+        self.debuggable
+            .as_ref()
+            .is_some_and(|debuggable| debuggable(config))
+    }
+
+    /// Sets how many debug sessions are alive: the Run widget shows Stop
+    /// while runs or debug sessions are.
+    pub fn set_debug_sessions(&mut self, count: usize, cx: &mut Context<Self>) {
+        if self.debug_sessions != count {
+            self.debug_sessions = count;
+            self.sync_widget(cx);
+        }
+    }
+
+    /// How many debug sessions are alive.
+    pub fn debug_sessions(&self) -> usize {
+        self.debug_sessions
+    }
+
+    /// Asks the debugger to debug `config`
+    /// ([`RunEvent::DebugRequested`]), when it is debuggable.
+    pub fn debug(&mut self, config: RunConfiguration, cx: &mut Context<Self>) -> bool {
+        let debuggable = self.is_debuggable(&config);
+        if debuggable {
+            cx.emit(RunEvent::DebugRequested(config));
+        }
+        debuggable
+    }
+
+    /// `Debug` (Shift+F9): debugs the selected configuration.
+    pub fn debug_selected(&mut self, cx: &mut Context<Self>) -> bool {
+        match self.configurations.selected().cloned() {
+            Some(config) => self.debug(config, cx),
+            None => false,
+        }
+    }
+
+    /// Selects the configuration called `name` and debugs it.
+    pub fn debug_named(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
+        self.select_configuration(name, cx);
+        match self.configurations.get(name).cloned() {
+            Some(config) => self.debug(config, cx),
+            None => false,
+        }
+    }
+
+    /// Debugs a context configuration: it becomes a temporary
+    /// configuration (or reuses an equal one) and is selected, as
+    /// [`Self::run_context_configuration`] does.
+    pub fn debug_context_configuration(
+        &mut self,
+        config: RunConfiguration,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let name = self.configurations.use_temporary(config);
+        self.configurations_changed(cx);
+        match self.configurations.get(&name).cloned() {
+            Some(config) => self.debug(config, cx),
+            None => false,
+        }
     }
 
     // Runs.
@@ -893,7 +999,11 @@ impl RunController {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let configs: Vec<RunConfiguration> = self.configurations.all().cloned().collect();
+        let configs: Vec<(RunConfiguration, bool)> = self
+            .configurations
+            .all()
+            .map(|config| (config.clone(), self.is_debuggable(config)))
+            .collect();
         let selected = self.configurations.selected().map(|c| c.name.clone());
         let controller = cx.weak_entity();
         popup::open_menu(position, window, cx, move |menu, window, cx| {
@@ -925,7 +1035,7 @@ impl RunController {
         self.marker_task = None;
         self.marked = editor.and_then(|editor| {
             let path = editor.read(cx).path()?.to_path_buf();
-            if path.extension().is_none_or(|ext| ext != "rs") {
+            if path.extension().is_none_or(|ext| ext != "rs") && !crate::js::is_js_file(&path) {
                 return None;
             }
             let state = editor.read(cx).editor_state().clone();
@@ -970,14 +1080,21 @@ impl RunController {
         };
         let text = editor.read(cx).editor_state().read(cx).text().to_string();
         let id = editor.entity_id();
+        let path = self
+            .marked
+            .as_ref()
+            .map(|marked| marked.path.clone())
+            .unwrap_or_default();
         if delay.is_zero() {
             self.marker_task = None;
-            self.set_markers(id, runnables(&text), cx);
+            self.set_markers(id, runnables_in(&path, &text), cx);
             return;
         }
         self.marker_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
-            let found = cx.background_spawn(async move { runnables(&text) }).await;
+            let found = cx
+                .background_spawn(async move { runnables_in(&path, &text) })
+                .await;
             let _ = this.update(cx, |this, cx| this.set_markers(id, found, cx));
         }));
     }
@@ -1029,7 +1146,8 @@ impl RunController {
         let state = editor.read(cx).editor_state().read(cx);
         let text = state.text().to_string();
         let offset = state.cursor();
-        let runnable = runnable_at(&text, offset)?;
+        let path = self.marked.as_ref()?.path.clone();
+        let runnable = runnable_at_in(&path, &text, offset)?;
         let config = self.configuration_for(&runnable)?;
         Some(self.run_context_configuration(config, window, cx))
     }
@@ -1049,8 +1167,9 @@ impl RunController {
             return;
         };
         let controller = cx.weak_entity();
+        let debuggable = self.is_debuggable(&config);
         popup::open_menu(position, window, cx, move |menu, _, _| {
-            marker_menu(menu, &config, controller.clone())
+            marker_menu(menu, &config, debuggable, controller.clone())
         });
     }
 }
@@ -1200,14 +1319,15 @@ fn cx_run_gap(cx: &App) -> i32 {
 /// Edit Configurations….
 fn configurations_menu(
     mut menu: PopupMenu,
-    configs: &[RunConfiguration],
+    configs: &[(RunConfiguration, bool)],
     selected: Option<&str>,
     controller: WeakEntity<RunController>,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     menu = menu.min_w(ij_theme::ij_px(cx_popup_width(cx), cx));
-    for config in configs {
+    for (config, debuggable) in configs {
+        let debuggable = *debuggable;
         let name = config.name.clone();
         let icon = config.icon();
         let controller = controller.clone();
@@ -1226,6 +1346,8 @@ fn configurations_menu(
                 let run_name = name.clone();
                 let edit_controller = controller.clone();
                 let edit_name = name.clone();
+                let debug_controller = controller.clone();
+                let debug_name = name.clone();
                 submenu
                     .item(
                         gpui_kit::component::menu::PopupMenuItem::element(config_row(
@@ -1245,7 +1367,14 @@ fn configurations_menu(
                             icons::run::DEBUG,
                             "Debug".into(),
                         ))
-                        .disabled(true),
+                        .disabled(!debuggable)
+                        .on_click(move |_, _, cx| {
+                            if let Some(controller) = debug_controller.upgrade() {
+                                controller.update(cx, |controller, cx| {
+                                    controller.debug_named(&debug_name, cx);
+                                });
+                            }
+                        }),
                     )
                     .separator()
                     .item(
@@ -1282,14 +1411,16 @@ fn cx_popup_width(cx: &App) -> i32 {
     cx.ij_tokens().run().popup_width()
 }
 
-/// The gutter marker popup: Run 'name' (Ctrl+Shift+F10) and the disabled
-/// Debug 'name'.
+/// The gutter marker popup: Run 'name' (Ctrl+Shift+F10) and Debug 'name'.
 fn marker_menu(
     menu: PopupMenu,
     config: &RunConfiguration,
+    debuggable: bool,
     controller: WeakEntity<RunController>,
 ) -> PopupMenu {
     let run = config.clone();
+    let debug = config.clone();
+    let debug_controller = controller.clone();
     menu.item(
         gpui_kit::component::menu::PopupMenuItem::element(config_row(
             icons::run::RUN,
@@ -1310,7 +1441,15 @@ fn marker_menu(
             icons::run::DEBUG,
             format!("Debug '{}'", config.name).into(),
         ))
-        .disabled(true),
+        .disabled(!debuggable)
+        .on_click(move |_, _, cx| {
+            if let Some(controller) = debug_controller.upgrade() {
+                let debug = debug.clone();
+                controller.update(cx, |controller, cx| {
+                    controller.debug_context_configuration(debug, cx);
+                });
+            }
+        }),
     )
 }
 

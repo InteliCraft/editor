@@ -50,9 +50,14 @@ pub enum FolderRole {
     Plain,
     /// A Cargo package root: a module content root.
     Module,
-    /// `src`, `benches` or `examples` of a Cargo package: a source root.
+    /// A folder marked as a source root.
+    ///
+    /// Nothing marks one yet: IntelliJ IDEA Community has no Rust plugin,
+    /// so a Cargo package's `src`, `benches` and `examples` are plain
+    /// folders there, and so they are here.
     Sources,
-    /// `tests` of a Cargo package: a test source root.
+    /// A folder marked as a test source root; a Cargo package's `tests` is
+    /// a plain folder, as for [`Self::Sources`].
     Tests,
     /// An excluded folder such as `target`.
     Excluded,
@@ -223,7 +228,6 @@ impl ExcludeRules {
     pub fn list(&self, dir: &Path) -> io::Result<Vec<DirEntry>> {
         let dir_excluded = self.is_excluded_dir(dir);
         let in_excluded = dir_excluded || self.is_inside_excluded(dir);
-        let is_module = dir.join(CARGO_MANIFEST).is_file();
         let mut entries = Vec::new();
         for item in fs::read_dir(dir)? {
             let item = item?;
@@ -236,7 +240,7 @@ impl ExcludeRules {
             let is_dir = fs::metadata(&path)
                 .map(|meta| meta.is_dir())
                 .unwrap_or(false);
-            let folder = is_dir.then(|| self.folder_role(&path, &name, is_module));
+            let folder = is_dir.then(|| self.folder_role(&path));
             let ignored = self.is_ignored(&path, is_dir);
             entries.push(DirEntry {
                 path: path.into(),
@@ -250,15 +254,11 @@ impl ExcludeRules {
         Ok(entries)
     }
 
-    fn folder_role(&self, path: &Path, name: &str, parent_is_module: bool) -> FolderRole {
+    fn folder_role(&self, path: &Path) -> FolderRole {
         if self.is_excluded_dir(path) {
             FolderRole::Excluded
         } else if path.join(CARGO_MANIFEST).is_file() {
             FolderRole::Module
-        } else if parent_is_module && matches!(name, "src" | "benches" | "examples") {
-            FolderRole::Sources
-        } else if parent_is_module && name == "tests" {
-            FolderRole::Tests
         } else {
             FolderRole::Plain
         }

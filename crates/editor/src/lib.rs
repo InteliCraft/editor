@@ -13,8 +13,10 @@
 //!   (see `docs/editor-fork-gate.md`).
 //! - Call [`init`] once at startup, after `ij_theme::init`.
 
+mod annotations;
 mod caret;
 mod changes;
+mod debug;
 mod document;
 mod file_editor;
 mod grammar;
@@ -27,7 +29,9 @@ mod popup;
 mod style;
 mod syntax;
 
+pub use annotations::{ANNOTATE_ACTION, AnnotationLine, AnnotationMenuBuilder, GutterAnnotations};
 pub use changes::{ChangeColors, ChangeKind, ChangeMarker};
+pub use debug::{BreakpointState, ExecutionPoint, InlineValue};
 pub use document::{LineSeparator, TextDocument};
 pub use file_editor::{FileEditor, FileEditorEvent, LoadState};
 pub use gutter::Breakpoints;

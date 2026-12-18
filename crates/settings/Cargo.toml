@@ -15,6 +15,7 @@ ij-assets = { path = "../ij-assets" }
 ij-theme = { path = "../ij-theme" }
 ij-ui = { path = "../ij-ui" }
 plugin-host = { path = "../plugin-host" }
+toolchain = { path = "../toolchain" }
 dirs = "6"
 toml = "1"
 

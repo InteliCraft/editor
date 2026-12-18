@@ -20,6 +20,7 @@
 
 mod appearance;
 mod dialog;
+mod nodejs;
 mod page;
 mod plugins;
 mod store;

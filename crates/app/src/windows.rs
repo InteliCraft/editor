@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Entity, PathPromptOptions, SharedString, Task,
     TaskExt as _,
@@ -227,5 +226,6 @@ fn notify(
 ) {
     let notification = Notification::new(kind, title, body);
     let balloon = plugin_ui::plugin_balloon(title.into(), &notification, cx);
-    window.push_notification(balloon, cx);
+    let record = plugin_ui::plugin_notification_record(&notification);
+    workspace::notify_with_balloon(window, record, balloon, cx);
 }

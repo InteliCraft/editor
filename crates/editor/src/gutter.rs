@@ -18,8 +18,9 @@ use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, IntoElement, Pixels, Styled as _,
     WeakEntity, canvas, point,
 };
-use ij_assets::{IconKey, IjIcon, icons};
+use ij_assets::{IconKey, IjIcon};
 
+use crate::debug::DebugMarks;
 use crate::style::LineNumberLane;
 
 /// Line breakpoints, anchored to line-start byte offsets so they follow
@@ -113,11 +114,13 @@ impl BreakpointRows {
 /// Keeps the engine's gutter icon column, IntelliJ's line marker area,
 /// reserved. The engine would paint icons there as one-color masks, so it
 /// gets none: the [`gutter_overlay`] draws every gutter icon in full color.
-pub(crate) struct LineMarkerArea;
+/// Its line backgrounds are the debugger's: the execution line and the
+/// breakpoint lines.
+pub(crate) struct LineMarkerArea(pub(crate) DebugMarks);
 
 impl LineDecorationProvider for LineMarkerArea {
-    fn line_decorations(&self, _: Range<usize>, _: &App) -> Vec<LineDecoration> {
-        Vec::new()
+    fn line_decorations(&self, rows: Range<usize>, cx: &App) -> Vec<LineDecoration> {
+        self.0.line_decorations(rows, cx)
     }
 
     fn has_gutter_icons(&self) -> bool {
@@ -155,24 +158,31 @@ impl GutterMark {
     }
 }
 
-/// The breakpoint glyph, `expui/breakpoints/breakpoint.svg`, drawn with its
-/// own colors.
-pub(crate) const BREAKPOINT_ICON: IconKey = icons::breakpoints::BREAKPOINT;
-
-/// The gutter icons of the breakpoints and line markers, in paint order.
+/// The gutter icons of the breakpoints (by their debugger state), the
+/// execution point and the line markers, in paint order.
 pub(crate) fn gutter_marks(
     breakpoints: &BreakpointRows,
     line_markers: &[(usize, IconKey)],
+    debug: &DebugMarks,
 ) -> Vec<GutterMark> {
     let mut marks: Vec<GutterMark> = breakpoints
         .rows()
         .into_iter()
         .map(|row| GutterMark {
             row,
-            icon: BREAKPOINT_ICON,
+            icon: debug.state(row).icon(),
             lane: GutterLane::LineNumbers,
         })
         .collect();
+    // The execution arrow takes the line number's place on a row without
+    // a breakpoint.
+    if let (Some(row), Some(execution)) = (debug.execution_arrow_row(), debug.execution()) {
+        marks.push(GutterMark {
+            row,
+            icon: execution.icon(),
+            lane: GutterLane::LineNumbers,
+        });
+    }
     marks.extend(line_markers.iter().map(|&(row, icon)| GutterMark {
         row,
         icon,
@@ -233,6 +243,8 @@ pub(crate) fn gutter_overlay(
 
 #[cfg(test)]
 mod tests {
+    use ij_assets::icons;
+
     use super::*;
 
     fn edit(text_before: &Rope, range: Range<usize>, new: &str) -> (InputEdit, Rope) {
@@ -275,7 +287,8 @@ mod tests {
     fn breakpoints_are_full_color_icons_over_the_line_numbers() {
         let rows = BreakpointRows::default();
         rows.set(vec![4]);
-        let marks = gutter_marks(&rows, &[(1, icons::gutter::RUN)]);
+        let debug = DebugMarks::default();
+        let marks = gutter_marks(&rows, &[(1, icons::gutter::RUN)], &debug);
         assert_eq!(marks.len(), 2);
         let breakpoint = marks[0];
         assert_eq!(breakpoint.lane(), GutterLane::LineNumbers);
@@ -291,5 +304,19 @@ mod tests {
         );
         assert_eq!(marks[1].lane(), GutterLane::Markers);
         assert!(rows.contains(4) && !rows.contains(1));
+
+        // A debugger's view of the breakpoint picks the icon, and the
+        // execution arrow sits over the line number of its row.
+        debug.set_breakpoint_rows(vec![4]);
+        debug.set_states(
+            [(4, crate::BreakpointState::Verified)]
+                .into_iter()
+                .collect(),
+        );
+        debug.set_execution(Some(crate::ExecutionPoint::new(2)));
+        let marks = gutter_marks(&rows, &[], &debug);
+        assert_eq!(marks[0].icon(), icons::breakpoints::BREAKPOINT_VALID);
+        assert_eq!(marks[1].icon(), icons::debugger::NEXT_STATEMENT);
+        assert_eq!(marks[1].lane(), GutterLane::LineNumbers);
     }
 }

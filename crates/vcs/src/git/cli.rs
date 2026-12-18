@@ -328,4 +328,118 @@ impl Git {
         };
         self.ok(["push", "--set-upstream", remote, "HEAD"]).await
     }
+
+    /// `git blame --porcelain` of `path` (relative to the root) with
+    /// `contents` as the file's text, so lines changed in the editor or on
+    /// disk come back as not committed yet (`GitFileAnnotation` of the
+    /// current revision plus the local changes).
+    pub async fn blame(&self, path: &str, contents: Option<String>) -> Result<super::blame::Blame> {
+        let mut args = vec!["blame".to_owned(), "--porcelain".to_owned()];
+        if contents.is_some() {
+            args.push("--contents".to_owned());
+            args.push("-".to_owned());
+        }
+        args.push("--".to_owned());
+        args.push(path.to_owned());
+        let output = self.run(args, contents).await?.into_result()?;
+        Ok(super::blame::Blame::parse(output.stdout()))
+    }
+
+    /// `git cherry-pick <commit>`. A conflict fails with git's message
+    /// and leaves the cherry-pick in progress, as on the command line.
+    pub async fn cherry_pick(&self, commit: &str) -> Result<GitOutput> {
+        self.ok(["cherry-pick", commit]).await
+    }
+
+    /// Deletes `branch` on `remote`: `git push <remote> --delete <branch>`
+    /// (`GitBrancher.deleteRemoteBranch`).
+    pub async fn delete_remote_branch(&self, remote: &str, branch: &str) -> Result<GitOutput> {
+        self.ok(["push", remote, "--delete", branch]).await
+    }
+
+    /// The patch of `paths` against `HEAD`, binary-safe; unversioned files
+    /// come as additions.
+    pub async fn diff_patch(&self, paths: &[String], unversioned: &[String]) -> Result<String> {
+        let mut patch = String::new();
+        if !paths.is_empty() {
+            let mut args = vec![
+                "diff".to_owned(),
+                "--binary".to_owned(),
+                "--no-color".to_owned(),
+                "--no-ext-diff".to_owned(),
+                "HEAD".to_owned(),
+                "--".to_owned(),
+            ];
+            args.extend(paths.iter().cloned());
+            patch.push_str(self.ok(args).await?.stdout());
+        }
+        for path in unversioned {
+            // `--no-index` exits with 1 when the files differ.
+            let output = self
+                .run(
+                    [
+                        "diff",
+                        "--binary",
+                        "--no-color",
+                        "--no-ext-diff",
+                        "--no-index",
+                        "--",
+                        "/dev/null",
+                        path.as_str(),
+                    ],
+                    None,
+                )
+                .await?;
+            if output.stdout().is_empty() && !output.is_success() {
+                anyhow::bail!(output.error_text());
+            }
+            patch.push_str(output.stdout());
+        }
+        Ok(patch)
+    }
+
+    /// Applies `patch` to the working tree (`git apply`), with the index
+    /// left alone; with `check` it only tests whether it applies.
+    pub async fn apply_patch(&self, patch: &str, check: bool) -> Result<GitOutput> {
+        let mut args = vec!["apply", "--whitespace=nowarn"];
+        if check {
+            args.push("--check");
+        }
+        args.push("-");
+        self.run(args, Some(patch.to_owned())).await?.into_result()
+    }
+
+    /// The paths a patch touches (`git apply --numstat`).
+    pub async fn patch_paths(&self, patch: &str) -> Result<Vec<String>> {
+        let output = self
+            .run(["apply", "--numstat", "-"], Some(patch.to_owned()))
+            .await?
+            .into_result()?;
+        Ok(output
+            .stdout()
+            .lines()
+            .filter_map(|line| line.splitn(3, '\t').nth(2))
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// The text of `path` after `patch` is applied to `HEAD`, read through
+    /// a scratch index so the working tree is not touched (the Shelf's
+    /// Show Diff). `None` when the patch deletes the file.
+    pub async fn patched_text(&self, patch: &str, path: &str) -> Result<Option<String>> {
+        let dir = tempfile::tempdir()?;
+        let index = dir.path().join("index");
+        let scratch = self.clone().with_env("GIT_INDEX_FILE", index.as_os_str());
+        // An unborn branch has no tree; the index starts empty then.
+        let _ = scratch.run(["read-tree", "HEAD"], None).await?;
+        scratch
+            .run(
+                ["apply", "--cached", "--whitespace=nowarn", "-"],
+                Some(patch.to_owned()),
+            )
+            .await?
+            .into_result()?;
+        let shown = scratch.run(["show", &format!(":{path}")], None).await?;
+        Ok(shown.is_success().then(|| shown.stdout().to_owned()))
+    }
 }

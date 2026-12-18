@@ -1049,6 +1049,50 @@ token_group! {
         /// uses it as a radius
         /// (`NotificationBalloonRoundShadowBorderProvider.CORNER_RADIUS`).
         corner_radius: i32,
+        /// An unread item of the Notifications tool window:
+        /// `NotificationsToolwindow.newNotification.background`, default
+        /// `JBColor(0xE6EEF7, 0x45494A)` (`NotificationComponent.NEW_COLOR`).
+        new_background: IjColor,
+        /// `NotificationsToolwindow.Notification.hoverBackground`, default
+        /// the tool window background.
+        hover_background: IjColor,
+        /// The group titles and timestamps: `Label.infoForeground`
+        /// (`NotificationComponent.INFO_COLOR`).
+        info_foreground: IjColor,
+        /// The group panel's top inset and the gap under its title
+        /// (`NotificationGroupComponent`, 8 and 8).
+        group_top: i32,
+        /// The group title's left inset (18) and the "Clear all" link's
+        /// right inset (20).
+        group_title_insets: IjInsets,
+        /// The list's insets (`JBUI.Borders.empty(0, 8, 0, 10)`).
+        list_insets: IjInsets,
+        /// Between the items of the list (`VerticalLayout(10)`).
+        item_gap: i32,
+        /// Around an item (`JBUI.Borders.empty(10, 10, 10, 0)`).
+        item_insets: IjInsets,
+        /// Between an item's icon and its text (`BorderLayout(7, 0)`).
+        item_icon_gap: i32,
+        /// Between an item's title, content and actions
+        /// (`VerticalLayout(8)`), and the text's right inset (10).
+        item_text_gap: i32,
+        /// Between action links (`HorizontalLayout(16)`).
+        action_gap: i32,
+        /// The timestamp's right inset (`JBUI.Borders.emptyRight(10)`).
+        time_right_inset: i32,
+        /// The stripe icon's unread dot: `IconBadge.infoBackground`,
+        /// default `JBColor(0x588CF3, 0x548AF7)`.
+        badge_info: IjColor,
+        /// `IconBadge.errorBackground`, default `JBColor(0xE55765,
+        /// 0xDB5C5C)`.
+        badge_error: IjColor,
+        /// The dot's center and radius, and the ring cut around it, in
+        /// twentieths of the icon (`BadgeDotProvider`: `IconBadge.dotX`
+        /// 16.5, `dotY` 3.5, `dotRadius` 3.5, `borderWidth` 1.5).
+        badge_dot_x: f32,
+        badge_dot_y: f32,
+        badge_dot_radius: f32,
+        badge_border: f32,
     }
 }
 
@@ -1585,6 +1629,8 @@ pub use vcs::{VcsLogTokens, VcsTokens};
 
 mod run;
 pub use run::RunTokens;
+mod debugger;
+pub use debugger::DebuggerTokens;
 
 /// Every token group of one theme at one density.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1623,6 +1669,7 @@ pub struct IjTokens {
     vcs: VcsTokens,
     vcs_log: VcsLogTokens,
     run: RunTokens,
+    debugger: DebuggerTokens,
 }
 
 macro_rules! group_readers {
@@ -1689,6 +1736,7 @@ impl IjTokens {
             vcs: source.vcs(),
             vcs_log: source.vcs_log(),
             run: source.run(),
+            debugger: source.debugger(),
         }
     }
 
@@ -1767,6 +1815,8 @@ impl IjTokens {
         vcs_log: VcsLogTokens,
         /// The Run tool window, test results and run configurations.
         run: RunTokens,
+        /// The Debug tool window and the debugger dialogs.
+        debugger: DebuggerTokens,
     }
 }
 
@@ -2476,6 +2526,36 @@ impl Source<'_> {
                 self.pick(0xD69696, 0x998A8A),
             ),
             corner_radius: self.int("Notification.arc", 12),
+            new_background: self.color(
+                &["NotificationsToolwindow.newNotification.background"],
+                self.pick(0xE6EEF7, 0x45494A),
+            ),
+            hover_background: self.color(
+                &[
+                    "NotificationsToolwindow.Notification.hoverBackground",
+                    "ToolWindow.background",
+                ],
+                self.pick(0xF7F8FA, 0x2B2D30),
+            ),
+            info_foreground: self.color(&["Label.infoForeground"], self.pick(0x808080, 0x8C8C8C)),
+            group_top: 8,
+            group_title_insets: IjInsets::new(0, 18, 0, 20),
+            list_insets: IjInsets::new(0, 8, 0, 10),
+            item_gap: 10,
+            item_insets: IjInsets::new(10, 10, 10, 0),
+            item_icon_gap: 7,
+            item_text_gap: 8,
+            action_gap: 16,
+            time_right_inset: 10,
+            badge_info: self.color(&["IconBadge.infoBackground"], self.pick(0x588CF3, 0x548AF7)),
+            badge_error: self.color(
+                &["IconBadge.errorBackground"],
+                self.pick(0xE55765, 0xDB5C5C),
+            ),
+            badge_dot_x: self.float("IconBadge.dotX", 16.5),
+            badge_dot_y: self.float("IconBadge.dotY", 3.5),
+            badge_dot_radius: self.float("IconBadge.dotRadius", 3.5),
+            badge_border: self.float("IconBadge.borderWidth", 1.5),
         }
     }
 

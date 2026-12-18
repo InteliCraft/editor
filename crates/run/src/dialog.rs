@@ -17,7 +17,8 @@ use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f};
 use ij_ui::{ActionButton, LazyTree, TreeDelegate, TreeEvent, TreeNode, TreeState};
 
 use crate::config::{
-    CARGO_TYPE, CargoCommand, CargoSettings, CargoTarget, ConfigurationKind, RunConfiguration,
+    BUN_TYPE, CONFIGURATION_TYPES, CargoCommand, CargoSettings, CargoTarget, ConfigurationKind,
+    DENO_TYPE, JsSettings, NODE_JS_TYPE, NPM_TYPE, NpmSettings, RunConfiguration,
     SHELL_SCRIPT_TYPE, ShellSettings, env_display, parse_env,
 };
 use crate::controller::RunController;
@@ -56,7 +57,7 @@ impl TreeDelegate for ConfigTree {
     type NodeId = ConfigNode;
 
     fn roots(&self, _: &App) -> Vec<ConfigNode> {
-        [CARGO_TYPE, SHELL_SCRIPT_TYPE]
+        CONFIGURATION_TYPES
             .into_iter()
             .filter(|ty| self.entries.iter().any(|(_, t, _, _)| t == ty))
             .map(ConfigNode::Type)
@@ -92,12 +93,21 @@ impl TreeDelegate for ConfigTree {
     }
 }
 
-fn type_icon(ty: &str) -> ij_assets::IconKey {
-    if ty == SHELL_SCRIPT_TYPE {
-        icons::file_types::SHELL
-    } else {
-        icons::run_configurations::APPLICATION
+pub(crate) fn type_icon(ty: &str) -> ij_assets::IconKey {
+    match ty {
+        SHELL_SCRIPT_TYPE => icons::file_types::SHELL,
+        NODE_JS_TYPE | DENO_TYPE | BUN_TYPE | NPM_TYPE => icons::file_types::JAVA_SCRIPT,
+        _ => icons::run_configurations::APPLICATION,
     }
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_owned).collect()
+}
+
+fn optional_path(text: &str) -> Option<std::path::PathBuf> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.into())
 }
 
 /// The form's text fields.
@@ -109,6 +119,7 @@ struct Fields {
     args: Entity<InputState>,
     script: Entity<InputState>,
     interpreter: Entity<InputState>,
+    runtime_args: Entity<InputState>,
     env: Entity<InputState>,
     working_dir: Entity<InputState>,
 }
@@ -159,6 +170,7 @@ impl EditConfigurationsDialog {
             args: input(window, cx),
             script: input(window, cx),
             interpreter: input(window, cx),
+            runtime_args: input(window, cx),
             env: input(window, cx),
             working_dir: input(window, cx),
         };
@@ -210,7 +222,7 @@ impl EditConfigurationsDialog {
         self.tree.update(cx, |tree, cx| {
             tree.delegate_mut().entries = entries;
             tree.refresh(cx);
-            for ty in [CARGO_TYPE, SHELL_SCRIPT_TYPE] {
+            for ty in CONFIGURATION_TYPES {
                 tree.expand(&ConfigNode::Type(ty), cx);
             }
             if let Some(uid) = selected
@@ -319,6 +331,48 @@ impl EditConfigurationsDialog {
                     cx,
                 );
             }
+            ConfigurationKind::NodeJs(settings)
+            | ConfigurationKind::Deno(settings)
+            | ConfigurationKind::Bun(settings) => {
+                set(
+                    &self.fields.command,
+                    settings.command.clone().unwrap_or_default(),
+                    window,
+                    cx,
+                );
+                set(&self.fields.script, settings.script.clone(), window, cx);
+                set(
+                    &self.fields.runtime_args,
+                    settings.runtime_args.join(" "),
+                    window,
+                    cx,
+                );
+                set(&self.fields.args, settings.args.join(" "), window, cx);
+                set(
+                    &self.fields.interpreter,
+                    settings
+                        .interpreter
+                        .as_ref()
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_default(),
+                    window,
+                    cx,
+                );
+            }
+            ConfigurationKind::Npm(settings) => {
+                set(&self.fields.script, settings.script.clone(), window, cx);
+                set(&self.fields.args, settings.args.join(" "), window, cx);
+                set(
+                    &self.fields.interpreter,
+                    settings
+                        .package_manager
+                        .as_ref()
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_default(),
+                    window,
+                    cx,
+                );
+            }
         }
         cx.notify();
     }
@@ -335,6 +389,7 @@ impl EditConfigurationsDialog {
         let args = value(&self.fields.args, cx);
         let script = value(&self.fields.script, cx);
         let interpreter = value(&self.fields.interpreter, cx);
+        let runtime_args = value(&self.fields.runtime_args, cx);
         let Some(entry) = self
             .entries
             .iter_mut()
@@ -372,6 +427,23 @@ impl EditConfigurationsDialog {
                     settings.interpreter = interpreter.trim().into();
                 }
             }
+            ConfigurationKind::NodeJs(settings)
+            | ConfigurationKind::Deno(settings)
+            | ConfigurationKind::Bun(settings) => {
+                let command = command.trim();
+                if settings.command.is_some() || !command.is_empty() {
+                    settings.command = (!command.is_empty()).then(|| command.to_owned());
+                }
+                settings.script = script.trim().to_owned();
+                settings.runtime_args = words(&runtime_args);
+                settings.args = words(&args);
+                settings.interpreter = optional_path(&interpreter);
+            }
+            ConfigurationKind::Npm(settings) => {
+                settings.script = script.trim().to_owned();
+                settings.args = words(&args);
+                settings.package_manager = optional_path(&interpreter);
+            }
         }
     }
 
@@ -400,10 +472,20 @@ impl EditConfigurationsDialog {
     /// IntelliJ names new configurations).
     pub fn add(&mut self, ty: &str, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.unique_name("Unnamed");
-        let config = if ty == SHELL_SCRIPT_TYPE {
-            RunConfiguration::shell(name, ShellSettings::new(""))
-        } else {
-            RunConfiguration::cargo(name, CargoSettings::new(CargoCommand::Run))
+        let config = match ty {
+            SHELL_SCRIPT_TYPE => RunConfiguration::shell(name, ShellSettings::new("")),
+            NODE_JS_TYPE => {
+                RunConfiguration::new(name, ConfigurationKind::NodeJs(JsSettings::script("")))
+            }
+            DENO_TYPE => RunConfiguration::new(
+                name,
+                ConfigurationKind::Deno(JsSettings::command("run", "").runtime_args(["-A"])),
+            ),
+            BUN_TYPE => {
+                RunConfiguration::new(name, ConfigurationKind::Bun(JsSettings::command("run", "")))
+            }
+            NPM_TYPE => RunConfiguration::new(name, ConfigurationKind::Npm(NpmSettings::new(""))),
+            _ => RunConfiguration::cargo(name, CargoSettings::new(CargoCommand::Run)),
         };
         self.push(config, window, cx);
     }
@@ -493,6 +575,25 @@ impl EditConfigurationsDialog {
                 rows.push(self.field_row("Script text:", &self.fields.script, cx));
                 rows.push(self.field_row("Interpreter path:", &self.fields.interpreter, cx));
             }
+            // IntelliJ's Node.js form labels.
+            ConfigurationKind::NodeJs(_) => {
+                rows.push(self.field_row("Node interpreter:", &self.fields.interpreter, cx));
+                rows.push(self.field_row("Node parameters:", &self.fields.runtime_args, cx));
+                rows.push(self.field_row("JavaScript file:", &self.fields.script, cx));
+                rows.push(self.field_row("Application parameters:", &self.fields.args, cx));
+            }
+            ConfigurationKind::Deno(_) | ConfigurationKind::Bun(_) => {
+                rows.push(self.field_row("Interpreter:", &self.fields.interpreter, cx));
+                rows.push(self.field_row("Command:", &self.fields.command, cx));
+                rows.push(self.field_row("Options:", &self.fields.runtime_args, cx));
+                rows.push(self.field_row("File or task:", &self.fields.script, cx));
+                rows.push(self.field_row("Arguments:", &self.fields.args, cx));
+            }
+            ConfigurationKind::Npm(_) => {
+                rows.push(self.field_row("Package manager:", &self.fields.interpreter, cx));
+                rows.push(self.field_row("Scripts:", &self.fields.script, cx));
+                rows.push(self.field_row("Arguments:", &self.fields.args, cx));
+            }
         }
         rows.push(self.field_row("Environment variables:", &self.fields.env, cx));
         rows.push(self.field_row("Working directory:", &self.fields.working_dir, cx));
@@ -523,18 +624,13 @@ impl Render for EditConfigurationsDialog {
                     .popup_menu({
                         let dialog = cx.weak_entity();
                         move |menu, _, _| {
-                            [CARGO_TYPE, SHELL_SCRIPT_TYPE]
-                                .into_iter()
-                                .fold(menu, |menu, ty| {
-                                    let dialog = dialog.clone();
-                                    menu.item(PopupMenuItem::new(ty).on_click(
-                                        move |_, window, cx| {
-                                            let _ = dialog.update(cx, |dialog, cx| {
-                                                dialog.add(ty, window, cx)
-                                            });
-                                        },
-                                    ))
-                                })
+                            CONFIGURATION_TYPES.into_iter().fold(menu, |menu, ty| {
+                                let dialog = dialog.clone();
+                                menu.item(PopupMenuItem::new(ty).on_click(move |_, window, cx| {
+                                    let _ =
+                                        dialog.update(cx, |dialog, cx| dialog.add(ty, window, cx));
+                                }))
+                            })
                         }
                     }),
             )

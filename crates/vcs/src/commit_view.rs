@@ -7,17 +7,18 @@ use std::collections::{BTreeMap, HashSet};
 
 use actions::RunAction;
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Sizable as _, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, App, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, IntoElement, Render, SharedString, Subscription, Task, Window, div,
-    relative,
+    Focusable, FontWeight, IntoElement, MouseButton, Render, SharedString, Subscription, Task,
+    Window, div, relative,
 };
 use ij_assets::{EDITOR_FONT_FAMILY, IconKey, IconSize, IjIcon, icons};
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_radius};
-use ij_ui::{ActionButton, RowTextStyle, Separator, ToolWindowHeader};
+use ij_ui::{ActionButton, HeaderTab, RowTextStyle, Separator, ToolWindowHeader};
 
 use crate::git::model::{ChangeKind, FileChange};
 use crate::git::read;
@@ -123,9 +124,21 @@ impl ChangeRow {
     }
 }
 
+/// The tabs of the Commit tool window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CommitTab {
+    /// The changes and the commit panel.
+    #[default]
+    Commit,
+    /// The shelved changes, shown while there are any.
+    Shelf,
+}
+
 /// The Commit tool window's content.
 pub struct CommitView {
     repository: Entity<Repository>,
+    shelf: Entity<crate::ShelfView>,
+    tab: CommitTab,
     focus: FocusHandle,
     message: Entity<TextareaState>,
     amend: bool,
@@ -155,7 +168,17 @@ impl CommitView {
         cx: &mut Context<Self>,
     ) -> Self {
         let message = cx.new(|cx| TextareaState::new(window, cx).placeholder("Commit Message"));
-        let subscriptions = vec![cx.subscribe_in(&repository, window, Self::on_repository_event)];
+        let shelf = cx.new(|cx| crate::ShelfView::new(repository.clone(), cx));
+        let subscriptions = vec![
+            cx.subscribe_in(&repository, window, Self::on_repository_event),
+            cx.observe(&shelf, |this, shelf, cx| {
+                // The Shelf tab goes away with the last shelved list.
+                if shelf.read(cx).lists().is_empty() {
+                    this.tab = CommitTab::Commit;
+                }
+                cx.notify();
+            }),
+        ];
         let root_name = repository
             .read(cx)
             .root()
@@ -164,6 +187,8 @@ impl CommitView {
             .unwrap_or_default();
         let mut this = Self {
             repository,
+            shelf,
+            tab: CommitTab::Commit,
             focus: cx.focus_handle().tab_stop(true),
             message,
             amend: false,
@@ -185,6 +210,61 @@ impl CommitView {
         };
         this.sync_changes(cx);
         this
+    }
+
+    /// The Shelf tab's view.
+    pub fn shelf_view(&self) -> &Entity<crate::ShelfView> {
+        &self.shelf
+    }
+
+    /// The tab shown.
+    pub fn tab(&self) -> CommitTab {
+        self.tab
+    }
+
+    pub fn set_tab(&mut self, tab: CommitTab, cx: &mut Context<Self>) {
+        self.tab = tab;
+        cx.notify();
+    }
+
+    /// Shelve Changes…: the selected (or checked) changes, named in a
+    /// dialog (`ShelveChangesAction`).
+    pub fn shelve(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::ShelveDialog>> {
+        let mut changes = self.selected_changes(cx);
+        if changes.is_empty() {
+            changes = self
+                .repository
+                .read(cx)
+                .changes()
+                .iter()
+                .filter(|change| self.checked.contains(change.path()))
+                .cloned()
+                .collect();
+        }
+        if changes.is_empty() {
+            return None;
+        }
+        // The name starts as the commit message, else the change list's
+        // name ("Changes").
+        let message = self.message.read(cx).value().to_string();
+        let initial = message
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .unwrap_or("Changes")
+            .to_owned();
+        Some(crate::shelf_view::open_shelve_dialog(
+            self.repository.clone(),
+            changes,
+            initial,
+            window,
+            cx,
+        ))
     }
 
     /// The visible rows of the tree.
@@ -507,6 +587,9 @@ impl CommitView {
         match action.id().as_str() {
             "ChangesView.Refresh" => self.refresh(cx),
             "ChangesView.Revert" => self.rollback(window, cx),
+            "ChangesView.Shelve" => {
+                self.shelve(window, cx);
+            }
             "ExpandAll" => self.expand_all(cx),
             "CollapseAll" => self.collapse_all(cx),
             _ => cx.propagate(),
@@ -534,9 +617,10 @@ impl CommitView {
                 .tooltip(tooltip)
                 .on_click(move |_, window, cx| window.focus(&focus, cx))
         };
-        // `ChangesViewToolbar`: Refresh, Rollback, Show Diff, View Options,
-        // then Select Opened File, Expand All and Collapse All. Shelving is
-        // not supported, so its button is left out.
+        // `ChangesViewToolbar`: Refresh, Rollback, Show Diff, Shelve, View
+        // Options, then Select Opened File, Expand All and Collapse All.
+        // IntelliJ's toolbar button shelves silently; this one asks for the
+        // name, as Shelve Changes… does.
         toolbar::row(cx)
             .child(toolbar::button(
                 button("commit-refresh", icons::general::REFRESH, "Refresh")
@@ -556,6 +640,12 @@ impl CommitView {
                             cx.emit(CommitViewEvent::ShowDiff(change));
                         }
                     })),
+                cx,
+            ))
+            .child(toolbar::button(
+                button("commit-shelve", icons::vcs::SHELVE, "Shelve Changes…")
+                    .disabled(!has_selection)
+                    .action("ChangesView.Shelve"),
                 cx,
             ))
             .child(toolbar::button(
@@ -650,6 +740,13 @@ impl CommitView {
             .whitespace_nowrap()
             .overflow_hidden()
             .text_color(foreground)
+            .on_mouse_down(MouseButton::Right, {
+                let node = node.clone();
+                cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus, cx);
+                    this.select(node.clone(), cx);
+                })
+            })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
                 this.select(node.clone(), cx);
@@ -851,6 +948,35 @@ impl CommitView {
 
 /// The view options (`ChangesViewManager`'s Group By): grouping by
 /// directory or not.
+/// The changes tree's context menu (`ChangesViewPopupMenu`): the actions
+/// that exist here, in IntelliJ's order.
+fn changes_menu(
+    menu: gpui_kit::component::menu::PopupMenu,
+    view: gpui_kit::WeakEntity<CommitView>,
+) -> gpui_kit::component::menu::PopupMenu {
+    let item = |label: &'static str,
+                run: fn(&mut CommitView, &mut Window, &mut Context<CommitView>)| {
+        let view = view.clone();
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            let _ = view.update(cx, |view, cx| run(view, window, cx));
+        })
+    };
+    menu.item(item("Commit File…", |view, window, cx| {
+        view.focus_message(window, cx)
+    }))
+    .item(item("Rollback…", CommitView::rollback))
+    .separator()
+    .item(item("Show Diff", |view, _, cx| {
+        for change in view.selected_changes(cx) {
+            cx.emit(CommitViewEvent::ShowDiff(change));
+        }
+    }))
+    .separator()
+    .item(item("Shelve Changes…", |view, window, cx| {
+        view.shelve(window, cx);
+    }))
+}
+
 fn view_options(
     menu: gpui_kit::component::menu::PopupMenu,
     this: gpui_kit::WeakEntity<CommitView>,
@@ -909,7 +1035,7 @@ fn rollback_now(repository: &Entity<Repository>, changes: &[FileChange], cx: &mu
 }
 
 /// The icon of a changed file's type.
-fn file_icon(change: &FileChange) -> IconKey {
+pub(crate) fn file_icon(change: &FileChange) -> IconKey {
     project::file_icon(change.file_name())
 }
 
@@ -1074,6 +1200,14 @@ impl Render for CommitView {
         let tree_top = tokens.vcs().commit_tree_top();
         let divider = tokens.vcs().splitter_divider();
         let proportion = tokens.vcs().commit_splitter_proportion();
+        let has_shelf = !self.shelf.read(cx).lists().is_empty();
+        let tab = if has_shelf {
+            self.tab
+        } else {
+            CommitTab::Commit
+        };
+        let shelf = self.shelf.clone();
+        let menu_view = cx.entity().downgrade();
         div()
             .id("commit-view")
             .key_context(KEY_CONTEXT)
@@ -1084,7 +1218,26 @@ impl Render for CommitView {
             .bg(tokens.tool_window().background())
             .text_color(tokens.tree().foreground())
             .child(header_with_border(
-                ToolWindowHeader::new("commit-header", "Commit")
+                // With shelved changes the window has two contents, shown
+                // as the header's tabs (`ChangesViewContentManager`).
+                ToolWindowHeader::new("commit-header", if has_shelf { "" } else { "Commit" })
+                    .when(has_shelf, |header| {
+                        header
+                            .tab(
+                                HeaderTab::new("commit-tab-commit", "Commit")
+                                    .selected(tab == CommitTab::Commit)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_tab(CommitTab::Commit, cx)
+                                    })),
+                            )
+                            .tab(
+                                HeaderTab::new("commit-tab-shelf", "Shelf")
+                                    .selected(tab == CommitTab::Shelf)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_tab(CommitTab::Shelf, cx)
+                                    })),
+                            )
+                    })
                     .active(active)
                     .always_show_actions(true)
                     // The header's toolbar buttons have the toolbar's button
@@ -1106,54 +1259,65 @@ impl Render for CommitView {
                     )),
                 cx,
             ))
-            .child(
-                // The splitter's two sides: the changes over the commit
-                // panel, with the one-pixel divider between them.
-                // The proportion is of the height without the divider:
-                // the padding takes it out of the percentage's basis.
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .pb(ij_px(divider, cx))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_none()
-                            .h(relative(proportion))
-                            .min_h_0()
-                            .child(toolbar)
-                            .child(
-                                div()
-                                    .id("commit-tree")
-                                    .track_focus(&self.focus)
-                                    .flex_1()
-                                    .min_h_0()
-                                    .overflow_y_scroll()
-                                    .flex()
-                                    .flex_col()
-                                    .pt(ij_px(tree_top, cx))
-                                    .children(rows)
-                                    .when(empty, |this| {
-                                        this.child(
-                                            div()
-                                                .flex_1()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .text_color(
-                                                    cx.ij_tokens().editor().empty_text_foreground(),
-                                                )
-                                                .child("No changes"),
-                                        )
-                                    }),
-                            ),
-                    )
-                    .child(Separator::horizontal())
-                    .child(panel),
-            )
+            .when(tab == CommitTab::Shelf, |this| {
+                this.child(div().flex_1().min_h_0().child(shelf))
+            })
+            .when(tab == CommitTab::Commit, |this| {
+                this.child(
+                    // The splitter's two sides: the changes over the commit
+                    // panel, with the one-pixel divider between them.
+                    // The proportion is of the height without the divider:
+                    // the padding takes it out of the percentage's basis.
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .pb(ij_px(divider, cx))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_none()
+                                .h(relative(proportion))
+                                .min_h_0()
+                                .context_menu(move |menu, _, _| {
+                                    changes_menu(menu, menu_view.clone())
+                                })
+                                .child(toolbar)
+                                .child(
+                                    div()
+                                        .id("commit-tree")
+                                        .track_focus(&self.focus)
+                                        .flex_1()
+                                        .min_h_0()
+                                        // IntelliJ's always-shown scroll bar.
+                                        .overflow_y_scrollbar()
+                                        .flex()
+                                        .flex_col()
+                                        .pt(ij_px(tree_top, cx))
+                                        .children(rows)
+                                        .when(empty, |this| {
+                                            this.child(
+                                                div()
+                                                    .flex_1()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_color(
+                                                        cx.ij_tokens()
+                                                            .editor()
+                                                            .empty_text_foreground(),
+                                                    )
+                                                    .child("No changes"),
+                                            )
+                                        }),
+                                ),
+                        )
+                        .child(Separator::horizontal())
+                        .child(panel),
+                )
+            })
     }
 }
 

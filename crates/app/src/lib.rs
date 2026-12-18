@@ -22,6 +22,7 @@
 //! dropped when the window's workspace is released.
 
 mod file_tab;
+mod js_debug;
 mod keymap;
 mod language_servers;
 mod plugins;
@@ -239,6 +240,7 @@ pub fn init(options: AppOptions, cx: &mut App) {
         window_projects: HashMap::new(),
     });
     register_handlers(cx);
+    js_debug::register(cx);
     init_search_and_settings(cx);
 }
 
@@ -284,6 +286,15 @@ fn register_handlers(cx: &mut App) {
     // Project view | Open In | Terminal: a terminal tab in the selected
     // directory (a file's parent), or the project root.
     registry.on_run("Terminal.OpenInTerminal", open_in_terminal);
+    // The Install link of a "<Tool> is not installed" balloon.
+    for tool in toolchain::TOOLS {
+        let name = tool.name;
+        registry.on_run(language_servers::install_action_id(name), move |_, cx| {
+            if let Some(languages) = Intelicraft::language_servers(cx) {
+                languages.update(cx, |languages, cx| languages.install_tool(name, cx));
+            }
+        });
+    }
 }
 
 fn open_in_terminal(window: &mut Window, cx: &mut App) {

@@ -32,6 +32,9 @@ pub const COMMIT_TOOL_WINDOW: &str = "Commit";
 /// The id of the Git tool window (`ToolWindowId.VCS`), titled "Git".
 pub const VCS_TOOL_WINDOW: &str = "Version Control";
 
+/// The title of a cherry-pick (`cherry.pick.action.text`).
+const CHERRY_PICK: &str = "Cherry-Pick";
+
 /// The actions this crate registers, with IntelliJ's ids, texts and icons.
 const ACTIONS: &[(&str, &str, &str)] = &[
     ("Vcs.Branches", "Branches…", ""),
@@ -50,6 +53,9 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ),
     ("ChangesView.Refresh", "Refresh", "general/refresh"),
     ("ChangesView.Revert", "Rollback…", "vcs/revert"),
+    ("ChangesView.Shelve", "Shelve Changes…", "vcs/shelve"),
+    // `AnnotateToggleAction`, shown for Git as "Annotate with Git Blame".
+    (editor::ANNOTATE_ACTION, "Annotate with Git Blame", ""),
 ];
 
 #[derive(Default)]
@@ -96,6 +102,14 @@ pub fn init(cx: &mut App) {
     on(registry, "Git.CheckoutRevision", |this, window, cx| {
         this.checkout_revision(window, cx)
     });
+    on(registry, editor::ANNOTATE_ACTION, |this, window, cx| {
+        this.toggle_annotate(window, cx)
+    });
+    on(registry, "ChangesView.Shelve", |this, window, cx| {
+        this.commit.update(cx, |commit, cx| {
+            commit.shelve(window, cx);
+        });
+    });
     for id in ["Diff.ShowDiff", "Compare.SameVersion"] {
         on(registry, id, |this, window, cx| {
             this.show_diff_here(window, cx)
@@ -111,7 +125,18 @@ pub struct VcsSession {
     commit: Entity<CommitView>,
     log: Entity<LogView>,
     change_popup: Option<WeakEntity<ChangePopup>>,
+    /// The annotated editors, by editor entity.
+    annotations: HashMap<gpui_kit::EntityId, EditorAnnotation>,
+    annotation_columns: crate::annotate::AnnotationColumns,
+    annotate_tasks: HashMap<gpui_kit::EntityId, gpui_kit::Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The blame shown in one editor.
+struct EditorAnnotation {
+    editor: WeakEntity<FileEditor>,
+    blame: crate::git::blame::Blame,
+    _subscription: Subscription,
 }
 
 impl VcsSession {
@@ -144,6 +169,11 @@ impl VcsSession {
                 cx.subscribe_in(&tracker, window, Self::on_line_status_event),
                 cx.subscribe_in(&commit, window, Self::on_commit_event),
                 cx.subscribe_in(&log, window, Self::on_log_event),
+                cx.subscribe_in(
+                    &commit.read(cx).shelf_view().clone(),
+                    window,
+                    Self::on_shelf_event,
+                ),
             ];
             Self {
                 workspace: workspace.downgrade(),
@@ -152,6 +182,9 @@ impl VcsSession {
                 commit,
                 log,
                 change_popup: None,
+                annotations: HashMap::new(),
+                annotation_columns: Default::default(),
+                annotate_tasks: HashMap::new(),
                 _subscriptions: subscriptions,
             }
         });
@@ -237,18 +270,221 @@ impl VcsSession {
                     Ok(output) => (output.clone(), false),
                     Err(error) => (error.clone(), true),
                 };
-                let title: SharedString = if error {
-                    format!("{title} failed").into()
-                } else {
-                    title.clone()
+                let title: SharedString = match (error, title.as_ref()) {
+                    (true, CHERRY_PICK) if text.contains("CONFLICT") => {
+                        "Cherry-pick conflict".into()
+                    }
+                    (true, deleted) if deleted.starts_with("Deleted remote branch ") => format!(
+                        "Failed to delete remote branch {}",
+                        &deleted["Deleted remote branch ".len()..]
+                    )
+                    .into(),
+                    (true, _) => format!("{title} failed").into(),
+                    (false, _) => title.clone(),
                 };
                 let key = SharedString::from(format!("vcs-{title}"));
                 let message = (!text.is_empty()).then(|| SharedString::from(last_lines(&text)));
+                let record = if error {
+                    workspace::Notification::error(
+                        title.clone(),
+                        message.clone().unwrap_or_default(),
+                    )
+                } else {
+                    workspace::Notification::info(
+                        title.clone(),
+                        message.clone().unwrap_or_default(),
+                    )
+                };
                 let balloon = crate::widgets::balloon(key, title, message, error, cx);
-                window.push_notification(balloon, cx);
+                workspace::notify_with_balloon(window, record, balloon, cx);
             }
             _ => {}
         }
+    }
+
+    /// Annotate (the `Annotate` action, the gutter menu): blames the active
+    /// editor's file, or closes its annotations.
+    pub fn toggle_annotate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.tracker.read(cx).editor() else {
+            return;
+        };
+        if self.annotations.contains_key(&editor.entity_id()) {
+            self.close_annotations(editor.entity_id(), cx);
+        } else {
+            self.annotate(editor, window, cx);
+        }
+    }
+
+    /// Whether `editor` shows annotations.
+    pub fn is_annotated(&self, editor: &Entity<FileEditor>) -> bool {
+        self.annotations.contains_key(&editor.entity_id())
+    }
+
+    /// Runs `git blame` on `editor`'s text and shows it in its gutter.
+    pub fn annotate(
+        &mut self,
+        editor: Entity<FileEditor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let repository = self.repository.read(cx);
+        let Some(relative) = editor
+            .read(cx)
+            .path()
+            .and_then(|path| repository.relative(path))
+        else {
+            return;
+        };
+        let git = repository.git().clone();
+        let text = editor.read(cx).editor_state().read(cx).text().to_string();
+        let id = editor.entity_id();
+        let weak = editor.downgrade();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let blame = cx
+                .background_spawn(async move { git.blame(&relative, Some(text)).await })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.annotate_tasks.remove(&id);
+                let Some(editor) = weak.upgrade() else {
+                    return;
+                };
+                match blame {
+                    Ok(blame) => this.show_blame(editor, blame, window, cx),
+                    Err(error) => {
+                        let message = format!("{error:#}");
+                        workspace::notify(
+                            window,
+                            workspace::Notification::error("Annotate failed", message),
+                            cx,
+                        );
+                    }
+                }
+            });
+        });
+        self.annotate_tasks.insert(id, task);
+    }
+
+    /// Shows `blame` in `editor`'s gutter (what [`Self::annotate`] does
+    /// once `git blame` answers).
+    pub fn show_blame(
+        &mut self,
+        editor: Entity<FileEditor>,
+        blame: crate::git::blame::Blame,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = editor.entity_id();
+        let subscription = match self.annotations.remove(&id) {
+            Some(existing) => existing._subscription,
+            None => cx.subscribe_in(&editor, window, move |this, editor, event, window, cx| {
+                match event {
+                    editor::FileEditorEvent::AnnotationClicked { row } => {
+                        this.show_annotated_commit(editor.entity_id(), *row, window, cx)
+                    }
+                    // Saved text is annotated again, as the line status
+                    // tracker moves IntelliJ's annotations.
+                    editor::FileEditorEvent::Saved
+                        if this.annotations.contains_key(&editor.entity_id()) =>
+                    {
+                        this.annotate(editor.clone(), window, cx)
+                    }
+                    _ => {}
+                }
+            }),
+        };
+        self.annotations.insert(
+            id,
+            EditorAnnotation {
+                editor: editor.downgrade(),
+                blame,
+                _subscription: subscription,
+            },
+        );
+        self.apply_annotations(id, cx);
+    }
+
+    fn apply_annotations(&self, id: gpui_kit::EntityId, cx: &mut Context<Self>) {
+        let Some(annotation) = self.annotations.get(&id) else {
+            return;
+        };
+        let Some(editor) = annotation.editor.upgrade() else {
+            return;
+        };
+        let vcs = *ij_theme::ActiveIjTheme::ij_tokens(&**cx).vcs();
+        let now = jiff::Timestamp::now().as_second();
+        let columns = self.annotation_columns;
+        let session = cx.entity().downgrade();
+        let annotations =
+            crate::annotate::gutter_annotations(&annotation.blame, columns, &vcs, now).with_menu(
+                move |menu, _, window, cx| {
+                    let view = session.clone();
+                    let close = session.clone();
+                    menu.submenu("View", window, cx, move |menu, _, _| {
+                        menu.item(column_toggle(
+                            view.clone(),
+                            "Date",
+                            columns.date,
+                            |columns| columns.date = !columns.date,
+                        ))
+                        .item(column_toggle(
+                            view.clone(),
+                            "Author",
+                            columns.author,
+                            |columns| columns.author = !columns.author,
+                        ))
+                    })
+                    .separator()
+                    .item(
+                        gpui_kit::component::menu::PopupMenuItem::new("Close Annotations")
+                            .on_click(move |_, _, cx| {
+                                let _ = close.update(cx, |this, cx| this.close_annotations(id, cx));
+                            }),
+                    )
+                },
+            );
+        editor.update(cx, |editor, cx| {
+            editor.set_annotations(Some(annotations), cx)
+        });
+    }
+
+    /// Close Annotations.
+    pub fn close_annotations(&mut self, id: gpui_kit::EntityId, cx: &mut Context<Self>) {
+        self.annotate_tasks.remove(&id);
+        if let Some(annotation) = self.annotations.remove(&id)
+            && let Some(editor) = annotation.editor.upgrade()
+        {
+            editor.update(cx, |editor, cx| editor.set_annotations(None, cx));
+        }
+    }
+
+    /// A click on an annotation selects its commit in the Git Log
+    /// (`AnnotateToggleAction`'s `ShowCommitInLog`).
+    fn show_annotated_commit(
+        &mut self,
+        id: gpui_kit::EntityId,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(commit) = self
+            .annotations
+            .get(&id)
+            .and_then(|annotation| annotation.blame.commit_of(row))
+            .filter(|commit| !commit.is_uncommitted())
+            .map(|commit| commit.id().clone())
+        else {
+            return;
+        };
+        if let Some(workspace) = self.workspace.upgrade() {
+            let manager = workspace.read(cx).tool_windows().clone();
+            manager.update(cx, |manager, cx| {
+                manager.activate(VCS_TOOL_WINDOW, window, cx)
+            });
+        }
+        self.log.update(cx, |log, cx| {
+            log.set_tab(crate::log_view::GitTab::Log, cx);
+            log.reveal(commit, cx);
+        });
     }
 
     fn sync_branch(&mut self, cx: &mut Context<Self>) {
@@ -354,7 +590,45 @@ impl VcsSession {
             crate::log_view::LogViewEvent::ShowCommitDiff { commit, change } => {
                 self.show_commit_diff(commit, change, window, cx)
             }
+            crate::log_view::LogViewEvent::CherryPick(commit) => self.cherry_pick(commit, cx),
+            crate::log_view::LogViewEvent::CheckoutRevision(commit) => {
+                let commit = commit.to_string();
+                self.repository.update(cx, |repository, cx| {
+                    repository.run(
+                        "Checkout",
+                        move |git| async move { git.checkout(&commit).await },
+                        cx,
+                    );
+                });
+            }
+            crate::log_view::LogViewEvent::NewBranchFrom(commit) => {
+                self.new_branch(Some(commit.short().to_owned()), window, cx)
+            }
+            crate::log_view::LogViewEvent::DeleteRemoteBranch(name) => {
+                self.delete_remote_branch(name.clone(), window, cx)
+            }
         }
+    }
+
+    fn on_shelf_event(
+        &mut self,
+        _: &Entity<crate::ShelfView>,
+        event: &crate::ShelfViewEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let crate::ShelfViewEvent::ShowDiff { list, path } = event;
+        let git = self.repository.read(cx).git().clone();
+        let root = git.root().to_path_buf();
+        let list = list.clone();
+        let file = path.clone();
+        let request = DiffRequest::new(path.clone(), "HEAD", "Shelved Version", move || {
+            let patch = list.patch()?;
+            let base = text_of(read::head_blob(&root, &file).ok().flatten());
+            let shelved = futures::executor::block_on(git.patched_text(&patch, &file))?;
+            Ok((base, shelved.unwrap_or_default()))
+        });
+        self.open_diff(request, window, cx);
     }
 
     /// Opens the diff of a working tree change: `HEAD` against the file on
@@ -490,6 +764,71 @@ impl VcsSession {
         });
     }
 
+    /// Cherry-Pick from the Log: `git cherry-pick <hash>`. A conflict is
+    /// reported in an error notification with git's message.
+    pub fn cherry_pick(&mut self, commit: &CommitId, cx: &mut Context<Self>) {
+        let hash = commit.to_string();
+        self.repository.update(cx, |repository, cx| {
+            repository.run(
+                CHERRY_PICK,
+                move |git| async move { git.cherry_pick(&hash).await },
+                cx,
+            );
+        });
+    }
+
+    /// Delete on a remote branch (`origin/feature`): IntelliJ's
+    /// confirmation, then `git push <remote> --delete <branch>`.
+    pub fn delete_remote_branch(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let remote = self
+            .repository
+            .read(cx)
+            .branches()
+            .iter()
+            .find(|branch| branch.name() == name)
+            .and_then(|branch| branch.remote().map(str::to_owned))
+            .or_else(|| name.split_once('/').map(|(remote, _)| remote.to_owned()));
+        let Some(remote) = remote else {
+            return;
+        };
+        let branch = name
+            .strip_prefix(&format!("{remote}/"))
+            .unwrap_or(&name)
+            .to_owned();
+        let repository = self.repository.clone();
+        let question: SharedString = format!("Delete remote branch {name}?").into();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let repository = repository.clone();
+            let remote = remote.clone();
+            let branch = branch.clone();
+            let name = name.clone();
+            alert
+                .title("Delete Remote Branch")
+                .description(question.clone())
+                .ok_text("Delete")
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    let remote = remote.clone();
+                    let branch = branch.clone();
+                    repository.update(cx, |repository, cx| {
+                        repository.run(
+                            format!("Deleted remote branch {name}"),
+                            move |git| async move {
+                                git.delete_remote_branch(&remote, &branch).await
+                            },
+                            cx,
+                        );
+                    });
+                    true
+                })
+        });
+    }
+
     pub fn fetch(&mut self, cx: &mut Context<Self>) {
         self.repository.update(cx, |repository, cx| {
             repository.run("Fetch", |git| async move { git.fetch().await }, cx);
@@ -526,6 +865,26 @@ impl VcsSession {
             cx,
         );
     }
+}
+
+/// A "View" toggle of the annotation menu (`ShowHideAspectAction`).
+fn column_toggle(
+    session: WeakEntity<VcsSession>,
+    label: &'static str,
+    checked: bool,
+    flip: fn(&mut crate::annotate::AnnotationColumns),
+) -> gpui_kit::component::menu::PopupMenuItem {
+    gpui_kit::component::menu::PopupMenuItem::new(label)
+        .checked(checked)
+        .on_click(move |_, _, cx| {
+            let _ = session.update(cx, |this, cx| {
+                flip(&mut this.annotation_columns);
+                let ids: Vec<_> = this.annotations.keys().copied().collect();
+                for id in ids {
+                    this.apply_annotations(id, cx);
+                }
+            });
+        })
 }
 
 fn text_of(bytes: Option<Vec<u8>>) -> String {

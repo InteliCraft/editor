@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use editor::{FileEditor, FileEditorEvent, LoadState};
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, SharedString, Subscription,
@@ -143,7 +142,8 @@ impl FileTab {
                     Notification::new(NotificationKind::Error, title, message.clone());
                 let key = SharedString::from(format!("save-failed-{}", self.path.display()));
                 let balloon = plugin_ui::plugin_balloon(key, &notification, cx);
-                window.push_notification(balloon, cx);
+                let record = plugin_ui::plugin_notification_record(&notification);
+                workspace::notify_with_balloon(window, record, balloon, cx);
             }
             FileEditorEvent::LoadFailed { .. } | FileEditorEvent::DirtyChanged { .. } => {
                 cx.notify()

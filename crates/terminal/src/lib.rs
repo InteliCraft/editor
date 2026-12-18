@@ -13,6 +13,7 @@ mod console;
 mod core;
 mod element;
 mod engine;
+mod links;
 mod shell;
 mod tool_window;
 mod view;
@@ -23,4 +24,7 @@ pub use tool_window::{
     CloseTab, DEFAULT_TAB_NAME, NewTab, TerminalToolWindow, TerminalToolWindowEvent, tab_title,
     unique_tab_name,
 };
-pub use view::{TERMINAL_CONTEXT, TerminalEvent, TerminalView, init};
+pub use view::{
+    ClearBuffer, CopySelectedText, LineDown, LineUp, PageDown, PageUp, Paste, SelectAll,
+    TERMINAL_CONTEXT, TerminalEvent, TerminalView, init,
+};

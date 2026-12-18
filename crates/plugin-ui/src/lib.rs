@@ -73,7 +73,9 @@ mod status_widget;
 mod tool_window_view;
 mod windows;
 
-pub use balloon::{PluginBalloon, balloon_action_element_id, plugin_balloon};
+pub use balloon::{
+    PluginBalloon, balloon_action_element_id, plugin_balloon, plugin_notification_record,
+};
 pub use bridge::{PLUGIN_STATUS_WIDGET_ORDER, PluginUiBridge};
 pub use editor_host::{
     FileEditorResolver, OpenFileFn, WorkspaceEditorHost, document_path, document_uri, position_of,

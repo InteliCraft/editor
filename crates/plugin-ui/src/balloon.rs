@@ -91,3 +91,20 @@ pub fn plugin_balloon(key: SharedString, notification: &Notification, cx: &App) 
             })
         })
 }
+
+/// The record of a plugin notification in the Notifications tool window.
+pub fn plugin_notification_record(notification: &Notification) -> workspace::Notification {
+    let kind = match notification.kind() {
+        NotificationKind::Information => workspace::NotificationKind::Information,
+        NotificationKind::Warning => workspace::NotificationKind::Warning,
+        NotificationKind::Error => workspace::NotificationKind::Error,
+    };
+    notification.actions().iter().fold(
+        workspace::Notification::new(
+            kind,
+            notification.title().clone(),
+            notification.body().clone(),
+        ),
+        |record, action| record.with_link(action.label().clone(), action.action_id().clone()),
+    )
+}

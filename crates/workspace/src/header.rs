@@ -17,7 +17,7 @@ use ij_theme::{ActiveIjTheme as _, IjColor, ij_px, ij_radius};
 use ij_ui::IjTooltip;
 
 /// The number of project colors, `RecentProjectColorPalette.COLOR_COUNT`.
-const PROJECT_COLOR_COUNT: i32 = 9;
+pub(crate) const PROJECT_COLOR_COUNT: i32 = 9;
 
 /// Java's `String.hashCode` over UTF-16 code units.
 fn java_hash(text: &str) -> i32 {
@@ -26,14 +26,34 @@ fn java_hash(text: &str) -> i32 {
     })
 }
 
-/// The palette entry of the project at `root`:
-/// `abs(path.hashCode() % ProjectIconPalette.gradients.size)` over the
-/// system-independent path, as `RecentProjectIconHelper` picks the generated
-/// project icon's colors. The frame gradient and the project widget's avatar
-/// share the entry (`ProjectWindowCustomizerService.getProjectColor`).
+/// The palette entry of a project that has no stored entry and nowhere to
+/// store one: `abs(id.hashCode() % ProjectIconPalette.gradients.size)` over
+/// the system-independent path, as `RecentProjectIconHelper` colors the
+/// icon of a project it cannot keep a color for (a non-local one).
+///
+/// A local project's color is not a function of its path: see
+/// [`next_project_color_index`].
 pub(crate) fn project_color_index(root: &Path) -> usize {
     let path = root.to_string_lossy().replace('\\', "/");
     (java_hash(&path) % PROJECT_COLOR_COUNT).unsigned_abs() as usize
+}
+
+/// The palette entry a newly opened project gets
+/// (`ProjectWindowCustomizerService.getOrGenerateAssociatedColorIndex`):
+/// one past the entry the previous new project got, kept application-wide
+/// under `LAST_CALCULATED_COLOR_INDEX_KEY`, starting from a random entry.
+/// The project then keeps its entry (`ProjectColorInfo.associatedIndex` in
+/// its workspace file and `RecentProjectColorInfo` in the recent projects),
+/// so the frame gradient and the avatar stay the same across sessions.
+pub(crate) fn next_project_color_index(last: Option<usize>, random: usize) -> usize {
+    let count = PROJECT_COLOR_COUNT as usize;
+    (last.unwrap_or(random % count) + 1) % count
+}
+
+/// A stored entry, if it is one of the palette's
+/// (`getAssociatedColorIndex`).
+pub(crate) fn valid_color_index(index: Option<usize>) -> Option<usize> {
+    index.filter(|&index| index < PROJECT_COLOR_COUNT as usize)
 }
 
 /// `AvatarUtils.initials`: camel-case capitals, else the first letters of
@@ -419,5 +439,26 @@ mod tests {
         let path = "/home/user/projects/inventory";
         assert_eq!(java_hash(path), -1190100662);
         assert_eq!(project_color_index(Path::new(path)), 8);
+    }
+
+    #[test]
+    fn new_projects_take_the_next_color_after_the_last_one() {
+        // IDEA 2026.3.1's own record of the visual fixtures, in
+        // `options/recentProjects.xml` and `options/other.xml`: the app
+        // fixture opened as entry 6, the commit fixture right after it as 7,
+        // and `LAST_CALCULATED_COLOR_INDEX_KEY` stayed at 7.
+        assert_eq!(next_project_color_index(Some(6), 0), 7);
+        // `(last + 1) % COLOR_COUNT`.
+        assert_eq!(next_project_color_index(Some(8), 0), 0);
+        // The first new project ever starts one past a random entry.
+        assert_eq!(next_project_color_index(None, 4), 5);
+        assert_eq!(next_project_color_index(None, 17), 0);
+    }
+
+    #[test]
+    fn stored_colors_outside_the_palette_are_ignored() {
+        assert_eq!(valid_color_index(Some(7)), Some(7));
+        assert_eq!(valid_color_index(Some(9)), None);
+        assert_eq!(valid_color_index(None), None);
     }
 }

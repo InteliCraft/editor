@@ -13,7 +13,9 @@ use anyhow::{Result, anyhow};
 use futures::channel::oneshot;
 use gpui_kit::{AppContext as _, Context, EventEmitter, SharedString, Task};
 use lang_api::DocumentDiagnostics;
-use lsp_types::{NumberOrString, ProgressParamsValue, ShowMessageParams, WorkDoneProgress};
+use lsp_types::{
+    NumberOrString, ProgressParamsValue, ShowMessageParams, WorkDoneProgress, request::Request as _,
+};
 use smol::channel;
 
 use crate::{
@@ -487,10 +489,17 @@ impl LspServerManager {
                 key: key.clone(),
                 request,
             }),
-            ServerEvent::Refresh(method) => cx.emit(LspManagerEvent::Refresh {
-                key: key.clone(),
-                method,
-            }),
+            ServerEvent::Refresh(method) => {
+                if method == lsp_types::request::WorkspaceDiagnosticRefresh::METHOD
+                    && let Some(service) = &slot.service
+                {
+                    service.refresh_pulled_diagnostics();
+                }
+                cx.emit(LspManagerEvent::Refresh {
+                    key: key.clone(),
+                    method,
+                })
+            }
             ServerEvent::Exited(exit) => {
                 let had_progress = !slot.progress.is_empty();
                 slot.progress.clear();

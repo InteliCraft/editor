@@ -30,12 +30,19 @@ gpui_kit::actions!(
 pub const DEFAULT_TAB_NAME: &str = "Local";
 
 /// What the [`TerminalToolWindow`] asks of its host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TerminalToolWindowEvent {
     /// Hide the tool window: its Hide button was clicked, or its last tab
     /// closed.
     Hide,
+    /// A file link was Ctrl+clicked in a tab: open the file in the editor,
+    /// at a 1-based line and column when the link has them.
+    OpenFile {
+        path: PathBuf,
+        line: Option<u32>,
+        column: Option<u32>,
+    },
 }
 
 /// The title of a tab: the application's title (OSC 0/2) while a command is
@@ -198,6 +205,13 @@ impl TerminalToolWindow {
                 }
                 TerminalEvent::NewTabRequested => {
                     this.new_tab(window, cx);
+                }
+                TerminalEvent::OpenFile { path, line, column } => {
+                    cx.emit(TerminalToolWindowEvent::OpenFile {
+                        path: path.clone(),
+                        line: *line,
+                        column: *column,
+                    });
                 }
                 _ => {}
             },

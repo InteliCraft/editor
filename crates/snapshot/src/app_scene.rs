@@ -53,8 +53,7 @@ const FILES: &[(&str, &str)] = &[
 /// `cargo xtask visual-diff` points the temp folder at
 /// `.cache/visual-fixtures`, and the IntelliJ references were captured from
 /// `.cache/visual-fixtures/inventory`: the fixture goes to that very path, so
-/// the root's location text and the project color (a hash of the path) match
-/// the references. Anywhere else it keeps a folder of its own.
+/// the root's location text matches the references. Anywhere else it keeps a folder of its own.
 fn write_fixture() -> std::io::Result<PathBuf> {
     let temp = std::env::temp_dir();
     let root = if temp.ends_with("visual-fixtures") {
@@ -81,6 +80,9 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
     // server runs.
     intelicraft::init(AppOptions::in_memory(), cx);
     let workspace = intelicraft::project_workspace(&root, window, cx);
+    // The palette entry IntelliJ gave the fixture: its recent projects'
+    // `RecentProjectColorInfo associatedIndex="6"`.
+    workspace.update(cx, |workspace, cx| workspace.set_project_color_index(6, cx));
     intelicraft::open_file(&workspace, &root.join("src/main.rs"), window, cx);
     let store = root.join("src/store.rs");
     let tab = intelicraft::open_file(&workspace, &store, window, cx);

@@ -81,6 +81,16 @@ pub(crate) mod flags {
     /// The second half of a wide character: nothing is drawn.
     pub(crate) const SPACER: u16 = 1 << 7;
     pub(crate) const SELECTED: u16 = 1 << 8;
+    /// The cell is part of an OSC 8 hyperlink.
+    pub(crate) const HYPERLINK: u16 = 1 << 9;
+}
+
+/// An OSC 8 hyperlink on the screen: a run of cells of one row with one URI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Hyperlink {
+    pub(crate) row: u16,
+    pub(crate) columns: std::ops::Range<u16>,
+    pub(crate) uri: Arc<str>,
 }
 
 /// One grid cell, colors resolved.
@@ -159,6 +169,8 @@ pub(crate) struct Snapshot {
     /// The shell marks prompts (OSC 133) and the cursor is at one.
     pub(crate) at_prompt: bool,
     pub(crate) has_selection: bool,
+    /// The OSC 8 hyperlinks of the viewport.
+    pub(crate) hyperlinks: Vec<Hyperlink>,
 }
 
 impl Snapshot {
@@ -664,6 +676,7 @@ impl Core {
         let background = Rgb::from(colors.background);
         let mut lines = Vec::with_capacity(usize::from(rows));
         let mut text = String::new();
+        let mut linked: Vec<(u16, u16)> = Vec::new();
         {
             let mut row_iteration = self.row_iter.update(&snapshot)?;
             while let Some(row) = row_iteration.next() {
@@ -711,6 +724,10 @@ impl Core {
                     if cell.is_selected()? {
                         bits |= flags::SELECTED;
                     }
+                    if raw.has_hyperlink().unwrap_or(false) {
+                        bits |= flags::HYPERLINK;
+                        linked.push((line.len() as u16, lines.len() as u16));
+                    }
                     text.clear();
                     if raw.has_text().unwrap_or(false) {
                         cell.graphemes_utf8(&mut text)?;
@@ -731,6 +748,7 @@ impl Core {
                 lines.push(line);
             }
         }
+        let hyperlinks = self.hyperlinks(&linked);
         let cursor_state = cursor
             .viewport
             .filter(|_| cursor.visible && self.cursor_visible)
@@ -759,7 +777,44 @@ impl Core {
             alternate_screen,
             at_prompt,
             has_selection,
+            hyperlinks,
         })
+    }
+
+    /// The URIs of the hyperlinked viewport cells `cells` (column, row, in
+    /// order), joined into runs.
+    fn hyperlinks(&self, cells: &[(u16, u16)]) -> Vec<Hyperlink> {
+        let mut links: Vec<Hyperlink> = Vec::new();
+        let mut buffer = vec![0u8; 256];
+        for &(x, y) in cells {
+            let point = Point::Viewport(PointCoordinate { x, y: u32::from(y) });
+            let Ok(grid_ref) = self.terminal.grid_ref(point) else {
+                continue;
+            };
+            let len = match grid_ref.hyperlink_uri(&mut buffer) {
+                Ok(len) => len,
+                Err(ghostty_vt::Error::OutOfSpace { required }) => {
+                    buffer.resize(required, 0);
+                    grid_ref.hyperlink_uri(&mut buffer).unwrap_or(0)
+                }
+                Err(_) => 0,
+            };
+            if len == 0 {
+                continue;
+            }
+            let uri = String::from_utf8_lossy(&buffer[..len]);
+            match links.last_mut() {
+                Some(last) if last.row == y && last.columns.end == x && *last.uri == *uri => {
+                    last.columns.end = x + 1;
+                }
+                _ => links.push(Hyperlink {
+                    row: y,
+                    columns: x..x + 1,
+                    uri: uri.into(),
+                }),
+            }
+        }
+        links
     }
 }
 
@@ -773,13 +828,17 @@ fn pwd_path(url: &str) -> String {
         Some(slash) if !rest.starts_with('/') => &rest[slash..],
         _ => rest,
     };
-    let bytes = path.as_bytes();
+    percent_decode(path)
+}
+
+/// `text` with its `%XX` escapes decoded.
+pub(crate) fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut ix = 0;
     while ix < bytes.len() {
         if bytes[ix] == b'%'
-            && ix + 2 < bytes.len()
-            && let Some(byte) = path
+            && let Some(byte) = text
                 .get(ix + 1..ix + 3)
                 .and_then(|hex| u8::from_str_radix(hex, 16).ok())
         {

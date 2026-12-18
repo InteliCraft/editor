@@ -56,9 +56,28 @@ struct OpenDocument {
 pub struct LspLanguageService {
     id: SharedString,
     server: RwLock<LanguageServer>,
-    documents: Mutex<HashMap<DocumentId, OpenDocument>>,
-    diagnostics: Mutex<HashMap<DocumentId, DocumentDiagnostics>>,
+    documents: Arc<Mutex<HashMap<DocumentId, OpenDocument>>>,
+    diagnostics: Arc<DiagnosticsHub>,
+}
+
+/// The latest diagnostics per document and their subscribers, shared with
+/// the pull-diagnostics requests in flight.
+#[derive(Default)]
+struct DiagnosticsHub {
+    latest: Mutex<HashMap<DocumentId, DocumentDiagnostics>>,
     subscribers: Mutex<Vec<mpsc::UnboundedSender<DocumentDiagnostics>>>,
+}
+
+impl DiagnosticsHub {
+    fn publish(&self, batch: DocumentDiagnostics) {
+        lock(&self.latest).insert(batch.document().clone(), batch.clone());
+        self.broadcast(batch);
+    }
+
+    fn broadcast(&self, batch: DocumentDiagnostics) {
+        lock(&self.subscribers)
+            .retain(|subscriber| subscriber.unbounded_send(batch.clone()).is_ok());
+    }
 }
 
 impl std::fmt::Debug for LspLanguageService {
@@ -79,9 +98,8 @@ impl LspLanguageService {
         Self {
             id: format!("lsp:{}", server.id()).into(),
             server: RwLock::new(server),
-            documents: Mutex::default(),
-            diagnostics: Mutex::default(),
-            subscribers: Mutex::default(),
+            documents: Arc::default(),
+            diagnostics: Arc::default(),
         }
     }
 
@@ -97,7 +115,10 @@ impl LspLanguageService {
     /// document on it. Diagnostics from the old server are cleared.
     pub fn replace_server(&self, server: LanguageServer) -> Result<()> {
         *self.server.write().unwrap_or_else(|e| e.into_inner()) = server.clone();
-        let cleared: Vec<DocumentId> = lock(&self.diagnostics).drain().map(|(id, _)| id).collect();
+        let cleared: Vec<DocumentId> = lock(&self.diagnostics.latest)
+            .drain()
+            .map(|(id, _)| id)
+            .collect();
         for document in cleared {
             self.broadcast(DocumentDiagnostics::new(document, None, Vec::new()));
         }
@@ -108,7 +129,7 @@ impl LspLanguageService {
                 .notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
                     text_document: TextDocumentItem::new(
                         id.uri().clone(),
-                        document.language.as_str().to_owned(),
+                        lsp_language_id(document.language.as_str()).to_owned(),
                         document.version.get(),
                         document.text.to_string(),
                     ),
@@ -131,13 +152,12 @@ impl LspLanguageService {
             params.version.map(DocumentVersion::new),
             params.diagnostics,
         );
-        lock(&self.diagnostics).insert(batch.document().clone(), batch.clone());
-        self.broadcast(batch);
+        self.diagnostics.publish(batch);
     }
 
     /// The latest diagnostics for `document`.
     pub fn diagnostics_for(&self, document: &DocumentId) -> Option<DocumentDiagnostics> {
-        lock(&self.diagnostics).get(document).cloned()
+        lock(&self.diagnostics.latest).get(document).cloned()
     }
 
     /// The version last sent for an open document.
@@ -146,8 +166,77 @@ impl LspLanguageService {
     }
 
     fn broadcast(&self, batch: DocumentDiagnostics) {
-        lock(&self.subscribers)
-            .retain(|subscriber| subscriber.unbounded_send(batch.clone()).is_ok());
+        self.diagnostics.broadcast(batch);
+    }
+
+    /// Whether the server wants its diagnostics pulled
+    /// (`textDocument/diagnostic`) rather than pushing them.
+    pub fn pulls_diagnostics(&self) -> bool {
+        let server = self.server();
+        server.with_capabilities(|caps| caps.diagnostic_provider.is_some())
+            || server.has_registration(request::DocumentDiagnosticRequest::METHOD)
+    }
+
+    /// Asks a pull-model server for `document`'s diagnostics and publishes
+    /// them, unless the document changed meanwhile (a newer pull follows).
+    fn pull_diagnostics(&self, document: &DocumentId) {
+        if !self.pulls_diagnostics() {
+            return;
+        }
+        let Some(version) = self.document_version(document) else {
+            return;
+        };
+        // Raw params: lsp-types writes absent optional fields as `null`,
+        // which strict servers (TypeScript 7) reject.
+        let server = self.server();
+        let response = server.connection().request_raw(
+            request::DocumentDiagnosticRequest::METHOD,
+            serde_json::json!({ "textDocument": { "uri": document.uri() } }),
+            server.config().timeout(),
+        );
+        let hub = Arc::downgrade(&self.diagnostics);
+        let document = document.clone();
+        let current = Arc::downgrade(&self.documents);
+        smol::spawn(async move {
+            let report = match response
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|value| {
+                    serde_json::from_value::<lsp_types::DocumentDiagnosticReportResult>(value)
+                        .map_err(anyhow::Error::from)
+                }) {
+                Ok(report) => report,
+                Err(error) => {
+                    log::debug!(target: "lsp", "pull diagnostics: {error:#}");
+                    return;
+                }
+            };
+            let (Some(hub), Some(current)) = (hub.upgrade(), current.upgrade()) else {
+                return;
+            };
+            if lock(&current).get(&document).map(|open| open.version) != Some(version) {
+                return;
+            }
+            let items = match report {
+                lsp_types::DocumentDiagnosticReportResult::Report(
+                    lsp_types::DocumentDiagnosticReport::Full(full),
+                ) => full.full_document_diagnostic_report.items,
+                // `unchanged` keeps what was published; partial results
+                // are not requested.
+                _ => return,
+            };
+            hub.publish(DocumentDiagnostics::new(document, Some(version), items));
+        })
+        .detach();
+    }
+
+    /// Pulls every open document's diagnostics again, after the server's
+    /// `workspace/diagnostic/refresh`.
+    pub fn refresh_pulled_diagnostics(&self) {
+        let documents: Vec<DocumentId> = lock(&self.documents).keys().cloned().collect();
+        for document in documents {
+            self.pull_diagnostics(&document);
+        }
     }
 
     fn request<R>(&self, params: R::Params) -> LangFuture<R::Result>
@@ -187,6 +276,15 @@ impl LspLanguageService {
                 Some(TextDocumentSyncCapability::Kind(_)) => Some(false),
                 None => None,
             })
+    }
+}
+
+/// The LSP `languageId` of an Intelicraft language id, where they differ.
+fn lsp_language_id(language: &str) -> &str {
+    match language {
+        "tsx" => "typescriptreact",
+        "jsx" => "javascriptreact",
+        other => other,
     }
 }
 
@@ -331,11 +429,12 @@ impl LanguageService for LspLanguageService {
             .notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
                 text_document: TextDocumentItem::new(
                     document.id().uri().clone(),
-                    document.language().as_str().to_owned(),
+                    lsp_language_id(document.language().as_str()).to_owned(),
                     document.version().get(),
                     document.text().to_string(),
                 ),
             })?;
+        self.pull_diagnostics(document.id());
         Ok(())
     }
 
@@ -373,6 +472,7 @@ impl LanguageService for LspLanguageService {
                 content_changes,
             },
         )?;
+        self.pull_diagnostics(document);
         Ok(())
     }
 
@@ -393,7 +493,7 @@ impl LanguageService for LspLanguageService {
         if lock(&self.documents).remove(document).is_none() {
             return Ok(());
         }
-        if lock(&self.diagnostics).remove(document).is_some() {
+        if lock(&self.diagnostics.latest).remove(document).is_some() {
             self.broadcast(DocumentDiagnostics::new(document.clone(), None, Vec::new()));
         }
         self.server()
@@ -508,10 +608,10 @@ impl LanguageService for LspLanguageService {
 
     fn subscribe_diagnostics(&self) -> Option<DiagnosticsStream> {
         let (tx, rx) = mpsc::unbounded();
-        for batch in lock(&self.diagnostics).values() {
+        for batch in lock(&self.diagnostics.latest).values() {
             let _ = tx.unbounded_send(batch.clone());
         }
-        lock(&self.subscribers).push(tx);
+        lock(&self.diagnostics.subscribers).push(tx);
         Some(rx.boxed())
     }
 

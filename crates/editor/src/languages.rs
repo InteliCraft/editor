@@ -40,17 +40,23 @@ pub fn builtin_languages() -> Vec<LanguageConfig> {
             .extensions(["js", "mjs", "cjs", "jsx"])
             .line_comment("//")
             .block_comment("/*", "*/")
-            .grammar("javascript"),
+            .grammar("javascript")
+            // `deno lsp` replaces it in Deno projects.
+            .lsp_servers(["typescript"]),
         LanguageConfig::new("typescript", "TypeScript")
             .extensions(["ts", "mts", "cts"])
             .line_comment("//")
             .block_comment("/*", "*/")
-            .grammar("typescript"),
+            .grammar("typescript")
+            // `deno lsp` replaces it in Deno projects.
+            .lsp_servers(["typescript"]),
         LanguageConfig::new("tsx", "TypeScript JSX")
             .extensions(["tsx"])
             .line_comment("//")
             .block_comment("/*", "*/")
-            .grammar("tsx"),
+            .grammar("tsx")
+            // `deno lsp` replaces it in Deno projects.
+            .lsp_servers(["typescript"]),
         LanguageConfig::new("java", "Java")
             .extensions(["java"])
             .line_comment("//")

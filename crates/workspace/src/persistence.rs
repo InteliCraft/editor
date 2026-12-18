@@ -28,6 +28,10 @@ pub struct WorkspaceLayout {
     /// cannot express.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     editor_area: Option<String>,
+    /// The project's palette entry, as IntelliJ keeps it in the workspace
+    /// file (`ProjectColorInfo.associatedIndex`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    color_index: Option<usize>,
 }
 
 /// Tool window weights by anchor; a table with fixed keys so the TOML reads
@@ -57,7 +61,19 @@ impl WorkspaceLayout {
                 bottom: weights.get(&ToolWindowAnchor::Bottom).copied(),
             },
             editor_area: editor_area.and_then(|state| serde_json::to_string(state).ok()),
+            color_index: None,
         }
+    }
+
+    /// The layout with the project's palette entry.
+    pub(crate) fn with_color_index(mut self, color_index: usize) -> Self {
+        self.color_index = Some(color_index);
+        self
+    }
+
+    /// The project's palette entry, if one was saved.
+    pub fn color_index(&self) -> Option<usize> {
+        self.color_index
     }
 
     /// The ids of the open tool windows.
@@ -137,6 +153,43 @@ impl LayoutStore {
         let text = toml::to_string(layout).context("serializing the workspace layout")?;
         std::fs::write(&self.path, text).with_context(|| format!("writing {}", self.path.display()))
     }
+
+    /// The application-wide record of the palette entry the last new
+    /// project got (`LAST_CALCULATED_COLOR_INDEX_KEY`), beside the layouts.
+    fn colors_path(&self) -> PathBuf {
+        self.path.with_file_name(PROJECT_COLORS_FILE)
+    }
+
+    /// The palette entry the last new project got, if any project got one.
+    pub(crate) fn last_color_index(&self) -> Option<usize> {
+        let text = std::fs::read_to_string(self.colors_path()).ok()?;
+        toml::from_str::<ProjectColors>(&text)
+            .ok()?
+            .last_calculated_color_index
+    }
+
+    /// Records the palette entry the last new project got.
+    pub(crate) fn save_last_color_index(&self, index: usize) -> Result<()> {
+        let path = self.colors_path();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        let colors = ProjectColors {
+            last_calculated_color_index: Some(index),
+        };
+        let text = toml::to_string(&colors).context("serializing the project colors")?;
+        std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
+    }
+}
+
+/// The file of [`ProjectColors`], in the layouts' directory.
+const PROJECT_COLORS_FILE: &str = "project-colors.toml";
+
+/// Application-wide project color state.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct ProjectColors {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_calculated_color_index: Option<usize>,
 }
 
 #[cfg(test)]
@@ -151,6 +204,29 @@ mod tests {
         let back: WorkspaceLayout = toml::from_str(&text).unwrap();
         assert_eq!(back, layout);
         assert_eq!(back.weights().get(&ToolWindowAnchor::Left), Some(&0.25));
+    }
+
+    #[test]
+    fn the_color_counter_lives_beside_the_layouts() {
+        let dir = std::env::temp_dir().join(format!(
+            "intelicraft-colors-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let store = LayoutStore::at(dir.join("a.toml"));
+        let other = LayoutStore::at(dir.join("b.toml"));
+        assert_eq!(store.last_color_index(), None);
+        store.save_last_color_index(7).unwrap();
+        // Shared by every project's store.
+        assert_eq!(other.last_color_index(), Some(7));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn layouts_keep_the_project_color() {
+        let layout = WorkspaceLayout::new(Vec::new(), &HashMap::new(), None).with_color_index(7);
+        let back: WorkspaceLayout = toml::from_str(&toml::to_string(&layout).unwrap()).unwrap();
+        assert_eq!(back.color_index(), Some(7));
     }
 
     #[test]

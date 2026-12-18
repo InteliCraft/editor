@@ -480,3 +480,202 @@ async fn show_diff_in_the_change_popup_opens_the_diff_at_the_change(cx: &mut Tes
     let diff = diff.expect("the active tab is the diff");
     assert!(settle(cx, |cx| diff.read(cx).current_change() == Some(0)).await);
 }
+
+#[gpui_kit::test]
+async fn annotate_shows_authors_and_a_click_selects_the_commit(cx: &mut TestAppContext) {
+    setup(cx);
+    let repo = repo();
+    repo.write(
+        "src/main.rs",
+        "fn main() {\n    println!(\"hi\");\n}\n// by Ada\n",
+    );
+    repo.commit_all_as("Add a note", ("Ada Lovelace", "ada@example.com"));
+    let ada = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let opened = open(cx, &repo).await;
+    let path = repo.path("src/main.rs");
+    let editor = win(cx, opened.window, |window, cx| {
+        cx.new(|cx| FileEditor::open(path.clone(), window, cx))
+    });
+    settle(cx, |cx| {
+        matches!(editor.read(cx).load_state(), editor::LoadState::Loaded)
+    })
+    .await;
+    opened.session.update(cx, |session, cx| {
+        session.set_active_editor(Some(editor.clone()), cx)
+    });
+    settle(cx, |_| true).await;
+
+    // The `Annotate` action toggles the active editor's annotations.
+    win(cx, opened.window, |window, cx| {
+        assert!(actions::run_action(editor::ANNOTATE_ACTION, window, cx));
+    });
+    assert!(settle(cx, |cx| editor.read(cx).annotations().is_some()).await);
+    let authors: Vec<String> = cx.read(|cx| {
+        let annotations = editor.read(cx).annotations().unwrap();
+        (0..4)
+            .map(|row| {
+                annotations
+                    .line(row)
+                    .map(|line| line.cells()[1].to_string())
+                    .unwrap_or_default()
+            })
+            .collect()
+    });
+    assert_eq!(authors, ["User", "User", "User", "Lovelace"]);
+    let tooltip = cx.read(|cx| {
+        editor
+            .read(cx)
+            .annotations()
+            .unwrap()
+            .line(3)
+            .unwrap()
+            .tooltip_text()
+            .to_string()
+    });
+    assert!(tooltip.contains(&ada[..8]), "{tooltip}");
+    assert!(tooltip.contains("Ada Lovelace"), "{tooltip}");
+    assert!(tooltip.contains("Add a note"), "{tooltip}");
+
+    // A click on Ada's line selects her commit in the Git log.
+    win(cx, opened.window, |_, cx| {
+        editor.update(cx, |_, cx| {
+            cx.emit(editor::FileEditorEvent::AnnotationClicked { row: 3 })
+        });
+    });
+    let log = cx.read(|cx| opened.session.read(cx).log_view().clone());
+    assert!(
+        settle(cx, |cx| log
+            .read(cx)
+            .selected()
+            .is_some_and(|commit| commit.as_str() == ada))
+        .await
+    );
+    let shown = cx.read(|cx| {
+        opened
+            .workspace
+            .read(cx)
+            .tool_windows()
+            .read(cx)
+            .is_visible(vcs::VCS_TOOL_WINDOW)
+    });
+    assert!(shown);
+
+    // Annotate again closes them.
+    win(cx, opened.window, |window, cx| {
+        actions::run_action(editor::ANNOTATE_ACTION, window, cx);
+    });
+    assert!(cx.read(|cx| editor.read(cx).annotations().is_none()));
+}
+
+#[gpui_kit::test]
+async fn shelve_and_unshelve_through_the_commit_window(cx: &mut TestAppContext) {
+    setup(cx);
+    let repo = repo();
+    repo.write("src/main.rs", "fn main() {}\n");
+    let opened = open(cx, &repo).await;
+    let commit = cx.read(|cx| opened.session.read(cx).commit_view().clone());
+    assert!(settle(cx, |cx| commit.read(cx).rows().len() == 2).await);
+    commit.update(cx, |commit, cx| {
+        commit.select(ChangeNode::File("src/main.rs".into()), cx)
+    });
+    let dialog = win(cx, opened.window, |window, cx| {
+        commit.update(cx, |commit, cx| commit.shelve(window, cx))
+    })
+    .expect("the Shelve Changes dialog");
+    win(cx, opened.window, |window, cx| {
+        let name = dialog.read(cx).name_input().clone();
+        name.update(cx, |name, cx| name.set_value("Smaller main", window, cx));
+        dialog.update(cx, |dialog, cx| dialog.confirm(window, cx));
+    });
+    let shelf = cx.read(|cx| commit.read(cx).shelf_view().clone());
+    assert!(settle(cx, |cx| shelf.read(cx).lists().len() == 1).await);
+    // Rolled back; only IntelliJ's `.idea/.gitignore`, which keeps the
+    // shelf out of Git, is new.
+    assert!(
+        settle(cx, |cx| opened
+            .session
+            .read(cx)
+            .repository()
+            .read(cx)
+            .changes()
+            .iter()
+            .all(|change| change.path() == ".idea/.gitignore"))
+        .await
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path("src/main.rs")).unwrap(),
+        "fn main() {\n    println!(\"hi\");\n}\n"
+    );
+    let list = cx.read(|cx| shelf.read(cx).lists()[0].clone());
+    assert_eq!(list.description(), "Smaller main");
+    assert_eq!(list.files(), ["src/main.rs"]);
+    assert!(
+        repo.path(".idea/shelf/Smaller main/shelved.patch")
+            .is_file()
+    );
+
+    // The Shelf tab, then Unshelve.
+    commit.update(cx, |commit, cx| commit.set_tab(vcs::CommitTab::Shelf, cx));
+    win(cx, opened.window, |window, _| window.refresh());
+    shelf.update(cx, |shelf, cx| {
+        shelf.select(vcs::ShelfNode::List(list.name().to_owned()), cx);
+        shelf.unshelve(cx);
+    });
+    assert!(settle(cx, |cx| shelf.read(cx).lists().is_empty()).await);
+    assert_eq!(
+        std::fs::read_to_string(repo.path("src/main.rs")).unwrap(),
+        "fn main() {}\n"
+    );
+    // With the shelf empty the window is back to its Commit tab.
+    assert_eq!(cx.read(|cx| commit.read(cx).tab()), vcs::CommitTab::Commit);
+}
+
+#[gpui_kit::test]
+async fn a_commit_is_recorded_in_notifications_until_the_window_opens(cx: &mut TestAppContext) {
+    setup(cx);
+    let repo = repo();
+    repo.write("src/main.rs", "fn main() {}\n");
+    let opened = open(cx, &repo).await;
+    let descriptor = cx.read(|cx| workspace::NotificationsView::tool_window(&opened.workspace, cx));
+    win(cx, opened.window, |window, cx| {
+        opened.workspace.update(cx, |workspace, cx| {
+            workspace.register_tool_window(descriptor, window, cx)
+        });
+    });
+    let commit = cx.read(|cx| opened.session.read(cx).commit_view().clone());
+    assert!(settle(cx, |cx| commit.read(cx).rows().len() == 2).await);
+    commit.update(cx, |commit, cx| {
+        commit.set_checked(&ChangeNode::File("src/main.rs".into()), true, cx)
+    });
+    win(cx, opened.window, |window, cx| {
+        let message = commit.read(cx).message_input().clone();
+        message.update(cx, |message, cx| message.set_value("Simplify", window, cx));
+        commit.update(cx, |commit, cx| commit.commit(false, window, cx));
+    });
+    let center = cx.read(|cx| opened.workspace.read(cx).notifications().clone());
+    assert!(settle(cx, |cx| !center.read(cx).is_empty()).await);
+    let (title, unread) = cx.read(|cx| {
+        let center = center.read(cx);
+        (
+            center.entries()[0].notification().title().to_string(),
+            center.unread_count(),
+        )
+    });
+    assert_eq!(title, "1 file committed");
+    assert_eq!(unread, 1);
+    assert_eq!(
+        cx.read(|cx| center.read(cx).unread_kind()),
+        Some(workspace::NotificationKind::Information)
+    );
+
+    // Opening the Notifications window reads it: the badge goes away.
+    win(cx, opened.window, |window, cx| {
+        let manager = opened.workspace.read(cx).tool_windows().clone();
+        manager.update(cx, |manager, cx| {
+            manager.activate(workspace::NOTIFICATIONS_TOOL_WINDOW, window, cx)
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| center.read(cx).unread_count()), 0);
+    assert_eq!(cx.read(|cx| center.read(cx).unread_kind()), None);
+}

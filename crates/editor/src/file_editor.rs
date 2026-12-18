@@ -33,6 +33,9 @@ use lang_lsp::EditorLspAttachment;
 
 use crate::caret::{CaretBlink, CaretLook, caret_overlay};
 use crate::changes::ChangeMarker;
+use crate::debug::{
+    BreakpointState, DebugMarks, ExecutionPoint, InlineValue, inline_values_overlay,
+};
 use crate::document::{LineSeparator, TextDocument};
 use crate::gutter::{BreakpointRows, Breakpoints, LineMarkerArea, gutter_marks, gutter_overlay};
 use crate::indent_guides::{IndentGuideLook, indent_guides_overlay};
@@ -84,6 +87,9 @@ pub enum FileEditorEvent {
         range: Range<usize>,
         position: gpui_kit::Point<Pixels>,
     },
+    /// The annotation of a zero-based row (see
+    /// [`FileEditor::set_annotations`]) was clicked.
+    AnnotationClicked { row: usize },
 }
 
 /// Whether the file's contents are available.
@@ -116,6 +122,11 @@ pub struct FileEditor {
     look: EditorLook,
     breakpoints: Breakpoints,
     breakpoint_rows: BreakpointRows,
+    /// What a debugger shows here: the execution point, inline values and
+    /// breakpoint states.
+    debug: DebugMarks,
+    /// The execution line's text color, when the scheme gives one.
+    execution_text: TextDecorationCollection,
     problems: ProblemCounts,
     diagnostics_signature: u64,
     brace_decorations: TextDecorationCollection,
@@ -144,6 +155,10 @@ pub struct FileEditor {
     _intentions_probe: Task<()>,
     lsp: Option<EditorLspAttachment>,
     _load: Option<Task<()>>,
+    /// Text columns before the line numbers, such as VCS annotations.
+    annotations: Option<crate::GutterAnnotations>,
+    /// Whether there are annotations, for the gutter menu's check mark.
+    annotated: Rc<std::cell::Cell<bool>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -191,6 +206,7 @@ impl FileEditor {
         cx: &mut Context<Self>,
     ) -> Self {
         let syntax = SyntaxTree::default();
+        let annotated = Rc::new(std::cell::Cell::new(false));
         let grammar = languages::grammar_for(language.as_ref()).to_owned();
         let tab_size = cx.ij_tokens().code_editor().tab_size().max(1) as usize;
         let state = cx.new(|cx| {
@@ -215,7 +231,21 @@ impl FileEditor {
                     GutterColumn::LineNumbers,
                 ]);
             state.set_highlighter_factory(syntax.factory(), cx);
-            state.on_context_menu(Rc::new(|_, capabilities, position, window, cx| {
+            let input = cx.weak_entity();
+            let gutter_annotated = annotated.clone();
+            state.on_context_menu(Rc::new(move |_, capabilities, position, window, cx| {
+                // The gutter has its own menu (`EditorGutterPopupMenu`).
+                let on_gutter = input
+                    .upgrade()
+                    .and_then(|input| input.read(cx).hit_test(position))
+                    .is_some_and(|hit| matches!(hit.area, InputHitArea::Gutter { .. }));
+                if on_gutter {
+                    if let Some(menu) = crate::annotations::gutter_menu(gutter_annotated.get(), cx)
+                    {
+                        menu.show(position, window, cx);
+                    }
+                    return;
+                }
                 default_context_menu(NativeMenu::new(), capabilities).show(position, window, cx);
             }));
             state
@@ -224,6 +254,7 @@ impl FileEditor {
         let look = EditorLook::resolve(cx);
         install_fold_placeholder(&state, &look, &syntax, cx);
         let breakpoint_rows = BreakpointRows::default();
+        let debug = DebugMarks::default();
         let editor_tokens = *cx.ij_tokens().code_editor();
         let caret_blink = cx.new(|_| {
             CaretBlink::new(Duration::from_millis(
@@ -236,6 +267,9 @@ impl FileEditor {
         );
         install_action_handler(&state, &popups, cx);
         let focus = state.focus_handle(cx);
+        let execution_text = state.update(cx, |state, cx| {
+            state.create_decorations_collection(Vec::new(), cx)
+        });
         let (
             line_marker_area,
             brace_decorations,
@@ -246,7 +280,8 @@ impl FileEditor {
             change_ruler,
         ) = state.update(cx, |state, cx| {
             (
-                state.create_line_decorations_collection(Rc::new(LineMarkerArea), cx),
+                state
+                    .create_line_decorations_collection(Rc::new(LineMarkerArea(debug.clone())), cx),
                 state.create_decorations_collection(Vec::new(), cx),
                 state.create_decorations_collection(Vec::new(), cx),
                 state.create_range_decorations_collection(Vec::new(), cx),
@@ -302,6 +337,8 @@ impl FileEditor {
             look,
             breakpoints: Breakpoints::default(),
             breakpoint_rows,
+            debug,
+            execution_text,
             problems: ProblemCounts::default(),
             diagnostics_signature: 0,
             brace_decorations,
@@ -324,6 +361,8 @@ impl FileEditor {
             _intentions_probe: Task::ready(()),
             lsp: None,
             _load: None,
+            annotations: None,
+            annotated,
             _subscriptions: subscriptions,
         }
     }
@@ -433,8 +472,100 @@ impl FileEditor {
     }
 
     fn sync_breakpoints(&mut self, text: &Rope, cx: &mut Context<Self>) {
-        self.breakpoint_rows.set(self.breakpoints.rows(text));
+        let rows = self.breakpoints.rows(text);
+        self.debug.set_breakpoint_rows(rows.clone());
+        self.breakpoint_rows.set(rows);
         self.state.update(cx, |_, cx| cx.notify());
+    }
+
+    // What a debugger shows in the editor (see `debug.rs`).
+
+    /// Shows where a debugger is stopped in this file, or clears it: the
+    /// line highlight and the gutter arrow. It does not move the caret;
+    /// follow it with [`Self::navigate_to`] to scroll there.
+    pub fn set_execution_point(&mut self, point: Option<ExecutionPoint>, cx: &mut Context<Self>) {
+        if self.debug.set_execution(point) {
+            self.sync_execution_text(cx);
+            self.state.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        }
+    }
+
+    /// Colors the execution line's text when the scheme's attributes have
+    /// a foreground (the light schemes draw it white on dark blue).
+    fn sync_execution_text(&mut self, cx: &mut Context<Self>) {
+        let decorations = self
+            .debug
+            .execution()
+            .and_then(|point| {
+                let key = if point.is_top_frame() {
+                    "EXECUTIONPOINT_ATTRIBUTES"
+                } else {
+                    "NOT_TOP_FRAME_ATTRIBUTES"
+                };
+                let color = cx.ij_theme().scheme().attributes(key)?.foreground()?;
+                let text = self.state.read(cx).text();
+                if point.row() >= text.lines_len() {
+                    return None;
+                }
+                let range = text.line_start_offset(point.row())..text.line_end_offset(point.row());
+                let style = gpui_kit::HighlightStyle {
+                    color: Some(color.into()),
+                    ..gpui_kit::HighlightStyle::default()
+                };
+                Some(vec![TextDecoration::new(range, style)])
+            })
+            .unwrap_or_default();
+        self.execution_text.set(decorations, cx);
+    }
+
+    /// The execution point, as [`Self::set_execution_point`] set it.
+    pub fn execution_point(&self) -> Option<ExecutionPoint> {
+        self.debug.execution()
+    }
+
+    /// Sets the values drawn after line ends (`name: value`), in order
+    /// within a line.
+    pub fn set_inline_values(
+        &mut self,
+        values: impl IntoIterator<Item = InlineValue>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.debug.set_inline(values.into_iter().collect()) {
+            cx.notify();
+        }
+    }
+
+    /// The inline values, as [`Self::set_inline_values`] set them.
+    pub fn inline_values(&self) -> Vec<InlineValue> {
+        self.debug.inline()
+    }
+
+    /// Sets how the breakpoints on the given zero-based rows are drawn;
+    /// the others are drawn as [`BreakpointState::Set`]. The caller sets
+    /// them again when the breakpoints move
+    /// ([`FileEditorEvent::BreakpointsChanged`]).
+    pub fn set_breakpoint_states(
+        &mut self,
+        states: impl IntoIterator<Item = (usize, BreakpointState)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.debug.set_states(states.into_iter().collect()) {
+            self.state.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        }
+    }
+
+    /// How the breakpoint on `row` is drawn.
+    pub fn breakpoint_state(&self, row: usize) -> BreakpointState {
+        self.debug.state(row)
+    }
+
+    /// The byte offset where a zero-based row starts, for
+    /// [`Self::navigate_to`].
+    pub fn row_start_offset(&self, row: usize, cx: &App) -> usize {
+        let text = self.state.read(cx).text();
+        text.line_start_offset(row.min(text.lines_len().saturating_sub(1)))
     }
 
     /// Replaces the selection (byte offsets; the caret goes to its end).
@@ -615,6 +746,24 @@ impl FileEditor {
                 cx.emit(FileEditorEvent::BreakpointsChanged);
             }
         }
+    }
+
+    /// Shows `annotations` in the gutter before the line numbers, or closes
+    /// them (`EditorGutter.registerTextAnnotation`,
+    /// `closeAllAnnotations`).
+    pub fn set_annotations(
+        &mut self,
+        annotations: Option<crate::GutterAnnotations>,
+        cx: &mut Context<Self>,
+    ) {
+        self.annotated.set(annotations.is_some());
+        self.annotations = annotations;
+        cx.notify();
+    }
+
+    /// The annotations shown, if any.
+    pub fn annotations(&self) -> Option<&crate::GutterAnnotations> {
+        self.annotations.as_ref()
     }
 
     /// Sets the line markers: full-color icons in the gutter's line marker
@@ -928,6 +1077,7 @@ impl FileEditor {
         self.update_matched_braces(offset, cx);
         self.sync_selection_mirror(cx);
         self.sync_diagnostics(cx);
+        self.sync_execution_text(cx);
         cx.notify();
     }
 
@@ -1299,8 +1449,37 @@ impl Render for FileEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let metrics = EditorMetrics::resolve(cx);
         let line_height = metrics.line_height(window);
-        let style = self.look.editor_style();
-        let outer_margin = metrics.gutter_outer_margin();
+        let mut style = self.look.editor_style();
+        // The engine paints the caret row over line backgrounds; the
+        // debugger's lines win, as in IntelliJ.
+        if self.debug.highlights_row(self.caret.0.saturating_sub(1)) {
+            style.editor_active_line = None;
+        }
+        let annotation_look = crate::annotations::AnnotationLook {
+            font_size: ij_px(ij_theme::tokens::UI_FONT_SIZE, cx),
+            gap: ij_px(cx.ij_tokens().vcs().annotation_column_gap(), cx),
+        };
+        let annotation_width = self.annotations.as_ref().map(|annotations| {
+            annotations
+                .column_widths(annotation_look.font_size, annotation_look.gap, window)
+                .into_iter()
+                .fold(Pixels::ZERO, |sum, width| sum + width)
+        });
+        // The annotations take the empty annotation area's place, with the
+        // gap between areas after them (`EditorGutterLayout`).
+        let outer_margin = match annotation_width {
+            Some(width) => {
+                metrics.gutter_outer_margin() + width
+                    - ij_px(
+                        cx.ij_tokens()
+                            .code_editor()
+                            .gutter_empty_annotation_area_width(),
+                        cx,
+                    )
+                    + ij_px(cx.ij_tokens().vcs().annotation_area_gap(), cx)
+            }
+            None => metrics.gutter_outer_margin(),
+        };
         self.state.update(cx, |state, _| {
             state.set_editor_style(style);
             state.set_editor_paddings(Edges {
@@ -1313,7 +1492,9 @@ impl Render for FileEditor {
         }
         let caret = CaretLook::resolve(&self.look, &metrics, window, cx);
         let breakpoints = self.breakpoint_rows.clone();
-        let covered: Rc<dyn Fn(usize) -> bool> = Rc::new(move |row| breakpoints.contains(row));
+        let execution_arrow = self.debug.execution_arrow_row();
+        let covered: Rc<dyn Fn(usize) -> bool> =
+            Rc::new(move |row| breakpoints.contains(row) || execution_arrow == Some(row));
         let line_count = self.state.read(cx).text().lines_len();
         // Measured runtime geometry: the laid-out gutter, snapped.
         let gutter = self.state.read(cx).line_number_width();
@@ -1327,7 +1508,7 @@ impl Render for FileEditor {
             covered,
             self.line_number_lane.clone(),
         );
-        let marks = gutter_marks(&self.breakpoint_rows, &self.line_markers);
+        let marks = gutter_marks(&self.breakpoint_rows, &self.line_markers, &self.debug);
         let caret_shown = self.caret_blink.read(cx).visible();
         let popups = self.render_popups(metrics, window, cx);
         div()
@@ -1354,6 +1535,31 @@ impl Render for FileEditor {
                 self.state.downgrade(),
                 marks,
                 self.line_number_lane.clone(),
+            ))
+            .children(
+                self.annotations
+                    .clone()
+                    .zip(annotation_width)
+                    .map(|(annotations, width)| {
+                        let editor = cx.entity().downgrade();
+                        crate::annotations::annotation_area(
+                            annotations,
+                            self.state.downgrade(),
+                            Rc::new(move |row, cx| {
+                                let _ = editor.update(cx, |_, cx| {
+                                    cx.emit(FileEditorEvent::AnnotationClicked { row })
+                                });
+                            }),
+                            width,
+                            annotation_look,
+                        )
+                    }),
+            )
+            .child(inline_values_overlay(
+                self.state.downgrade(),
+                self.debug.clone(),
+                metrics,
+                self.look.foreground(),
             ))
             .when(caret_shown, |this| {
                 this.child(caret_overlay(self.state.downgrade(), caret))

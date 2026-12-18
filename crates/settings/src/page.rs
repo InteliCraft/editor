@@ -64,6 +64,9 @@ pub enum SettingsPage {
     LanguagesFrameworks,
     /// Languages & Frameworks > Language Servers.
     LanguageServers,
+    /// Languages & Frameworks > Node.js: interpreters and the TypeScript
+    /// server.
+    NodeJs,
     /// The "MCP Server" group.
     McpServer,
     /// MCP Server > Clients.
@@ -127,6 +130,7 @@ impl SettingsPage {
             Self::Debugger => "Debugger",
             Self::LanguagesFrameworks => "Languages & Frameworks",
             Self::LanguageServers => "Language Servers",
+            Self::NodeJs => "Node.js",
             Self::McpServer => "MCP Server",
             Self::McpClients => "Clients",
             Self::Tools => "Tools",
@@ -169,6 +173,7 @@ impl SettingsPage {
             Self::Debugger => "debugger",
             Self::LanguagesFrameworks => "languages-frameworks",
             Self::LanguageServers => "language-servers",
+            Self::NodeJs => "nodejs",
             Self::McpServer => "mcp-server",
             Self::McpClients => "mcp-clients",
             Self::Tools => "tools",
@@ -200,7 +205,7 @@ impl SettingsPage {
             Self::Editor => &[Self::EditorGeneral, Self::EditorFont, Self::ColorScheme],
             Self::VersionControl => &[Self::Commit],
             Self::BuildExecutionDeployment => &[Self::BuildTools, Self::Debugger],
-            Self::LanguagesFrameworks => &[Self::LanguageServers],
+            Self::LanguagesFrameworks => &[Self::LanguageServers, Self::NodeJs],
             Self::McpServer => &[Self::McpClients],
             Self::Tools => &[Self::ExternalTools],
             _ => &[],

@@ -135,6 +135,30 @@ pub const SCENES: &[Scene] = &[
         size: (1280, 800),
         build: crate::vcs_scene::build_log,
     },
+    Scene {
+        name: "services",
+        about: "the IDE frame with the Services tool window: runs grouped by type, a console",
+        size: (1280, 800),
+        build: crate::services_scene::build,
+    },
+    Scene {
+        name: "debug",
+        about: "the IDE frame stopped in a debug session: execution point, inline values, frames and variables",
+        size: (1280, 800),
+        build: crate::debug_scene::build,
+    },
+    Scene {
+        name: "notifications",
+        about: "the IDE frame with the Notifications tool window: the balloon history, two unread",
+        size: (1280, 800),
+        build: crate::git_extras_scene::build_notifications,
+    },
+    Scene {
+        name: "blame",
+        about: "the IDE frame with src/store.rs annotated with Git Blame",
+        size: (1280, 800),
+        build: crate::git_extras_scene::build_blame,
+    },
 ];
 
 /// The scene called `name`.

@@ -18,8 +18,8 @@
 //! # Actions
 //!
 //! The IntelliJ ids, as the bundled keymap binds them: `Run` (Shift+F10),
-//! `RunClass` (Ctrl+Shift+F10), `Debug` (Shift+F9, disabled: there is no
-//! debugger), `Stop` (Ctrl+F2), `Rerun` (Ctrl+F5),
+//! `RunClass` (Ctrl+Shift+F10), `Debug` (Shift+F9, which asks the
+//! debugger crate through [`RunEvent::DebugRequested`]), `Stop` (Ctrl+F2), `Rerun` (Ctrl+F5),
 //! `ChooseRunConfiguration` (Alt+Shift+F10) and `editRunConfigurations`.
 
 mod config;
@@ -28,8 +28,10 @@ mod context;
 mod controller;
 mod detect;
 mod dialog;
+mod js;
 mod libtest;
 mod popup;
+mod services;
 mod tests_view;
 mod view;
 
@@ -38,7 +40,8 @@ use gpui_kit::{App, Context, Global, Window, point};
 use ij_theme::{ActiveIjTheme as _, ij_px};
 
 pub use config::{
-    CARGO_TYPE, CargoCommand, CargoSettings, CargoTarget, ConfigurationKind, EnvVar,
+    BUN_TYPE, CARGO_TYPE, CONFIGURATION_TYPES, CargoCommand, CargoSettings, CargoTarget,
+    ConfigurationKind, DENO_TYPE, EnvVar, JsSettings, NODE_JS_TYPE, NPM_TYPE, NpmSettings,
     RunConfiguration, RunConfigurations, SHELL_SCRIPT_TYPE, ShellSettings, TEMPORARY_LIMIT,
     env_display, parse_env,
 };
@@ -46,16 +49,21 @@ pub use console::{
     ActiveConsole, Console, ConsoleBuffer, ConsoleLine, ContentType, InputHandler, PlainConsole,
     strip_ansi,
 };
-pub use context::{Runnable, RunnableKind, runnable_at, runnables};
+pub use context::{Runnable, RunnableKind, runnable_at, runnable_at_in, runnables, runnables_in};
 pub use controller::{RUN_TOOL_WINDOW, RunController, RunEvent, RunId, RunStatus};
 pub use detect::{CargoWorkspace, PackageInfo, TargetInfo, TargetKind, cargo_metadata};
 pub use dialog::{EditConfigurationsDialog, open_edit_configurations};
+pub use js::{
+    JsRuntime, detect_configurations as detect_js_configurations, file_configuration, is_js_file,
+    is_test_file, project_root as js_project_root, runtime_for,
+};
 pub use libtest::{
     LibtestParser, StatusTone, Suite, SuiteSummary, TestResult, TestRun, TestStatus,
     format_duration, status_line,
 };
 pub use popup::is_popup_open;
 pub use process::Output;
+pub use services::{SERVICES_TOOL_WINDOW, ServiceGroup, ServiceRun, ServicesView, service_groups};
 pub use tests_view::{TestNodeId, TestResultsEvent, TestResultsView, TestSelection, TestTree};
 pub use view::RunToolWindow;
 
@@ -97,8 +105,12 @@ pub fn init(cx: &mut App) {
             controller.run_context(window, cx);
         })
     });
-    // No debugger yet: the widget shows Debug disabled.
-    registry.on_run("Debug", |_, _| {});
+    // The debugger crate starts the session on `RunEvent::DebugRequested`.
+    registry.on_run("Debug", |window, cx| {
+        with_controller(window, cx, |controller, _, cx| {
+            controller.debug_selected(cx);
+        })
+    });
     registry.on_run("Stop", |window, cx| {
         let position = header_position(window, cx);
         with_controller(window, cx, |controller, window, cx| {

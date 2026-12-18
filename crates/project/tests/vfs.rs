@@ -82,8 +82,10 @@ fn excluded_and_ignored_entries_are_classified() {
     assert_eq!(role("target"), Some(FolderRole::Excluded));
     assert_eq!(role("node_modules"), Some(FolderRole::Excluded));
     assert_eq!(role("manual"), Some(FolderRole::Excluded));
-    assert_eq!(role("src"), Some(FolderRole::Sources));
-    assert_eq!(role("tests"), Some(FolderRole::Tests));
+    // No source roots are marked, as in IntelliJ IDEA Community without a
+    // Rust plugin: a package's `src` and `tests` are plain folders.
+    assert_eq!(role("src"), Some(FolderRole::Plain));
+    assert_eq!(role("tests"), Some(FolderRole::Plain));
     assert_eq!(role("docs"), Some(FolderRole::Plain));
     let log = entries
         .iter()

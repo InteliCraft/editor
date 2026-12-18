@@ -118,6 +118,18 @@ impl LspServerConfig {
         self
     }
 
+    /// Replaces the command and its arguments, as a launcher does when the
+    /// executable depends on the project (a project-local TypeScript).
+    pub fn command_line<I, S>(mut self, command: impl Into<PathBuf>, args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<OsString>,
+    {
+        self.command = command.into();
+        self.args = args.into_iter().map(Into::into).collect();
+        self
+    }
+
     pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
         self.env.push((key.into(), value.into()));
         self
@@ -772,7 +784,8 @@ pub fn client_capabilities() -> ClientCapabilities {
             },
             "executeCommand": {},
             "semanticTokens": { "refreshSupport": true },
-            "inlayHint": { "refreshSupport": true }
+            "inlayHint": { "refreshSupport": true },
+            "diagnostics": { "refreshSupport": true }
         },
         "textDocument": {
             "synchronization": {
@@ -849,7 +862,8 @@ pub fn client_capabilities() -> ClientCapabilities {
                 "overlappingTokenSupport": false,
                 "multilineTokenSupport": false
             },
-            "inlayHint": {}
+            "inlayHint": {},
+            "diagnostic": { "dynamicRegistration": false, "relatedDocumentSupport": false }
         }
     });
     serde_json::from_value(value).expect("client capabilities are valid")

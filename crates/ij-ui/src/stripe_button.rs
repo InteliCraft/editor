@@ -8,7 +8,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, ElementId, SharedString, Window, div, svg};
 use ij_assets::{IconKey, IconSize, IjIcon};
-use ij_theme::{ActiveIjTheme as _, ij_px, ij_radius};
+use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f, ij_radius};
 
 use crate::style::{ButtonLook, Highlight, apply_look, padding, ui_font_size};
 use crate::tooltip::IjTooltip;
@@ -50,6 +50,7 @@ pub struct StripeButton {
     focused: bool,
     show_label: bool,
     highlight: Highlight,
+    badge: Option<gpui_kit::Hsla>,
     on_click: Option<ClickHandler>,
 }
 
@@ -65,8 +66,17 @@ impl StripeButton {
             focused: false,
             show_label: false,
             highlight: Highlight::None,
+            badge: None,
             on_click: None,
         }
+    }
+
+    /// Draws a dot of `color` at the icon's top right corner, as IntelliJ
+    /// badges a tool window icon (`BadgeIconSupplier`, `BadgeDotProvider`):
+    /// the Notifications button while there are unread notifications.
+    pub fn badge(mut self, color: Option<gpui_kit::Hsla>) -> Self {
+        self.badge = color;
+        self
     }
 
     /// The stripe the button is on.
@@ -144,6 +154,41 @@ impl RenderOnce for StripeButton {
         };
         let title = self.title.clone();
         let on_click = self.on_click;
+        let icon = match self.badge {
+            Some(color) => {
+                // The dot sits in a ring cut out of the icon; the ring is
+                // painted in what is behind the button.
+                let notification = *cx.ij_tokens().notification();
+                let icon_side = tokens.button_icon_size() as f32;
+                let unit = icon_side / 20.;
+                let radius = notification.badge_dot_radius() * unit;
+                let ring = radius + notification.badge_border() * unit;
+                let center_x = notification.badge_dot_x() * unit;
+                let center_y = notification.badge_dot_y() * unit;
+                let behind = if selected {
+                    selected_color
+                } else {
+                    cx.ij_tokens().main_window().background()
+                };
+                let dot = |r: f32, fill| {
+                    div()
+                        .absolute()
+                        .left(ij_px_f(center_x - r, cx))
+                        .top(ij_px_f(center_y - r, cx))
+                        .size(ij_px_f(r * 2., cx))
+                        .rounded_full()
+                        .bg(fill)
+                };
+                div()
+                    .relative()
+                    .size(ij_px(tokens.button_icon_size(), cx))
+                    .child(icon)
+                    .child(dot(ring, behind.into()))
+                    .child(dot(radius, color))
+                    .into_any_element()
+            }
+            None => icon,
+        };
 
         let button = apply_look(
             BaseButton::new(self.id),

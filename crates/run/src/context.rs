@@ -22,6 +22,11 @@ pub enum RunnableKind {
     Test(String),
     /// A module holding tests; its path inside the file, `tests`.
     TestModule(String),
+    /// A JavaScript/TypeScript test call (`test("adds", …)`,
+    /// `Deno.test(…)`), by name.
+    JsTest(String),
+    /// A whole JavaScript/TypeScript file: run it, or run its tests.
+    JsFile,
 }
 
 /// A runnable place in a file.
@@ -35,6 +40,10 @@ pub struct Runnable {
 }
 
 impl Runnable {
+    pub(crate) fn new(kind: RunnableKind, row: usize, range: Range<usize>) -> Self {
+        Self { kind, row, range }
+    }
+
     /// What it runs.
     pub fn kind(&self) -> &RunnableKind {
         &self.kind
@@ -122,7 +131,21 @@ impl Runnable {
                 };
                 RunConfiguration::cargo(format!("Test {name}"), settings)
             }
+            RunnableKind::JsTest(_) | RunnableKind::JsFile => self.js_configuration(file),
         }
+    }
+
+    /// The configuration of a JavaScript runnable; the runtime follows the
+    /// project and the file's saved text (`bun:test`, `Deno.test`).
+    fn js_configuration(&self, file: &Path) -> RunConfiguration {
+        let source = std::fs::read_to_string(file).unwrap_or_default();
+        let runtime = crate::js::runtime_for(file, &source);
+        let test_file = crate::js::is_test_file(file, &source);
+        let test = match &self.kind {
+            RunnableKind::JsTest(name) => Some(name.as_str()),
+            _ => None,
+        };
+        crate::js::file_configuration(file, runtime, test, test_file)
     }
 
     /// The name the gutter popup quotes: `Run 'Test tests::adds'`.
@@ -137,6 +160,33 @@ fn rust_parser() -> Option<Parser> {
         .set_language(&tree_sitter_rust::LANGUAGE.into())
         .ok()?;
     Some(parser)
+}
+
+/// Every runnable place of `file`'s `source`: Rust items, or the tests of
+/// a JavaScript/TypeScript test file.
+pub fn runnables_in(file: &Path, source: &str) -> Vec<Runnable> {
+    if crate::js::is_js_file(file) {
+        crate::js::js_runnables(file, source)
+    } else {
+        runnables(source)
+    }
+}
+
+/// [`runnable_at`] for `file`: in JavaScript/TypeScript, the test around
+/// `offset`, else the whole file.
+pub fn runnable_at_in(file: &Path, source: &str, offset: usize) -> Option<Runnable> {
+    if !crate::js::is_js_file(file) {
+        return runnable_at(source, offset);
+    }
+    crate::js::js_runnables(file, source)
+        .into_iter()
+        .filter(|runnable| runnable.range.contains(&offset))
+        .min_by_key(|runnable| runnable.range.len())
+        .or(Some(Runnable::new(
+            RunnableKind::JsFile,
+            0,
+            0..source.len(),
+        )))
 }
 
 /// Every runnable place in `source`, in source order.

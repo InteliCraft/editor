@@ -25,6 +25,7 @@ serde.workspace = true
 serde_json.workspace = true
 actions = { path = "../actions" }
 code-views = { path = "../code-views" }
+debugger = { path = "../debugger" }
 editor = { path = "../editor" }
 ij-assets = { path = "../ij-assets" }
 ij-theme = { path = "../ij-theme" }
@@ -38,6 +39,7 @@ run = { path = "../run" }
 search = { path = "../search" }
 settings = { path = "../settings" }
 terminal = { path = "../terminal" }
+toolchain = { path = "../toolchain", features = ["dap"] }
 vcs = { path = "../vcs" }
 welcome = { path = "../welcome" }
 workspace = { path = "../workspace" }
@@ -51,3 +53,6 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 futures = "0.3"
 tempfile = "3"
 search = { path = "../search" }
+# The scripted fake debug adapter.
+dap = { path = "../dap", features = ["test-support"] }
+debugger = { path = "../debugger", features = ["test-support"] }

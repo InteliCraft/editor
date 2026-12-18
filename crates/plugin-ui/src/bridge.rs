@@ -4,7 +4,6 @@
 use std::collections::{HashMap, HashSet};
 
 use actions::{ActionId, ActionRegistry};
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, SharedString, Subscription, WeakEntity,
     Window,
@@ -219,7 +218,8 @@ impl PluginUiBridge {
         let notification = notification.clone();
         let result = window.update(cx, |_, window, cx| {
             let balloon = plugin_balloon(key, &notification, cx);
-            window.push_notification(balloon, cx);
+            let record = crate::balloon::plugin_notification_record(&notification);
+            workspace::notify_with_balloon(window, record, balloon, cx);
         });
         if let Err(error) = result {
             log::warn!("cannot show the notification of {plugin_id}: {error:#}");

@@ -1,0 +1,24 @@
+[package]
+name = "dap"
+description = "Debug Adapter Protocol client for Intelicraft: framing, types, transports, sessions and the adapter registry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+process = { path = "../process" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+futures = "0.3"
+log = "0.4"
+# GPUI's own async runtime family: sockets, pipes, timers.
+smol = "2"
+
+[features]
+# The scripted in-process fake adapter used by tests and previews.
+test-support = []
+
+[dev-dependencies]
+dap = { path = ".", features = ["test-support"] }

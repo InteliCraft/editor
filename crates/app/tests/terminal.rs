@@ -288,3 +288,156 @@ async fn open_in_terminal_starts_in_the_selected_directory(cx: &mut TestAppConte
     let screen = view.read_with(cx, |view, _| view.screen_text());
     assert!(screen.contains(&format!("{}\n", src.display())), "{screen}");
 }
+
+/// Clicks the centre of the element labelled `label`, such as a menu item.
+fn click_label(window: &mut Window, label: &str, cx: &mut App) {
+    use gpui_kit::MouseButton;
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+    let at = window.find_by_label(label).bounds().center();
+    window.pointer_move(at, None, cx);
+    window.pointer_down(at, MouseButton::Left, cx);
+    window.pointer_up(at, MouseButton::Left, cx);
+}
+
+/// Opens the terminal's context menu and clicks `item`.
+fn menu_click(cx: &mut TestAppContext, window: AnyWindowHandle, item: &str) {
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.right_click("terminal", cx);
+        window.render_frame(cx);
+    });
+    cx.run_until_parked();
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        click_label(window, item, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Runs the app until `done`, failing after fifteen seconds: the engine
+/// thread answers on its own time.
+async fn eventually(
+    cx: &mut TestAppContext,
+    what: &str,
+    done: impl Fn(&mut TestAppContext) -> bool,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while !done(cx) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        cx.background_executor
+            .timer(Duration::from_millis(20))
+            .await;
+        cx.run_until_parked();
+    }
+}
+
+#[gpui_kit::test]
+async fn the_context_menu_copies_and_pastes(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let (window, workspace) = open(cx, &fixture).await;
+    let view = open_terminal(cx, window, &workspace);
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.input("echo co''py-me", cx);
+        window.press("enter", cx);
+    });
+    screen_contains(cx, &view, "\ncopy-me\n").await;
+
+    // The menu lists IntelliJ's entries.
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.right_click("terminal", cx);
+    });
+    cx.run_until_parked();
+    win(cx, window, |window, cx| {
+        use gpui_kit::test::TestQueryExt as _;
+        window.render_frame(cx);
+        assert_eq!(window.find_all_by_role(gpui_kit::Role::Menu).len(), 1);
+        for label in [
+            "New Tab",
+            "Close Tab",
+            "Copy",
+            "Paste",
+            "Select All",
+            "Clear Terminal",
+            "Page Up",
+            "Line Down",
+        ] {
+            // The tab's close button is also "Close Tab".
+            assert!(
+                !window.find_all_by_label(label).is_empty(),
+                "menu item {label}"
+            );
+        }
+        window.press("escape", cx);
+    });
+    cx.run_until_parked();
+
+    // Select All, then Copy, puts the screen on the clipboard.
+    menu_click(cx, window, "Select All");
+    eventually(cx, "the selection", |cx| {
+        view.read_with(cx, |view, _| view.has_selection())
+    })
+    .await;
+    menu_click(cx, window, "Copy");
+    eventually(cx, "the copied text", |cx| {
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .is_some_and(|text| text.contains("copy-me"))
+    })
+    .await;
+
+    // Paste types the clipboard into the shell.
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+        "echo pas''ted".to_string(),
+    ));
+    menu_click(cx, window, "Paste");
+    win(cx, window, |window, cx| window.press("enter", cx));
+    screen_contains(cx, &view, "\npasted\n").await;
+}
+
+#[gpui_kit::test]
+async fn ctrl_click_on_a_file_path_opens_it_in_the_editor(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    std::fs::write(fixture.root.join("NOTES.md"), "# Notes\n\nline three\n").unwrap();
+    let (window, workspace) = open(cx, &fixture).await;
+    let view = open_terminal(cx, window, &workspace);
+    // Clear the screen, then print the path on its first row: the cell at
+    // the grid's top-left corner is in the link.
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.input("printf '\\033[H\\033[2JNOTES.md:3\\n'", cx);
+        window.press("enter", cx);
+    });
+    eventually(cx, "the path on the first row", |cx| {
+        view.read_with(cx, |view, _| view.screen_text().starts_with("NOTES.md:3\n"))
+    })
+    .await;
+
+    let ctrl = gpui_kit::Modifiers {
+        control: true,
+        ..Default::default()
+    };
+    win(cx, window, |window, cx| {
+        use gpui_kit::{point, px};
+        window.render_frame(cx);
+        window.click_with_options(
+            "terminal",
+            gpui_kit::test::ClickOptions::new()
+                .with_offset(point(px(1.), px(1.)))
+                .with_modifiers(ctrl),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let opened = cx.read(|cx| {
+        let item = workspace.read(cx).active_item(cx)?;
+        intelicraft::FileTab::of(item.as_ref()).map(|tab| tab.read(cx).path().to_path_buf())
+    });
+    assert_eq!(opened, Some(fixture.root.join("NOTES.md")));
+    // Not a selection: the click followed the link.
+    assert!(!view.read_with(cx, |view, _| view.has_selection()));
+}

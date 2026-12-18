@@ -40,10 +40,8 @@ pub(crate) struct ReferenceFrame {
 /// view, the references' tool window sizes, and the "hello" Shell Script
 /// configuration selected in the Run widget.
 ///
-/// Both scenes write the fixture to the terminal scene's folder. The
-/// header's project color follows the project's path, and IntelliJ kept
-/// the color it had given the project before (teal, palette entry 3); of
-/// the scene folders, `intelicraft-snapshot-terminal` hashes to that entry.
+/// Both scenes write the fixture to the terminal scene's folder, with the
+/// project color IntelliJ kept for the commit fixture.
 pub(crate) fn reference_frame(window: &mut Window, cx: &mut App) -> ReferenceFrame {
     let root = crate::vcs_scene::commit_fixture("terminal");
     add_idea_folder(&root);
@@ -54,6 +52,7 @@ pub(crate) fn reference_frame(window: &mut Window, cx: &mut App) -> ReferenceFra
     let readme_editor = tab.read(cx).editor().clone();
     workspace.update(cx, |workspace, cx| {
         workspace.set_frame_buttons(FrameButtons::Fixed(vec![WindowButton::Close]), cx);
+        workspace.set_project_color_index(crate::vcs_scene::COMMIT_FIXTURE_COLOR, cx);
     });
     let tool_windows = workspace.read(cx).tool_windows().clone();
     tool_windows.update(cx, |manager, cx| {

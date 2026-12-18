@@ -69,19 +69,19 @@ name = "app"
 mask = ["0,0,42,42"]
 size = "1280x800"
 themes = ["dark", "light"]
-# 3.8% dark and light against IDEA 2026.3.1. The frame, islands, stripes,
+# 3.7% dark and light against IDEA 2026.3.1. The frame, islands, stripes,
 # tree rows, tabs, gutter and code columns are on the same pixels; what still
 # differs is content and rasterization:
 # - glyph edges: Java draws hinted text with whole-pixel advances, GPUI
 #   unhinted text with its own gamma (about 3% of the image, most of it code);
 # - syntax colors: IDEA OSS has no Rust plugin and highlights with TextMate;
-# - Rust source roots (blue `src`, green `tests`, excluded `target`), which
-#   IDEA shows as plain folders without a Rust plugin;
+# - the excluded `target` folder's icon, which IDEA shows as a plain
+#   folder without a Rust plugin;
 # - the status bar: symbols after the file in the navigation bar, and a
 #   plugin widget IDEA has before the lock;
 # - scroll bar thumbs (the Base scrollbar's geometry) and the placeholder dot
 #   IDEA shows for the unloaded `main.rs` tab.
-threshold = 0.04
+threshold = 0.037
 
 [[scene]]
 name = "editor-popups"
@@ -105,18 +105,14 @@ name = "terminal"
 mask = ["0,0,42,42", "504,85,735,418", "1122,48,86,32"]
 size = "1280x800"
 themes = ["dark", "light"]
-# 2.6% dark and light. The header, the "Local" tab, the grid (13px
+# 2.3% dark and light. The header, the "Local" tab, the grid (13px
 # JetBrains Mono on 8x18 cells from x 55, y 557) and its colors are on the
 # reference's pixels. What differs is the frame and rasterization:
 # - glyph edges (Java's hinted text against GPUI's), most of it in the
 #   Project view and the terminal rows;
-# - the Project view: IDEA shows plain `src`/`tests` folders (no Rust
-#   plugin) and a horizontal scroll bar for the long root path;
 # - the status bar (module icon, the indent widget's icon, a plugin
-#   widget), the header's project avatar and the enabled Debug button;
-# - the README.md tab, which IDEA keeps in its active colors while the
-#   Terminal has focus.
-threshold = 0.027
+#   widget) and the enabled Debug button.
+threshold = 0.024
 
 [[scene]]
 name = "run-console"
@@ -130,13 +126,13 @@ name = "run-console"
 mask = ["0,0,42,42", "504,85,735,418", "1122,48,86,32"]
 size = "1280x800"
 themes = ["dark", "light"]
-# 2.7% dark, 2.6% light. The "hello" tab, the toolbar row (Rerun, Stop,
+# 2.5% dark, 2.3% light. The "hello" tab, the toolbar row (Rerun, Stop,
 # Scroll to the End, Clear All, More) and the console (13px JetBrains Mono
 # on 22px lines from x 46) are on the reference's pixels. What differs is
 # the frame and rasterization, as for `terminal`, plus the disabled Stop
 # and Scroll to the End icons, which IDEA grays out and the Base button
 # draws at half opacity.
-threshold = 0.028
+threshold = 0.025
 
 [[scene]]
 name = "run-tests"
@@ -151,8 +147,6 @@ name = "commit"
 # README.md. The dark capture has the Commit window in use, the light one
 # the editor; the scene focuses the same.
 # - the product logo, blanked in the references;
-# - the frame gradient and project avatar: IDEA gave the fixture another
-#   project color (teal) than the path hash Intelicraft uses;
 # - the "Current File" run widget: IDEA's light session had a "hello"
 #   configuration, and a Run stripe button for it;
 # - the editor's content: IntelliJ shows README.md's rendered Markdown
@@ -162,7 +156,6 @@ name = "commit"
 # - the count of unversioned files: IDEA also lists its own `.idea` files.
 mask = [
     "0,0,42,42",
-    "42,0,520,42",
     "900,6,100,30",
     "0,575,42,30",
     "504,85,735,682",
@@ -171,12 +164,13 @@ mask = [
 ]
 size = "1280x800"
 themes = ["dark", "light"]
-# 2.4% dark, 2.2% light. The window's rows, toolbar, splitter, message
-# field and buttons sit within a pixel of IDEA's; what differs is glyph
+# 2.3% dark, 2.2% light, the frame gradient and avatar included. The
+# window's rows, toolbar, splitter, message field and buttons sit within a
+# pixel of IDEA's; what differs is glyph
 # rasterization (Java's hinted text sits ~1.5px lower and runs wider), the
 # Shelve button Intelicraft leaves out (the icons after it shift by one
 # button), the status bar's navigation path, and the editor tab.
-threshold = 0.025
+threshold = 0.024
 
 [[scene]]
 name = "git-log"
@@ -185,7 +179,6 @@ name = "git-log"
 # selected. Masks as for `commit`, the editor being shorter.
 mask = [
     "0,0,42,42",
-    "42,0,520,42",
     "900,6,100,30",
     "0,575,42,30",
     "504,85,735,418",
@@ -194,11 +187,41 @@ mask = [
 ]
 size = "1280x800"
 themes = ["dark", "light"]
-# 6.4% dark and light. Columns, rows, graph lanes and colors, ref labels,
+# 6.1% dark and light. Columns, rows, graph lanes and colors, ref labels,
 # fields, header tabs and the details pane line up; what differs is mostly
 # text: the log's dense subjects, authors and dates come out wider and
-# ~1.5px lower in Java, so most glyphs miss. Also: IDEA's always-shown
-# scroll bars, the toolbar buttons Intelicraft leaves out (Resume
+# ~1.5px lower in Java, so most glyphs miss. Also: the scroll bar thumbs'
+# geometry, the toolbar buttons Intelicraft leaves out (Resume
 # Indexing, Cherry-Pick, branch Delete/Search/Favorite, details Revert and
 # View Options), and the status bar's navigation path.
-threshold = 0.066
+threshold = 0.062
+
+[[scene]]
+name = "services"
+# No reference: the Services tool window over the commit fixture, with the
+# "hello" Shell Script run (exited with 3) selected and a Cargo run still
+# going, grouped by configuration type.
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "debug"
+# No reference: the IDE stopped in a debug session of the scripted fake
+# adapter, one step after a breakpoint: the execution line with inline
+# values in the editor, frames and variables in the Debug tool window.
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "notifications"
+# No reference: the Notifications tool window over the commit fixture, with
+# five balloons recorded, the two newest unread (highlighted).
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "blame"
+# No reference: src/store.rs of the commit fixture annotated with Git Blame
+# after commits by three authors, with one uncommitted line.
+size = "1280x800"
+themes = ["dark", "light"]

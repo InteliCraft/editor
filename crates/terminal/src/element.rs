@@ -7,9 +7,10 @@ use editor::EditorMetrics;
 use gpui_kit::{
     App, BorderStyle, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId,
     ElementInputHandler, Entity, Font, FontStyle, FontWeight, GlobalElementId, Hitbox,
-    HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Rgba, ScrollEvent, SharedString, StrikethroughStyle, Style,
-    TextAlign, TextRun, UnderlineStyle, Window, fill, outline, point, px, relative, size,
+    HitboxBehavior, Hsla, InspectorElementId, LayoutId, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollEvent, SharedString,
+    StrikethroughStyle, Style, TextAlign, TextRun, UnderlineStyle, Window, fill, outline, point,
+    px, relative, size,
 };
 use ij_theme::{ActiveIjTheme as _, ij_px};
 
@@ -141,6 +142,61 @@ impl Metrics {
     }
 }
 
+/// The scroll bar while there is scrollback: the thumb, and the track it
+/// moves in along the grid's right edge.
+#[derive(Clone, Copy, Debug)]
+struct ScrollbarGeometry {
+    thumb: Bounds<Pixels>,
+    track: Bounds<Pixels>,
+    /// Rows the viewport can scroll over.
+    scrollable: u64,
+}
+
+impl ScrollbarGeometry {
+    fn new(
+        snapshot: &Snapshot,
+        bounds: Bounds<Pixels>,
+        metrics: &Metrics,
+        thumb_width: Pixels,
+    ) -> Option<Self> {
+        let rows = u64::from(snapshot.rows);
+        if snapshot.total_rows <= rows || snapshot.alternate_screen {
+            return None;
+        }
+        let track_height = bounds.size.height;
+        let total = snapshot.total_rows as f32;
+        let height = (track_height * (rows as f32 / total)).max(metrics.cell_height * 2.);
+        let scrollable = snapshot.total_rows - rows;
+        let top = (track_height - height) * (snapshot.scroll_offset as f32 / scrollable as f32);
+        let thumb = Bounds::new(
+            point(
+                bounds.right() - thumb_width - thumb_width / 2.,
+                bounds.origin.y + top,
+            ),
+            size(thumb_width, height),
+        );
+        let track = Bounds::new(
+            point(bounds.right() - thumb_width * 2., bounds.origin.y),
+            size(thumb_width * 2., track_height),
+        );
+        Some(Self {
+            thumb,
+            track,
+            scrollable,
+        })
+    }
+
+    /// The first row shown when the thumb's top is at `y`.
+    fn row_at(&self, y: Pixels) -> usize {
+        let travel = (self.track.size.height - self.thumb.size.height).as_f32();
+        if travel <= 0. {
+            return 0;
+        }
+        let fraction = ((y - self.track.origin.y).as_f32() / travel).clamp(0., 1.);
+        (fraction * self.scrollable as f32).round() as usize
+    }
+}
+
 /// The element of a [`TerminalView`].
 pub(crate) struct TerminalElement {
     view: Entity<TerminalView>,
@@ -157,6 +213,7 @@ pub(crate) struct Prepaint {
     metrics: Metrics,
     snapshot: Option<Arc<Snapshot>>,
     grid: (u16, u16),
+    scrollbar: Option<ScrollbarGeometry>,
 }
 
 /// The style of a cell's text: what must match for cells to share a run.
@@ -364,11 +421,16 @@ impl Element for TerminalElement {
             view.layout(cols, rows, cell, colors);
             view.snapshot().cloned()
         });
+        let thumb_width = ij_px(cx.ij_tokens().terminal().scrollbar_thumb_width(), cx);
+        let scrollbar = snapshot
+            .as_deref()
+            .and_then(|snapshot| ScrollbarGeometry::new(snapshot, bounds, &metrics, thumb_width));
         Prepaint {
             hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
             metrics,
             snapshot,
             grid: (cols, rows),
+            scrollbar,
         }
     }
 
@@ -388,6 +450,8 @@ impl Element for TerminalElement {
         let focus = view.focus().clone();
         let focused = focus.is_focused(window);
         let marked = view.marked_text().map(str::to_string);
+        let blink_visible = view.cursor_blink_visible();
+        let hovered_link = view.hovered_link().cloned();
         let cursor_thickness = ij_px(tokens.cursor_thickness(), cx);
         let thumb_width = ij_px(tokens.scrollbar_thumb_width(), cx);
 
@@ -397,7 +461,12 @@ impl Element for TerminalElement {
             ElementInputHandler::new(bounds, self.view.clone()),
             cx,
         );
-        window.set_cursor_style(CursorStyle::IBeam, &prepaint.hitbox);
+        let pointer = if hovered_link.is_some() {
+            CursorStyle::PointingHand
+        } else {
+            CursorStyle::IBeam
+        };
+        window.set_cursor_style(pointer, &prepaint.hitbox);
 
         if let Some(snapshot) = prepaint.snapshot.clone() {
             let paint = Paint {
@@ -409,6 +478,28 @@ impl Element for TerminalElement {
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 for (y, cells) in snapshot.lines.iter().enumerate() {
                     paint.row(y as u16, cells, window, cx);
+                }
+
+                // The link under the pointer while Ctrl is held, underlined
+                // in its text's color (`TerminalHyperlinkHighlighter`).
+                if let Some(link) = &hovered_link {
+                    let color = snapshot
+                        .lines
+                        .get(usize::from(link.row))
+                        .and_then(|line| line.get(usize::from(link.columns.start)))
+                        .map_or(hsla(snapshot.foreground), |cell| {
+                            paint.run_style(cell).color
+                        });
+                    let span = usize::from(link.columns.end - link.columns.start);
+                    let at = metrics.cell_bounds(bounds, link.columns.start, link.row, span);
+                    let thickness = px(1.);
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(at.origin.x, at.bottom() - thickness * 2.),
+                            size(at.size.width, thickness),
+                        ),
+                        color,
+                    ));
                 }
 
                 if let Some(cursor) = snapshot.cursor {
@@ -441,6 +532,8 @@ impl Element for TerminalElement {
                     } else if !focused {
                         // A terminal without focus shows a hollow block.
                         window.paint_quad(outline(at, color, BorderStyle::Solid));
+                    } else if !blink_visible {
+                        // The hidden phase of the blink.
                     } else {
                         match cursor.shape {
                             CursorShape::Block => {
@@ -471,22 +564,9 @@ impl Element for TerminalElement {
                 }
 
                 // The scrollback thumb, while there is scrollback.
-                let rows = u64::from(snapshot.rows);
-                if snapshot.total_rows > rows && !snapshot.alternate_screen {
-                    let track = bounds.size.height;
-                    let total = snapshot.total_rows as f32;
-                    let height = (track * (rows as f32 / total)).max(metrics.cell_height * 2.);
-                    let scrollable = (snapshot.total_rows - rows) as f32;
-                    let top = (track - height) * (snapshot.scroll_offset as f32 / scrollable);
-                    let thumb = Bounds::new(
-                        point(
-                            bounds.right() - thumb_width - thumb_width / 2.,
-                            bounds.origin.y + top,
-                        ),
-                        size(thumb_width, height),
-                    );
+                if let Some(scrollbar) = prepaint.scrollbar {
                     window.paint_quad(
-                        fill(thumb, Hsla::from(tokens.scrollbar_thumb()))
+                        fill(scrollbar.thumb, Hsla::from(tokens.scrollbar_thumb()))
                             .corner_radii(thumb_width / 2.),
                     );
                 }
@@ -495,11 +575,30 @@ impl Element for TerminalElement {
 
         // Pointer events.
         let grid = prepaint.grid;
+        let scrollbar = prepaint.scrollbar;
         let hitbox = prepaint.hitbox.clone();
         let view = self.view.clone();
         let geometry = metrics.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
+                return;
+            }
+            // The scroll bar: drag the thumb, or page toward a click on
+            // the track.
+            if event.button == MouseButton::Left
+                && let Some(scrollbar) = scrollbar
+                && scrollbar.track.contains(&event.position)
+            {
+                view.update(cx, |view, cx| {
+                    let thumb = scrollbar.thumb;
+                    if thumb.top() <= event.position.y && event.position.y < thumb.bottom() {
+                        view.grab_thumb((event.position.y - thumb.top()).as_f32());
+                    } else {
+                        view.page_toward(event.position.y >= thumb.bottom());
+                    }
+                    cx.notify();
+                });
+                cx.stop_propagation();
                 return;
             }
             let (cell, at) = geometry.locate(bounds, event.position, grid);
@@ -509,12 +608,38 @@ impl Element for TerminalElement {
         });
         let view = self.view.clone();
         let geometry = metrics.clone();
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+        let hitbox = prepaint.hitbox.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble {
                 return;
             }
             let (cell, at) = geometry.locate(bounds, event.position, grid);
-            view.update(cx, |view, _| view.mouse_move(cell, at, event.modifiers));
+            let hovered = hitbox.is_hovered(window);
+            view.update(cx, |view, cx| {
+                if let (Some(grab), Some(scrollbar)) = (view.thumb_grab(), scrollbar) {
+                    view.scroll_to_row(scrollbar.row_at(event.position.y - px(grab)));
+                    return;
+                }
+                if view.is_selecting() {
+                    let lines = if event.position.y < bounds.top() {
+                        Some(-1)
+                    } else if event.position.y >= bounds.bottom() {
+                        Some(1)
+                    } else {
+                        None
+                    };
+                    view.set_autoscroll(lines, cx);
+                }
+                if hovered || view.is_selecting() {
+                    view.mouse_move(cell, at, event.modifiers, cx);
+                } else {
+                    view.pointer_left(cx);
+                }
+            });
+        });
+        let view = self.view.clone();
+        window.on_modifiers_changed(move |event: &ModifiersChangedEvent, _, cx| {
+            view.update(cx, |view, cx| view.modifiers_changed(event.modifiers, cx));
         });
         let view = self.view.clone();
         let geometry = metrics.clone();

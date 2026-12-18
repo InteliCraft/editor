@@ -345,3 +345,161 @@ fn branch_lines_take_the_best_branch_reaching_them() {
             .all(|s| s.color() == graph::java_hash("main"))
     );
 }
+
+#[test]
+fn blame_parses_porcelain_with_uncommitted_lines() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "one\ntwo\n");
+    repo.commit_all("first");
+    repo.write("a.txt", "one\ntwo\nthree\n");
+    repo.commit_all_as("second", ("Ada Lovelace", "ada@example.com"));
+    // A local edit, and text the editor has not saved yet.
+    repo.write("a.txt", "one\nTWO\nthree\n");
+    let blame =
+        block(git(repo.root()).blame("a.txt", Some("one\nTWO\nthree\nfour\n".into()))).unwrap();
+    assert_eq!(blame.line_count(), 4);
+    let first = blame.commit_of(0).unwrap();
+    assert_eq!(first.author(), "Test User");
+    assert_eq!(first.author_email(), "test@example.com");
+    assert_eq!(first.summary(), "first");
+    assert!(!first.is_uncommitted());
+    assert!(blame.commit_of(1).unwrap().is_uncommitted());
+    let third = blame.commit_of(2).unwrap();
+    assert_eq!(third.author(), "Ada Lovelace");
+    assert_eq!(third.summary(), "second");
+    assert!(third.time() > first.time());
+    assert!(blame.commit_of(3).unwrap().is_uncommitted());
+    // Newest first, local changes before every commit.
+    let order: Vec<&str> = blame
+        .ordered_commits()
+        .iter()
+        .map(|commit| commit.summary())
+        .collect();
+    assert_eq!(order[1..], ["second", "first"]);
+    assert!(blame.ordered_commits()[0].is_uncommitted());
+    assert_eq!(super::blame::short_author("Ada Lovelace"), "Lovelace");
+}
+
+#[test]
+fn shelve_then_unshelve_restores_the_changes() {
+    use super::shelf;
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.write("b.txt", "b\n");
+    repo.commit_all("initial");
+    repo.write("a.txt", "a changed\n");
+    repo.write("new.txt", "brand new\n");
+    repo.write("b.txt", "b kept\n");
+    let git = git(repo.root());
+
+    let list = block(shelf::shelve(
+        &git,
+        "Work in progress",
+        &["a.txt".to_owned()],
+        &[],
+        &["new.txt".to_owned()],
+    ))
+    .unwrap();
+    assert_eq!(list.files(), ["a.txt", "new.txt"]);
+    assert!(
+        repo.path(".idea/shelf/Work in progress/shelved.patch")
+            .is_file()
+    );
+    assert!(repo.path(".idea/shelf/Work in progress.xml").is_file());
+    // Rolled back; the change that was not shelved stays.
+    assert_eq!(std::fs::read_to_string(repo.path("a.txt")).unwrap(), "a\n");
+    assert!(!repo.path("new.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(repo.path("b.txt")).unwrap(),
+        "b kept\n"
+    );
+
+    let listed = shelf::list(repo.root());
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].description(), "Work in progress");
+    assert_eq!(listed[0].files(), list.files());
+    // Show Diff reads the shelved text without touching the files.
+    let shelved = block(git.patched_text(&listed[0].patch().unwrap(), "a.txt")).unwrap();
+    assert_eq!(shelved.as_deref(), Some("a changed\n"));
+    assert_eq!(std::fs::read_to_string(repo.path("a.txt")).unwrap(), "a\n");
+
+    block(shelf::unshelve(&git, &listed[0])).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(repo.path("a.txt")).unwrap(),
+        "a changed\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path("new.txt")).unwrap(),
+        "brand new\n"
+    );
+    assert!(shelf::list(repo.root()).is_empty());
+}
+
+#[test]
+fn cherry_pick_applies_a_commit_from_another_branch() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit_all("initial");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    repo.write("feature.txt", "feature\n");
+    repo.commit_all("add the feature");
+    let picked = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    repo.git(&["checkout", "-q", "main"]);
+    assert!(!repo.path("feature.txt").exists());
+
+    block(git(repo.root()).cherry_pick(&picked)).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(repo.path("feature.txt")).unwrap(),
+        "feature\n"
+    );
+    let subject = repo.git(&["log", "-1", "--format=%s"]);
+    assert_eq!(subject.trim(), "add the feature");
+
+    // A conflicting pick fails with git's message.
+    repo.git(&["checkout", "-q", "feature"]);
+    repo.write("a.txt", "feature side\n");
+    repo.commit_all("feature edit");
+    let conflicting = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("a.txt", "main side\n");
+    repo.commit_all("main edit");
+    let error = block(git(repo.root()).cherry_pick(&conflicting)).unwrap_err();
+    assert!(format!("{error:#}").contains("conflict"), "{error:#}");
+}
+
+#[test]
+fn delete_remote_branch_pushes_the_deletion() {
+    let remote = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new("git")
+        .args(["init", "-q", "--bare", "-b", "main"])
+        .arg(remote.path())
+        .envs(crate::testing::TEST_ENV.iter().copied())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit_all("initial");
+    repo.git(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
+    repo.git(&["push", "-q", "origin", "main", "main:feature"]);
+    repo.git(&["fetch", "-q", "origin"]);
+    let names = |repo: &TestRepo| -> Vec<String> {
+        read::branches(repo.root())
+            .unwrap()
+            .iter()
+            .map(|b| b.name().to_owned())
+            .collect()
+    };
+    assert!(names(&repo).contains(&"origin/feature".to_owned()));
+
+    block(git(repo.root()).delete_remote_branch("origin", "feature")).unwrap();
+    assert!(!names(&repo).contains(&"origin/feature".to_owned()));
+    let remote_heads = std::process::Command::new("git")
+        .arg("-C")
+        .arg(remote.path())
+        .args(["branch", "--list"])
+        .output()
+        .unwrap();
+    let remote_heads = String::from_utf8_lossy(&remote_heads.stdout);
+    assert!(!remote_heads.contains("feature"), "{remote_heads}");
+}

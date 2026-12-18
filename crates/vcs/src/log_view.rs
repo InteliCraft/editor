@@ -11,14 +11,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, App, Bounds, ClickEvent, Context, DismissEvent, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, IntoElement, KeyBinding, PathBuilder,
-    Pixels, Render, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle,
-    Window, canvas, div, fill, point, relative, uniform_list,
+    EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, IntoElement, KeyBinding, MouseButton,
+    PathBuilder, Pixels, Render, ScrollStrategy, SharedString, Subscription, Task,
+    UniformListScrollHandle, Window, canvas, div, fill, point, relative, uniform_list,
 };
 use ij_assets::{EDITOR_FONT_FAMILY, IconKey, IconSize, IjIcon, icons};
 use ij_theme::tokens::{UI_FONT_SIZE, VcsLogTokens};
@@ -66,6 +67,15 @@ pub enum LogViewEvent {
         commit: CommitId,
         change: FileChange,
     },
+    /// The commit context menu's Cherry-Pick.
+    CherryPick(CommitId),
+    /// The commit context menu's Checkout Revision.
+    CheckoutRevision(CommitId),
+    /// The commit context menu's New Branch….
+    NewBranchFrom(CommitId),
+    /// Delete on a remote branch of the branches panel: its full name,
+    /// `origin/feature`.
+    DeleteRemoteBranch(String),
 }
 
 /// The date filter's choices (`VcsLogDateFilter` presets).
@@ -482,6 +492,19 @@ impl LogView {
         cx.notify();
     }
 
+    /// Selects `commit` and scrolls to it, as a click on an annotation
+    /// does (`VcsLogNavigationUtil.jumpToRevision`).
+    pub fn reveal(&mut self, commit: CommitId, cx: &mut Context<Self>) {
+        if let Some(at) = self
+            .visible
+            .iter()
+            .position(|ix| self.commits[*ix].id() == &commit)
+        {
+            self.scroll.scroll_to_item(at, ScrollStrategy::Center);
+        }
+        self.select(commit, cx);
+    }
+
     fn move_selection(&mut self, forward: bool, cx: &mut Context<Self>) {
         let at = self.selected.as_ref().and_then(|selected| {
             self.visible
@@ -858,7 +881,8 @@ impl LogView {
                     .id("git-branches-tree")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    // IntelliJ's always-shown scroll bars.
+                    .overflow_y_scrollbar()
                     .pt(ij_px(log.branch_tree_top(), cx) - margin)
                     .children(rows),
             )
@@ -882,6 +906,9 @@ impl LogView {
         let kind = row.kind;
         let current_color = log.current_branch_icon_color();
         let background = cx.ij_tokens().tool_window().background();
+        let remote_branch = row.branch.clone().filter(|_| {
+            row.key.starts_with("Remote/") && matches!(kind, BranchRowKind::Branch { .. })
+        });
         div()
             .id(SharedString::from(format!("git-branches-{}", row.key)))
             .flex()
@@ -961,7 +988,22 @@ impl LogView {
                     )
                     .child(row.label.clone()),
             })
-            .into_any_element()
+            .map(|this| match remote_branch {
+                Some(name) => {
+                    let view = cx.entity().downgrade();
+                    this.context_menu(move |menu, _, _| {
+                        let view = view.clone();
+                        let name = name.clone();
+                        menu.item(PopupMenuItem::new("Delete").on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |_, cx| {
+                                cx.emit(LogViewEvent::DeleteRemoteBranch(name.clone()))
+                            });
+                        }))
+                    })
+                    .into_any_element()
+                }
+                None => this.into_any_element(),
+            })
     }
 
     fn render_filter_bar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1207,6 +1249,11 @@ impl LogView {
                 .track_scroll(&self.scroll)
                 .size_full(),
             )
+            .vertical_scrollbar(&self.scroll)
+            .context_menu({
+                let this = cx.entity().downgrade();
+                move |menu, _, cx| commit_menu(menu, this.clone(), cx)
+            })
             .into_any_element()
     }
 
@@ -1324,6 +1371,13 @@ impl LogView {
             .when_some(background, |this, bg| this.bg(bg))
             .when(background.is_none(), |this| {
                 this.hover(|this| this.bg(log.hovered_background()))
+            })
+            .on_mouse_down(MouseButton::Right, {
+                let id = id.clone();
+                cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus, cx);
+                    this.select(id.clone(), cx);
+                })
             })
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
@@ -1613,6 +1667,35 @@ impl LogView {
 
 /// The view options (`Vcs.Log.PresentationSettings`): the branches panel
 /// and the details pane.
+/// The commit table's context menu (`Vcs.Log.ContextMenu`): the actions
+/// that exist here, in IntelliJ's order.
+fn commit_menu(menu: PopupMenu, this: gpui_kit::WeakEntity<LogView>, cx: &App) -> PopupMenu {
+    let selected = this
+        .upgrade()
+        .and_then(|view| view.read(cx).selected.clone());
+    let Some(commit) = selected else {
+        return menu;
+    };
+    let item = |label: &'static str, event: fn(CommitId) -> LogViewEvent| {
+        let this = this.clone();
+        let commit = commit.clone();
+        PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            let _ = this.update(cx, |_, cx| cx.emit(event(commit.clone())));
+        })
+    };
+    let hash = commit.to_string();
+    menu.item(
+        PopupMenuItem::new("Copy Revision Number").on_click(move |_, _, cx| {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(hash.clone()));
+        }),
+    )
+    .item(item("Cherry-Pick", LogViewEvent::CherryPick))
+    .separator()
+    .item(item("Checkout Revision", LogViewEvent::CheckoutRevision))
+    .separator()
+    .item(item("New Branch…", LogViewEvent::NewBranchFrom))
+}
+
 fn presentation_menu(menu: PopupMenu, this: gpui_kit::WeakEntity<LogView>) -> PopupMenu {
     let Some(view) = this.upgrade() else {
         return menu;

@@ -129,6 +129,23 @@ token_group! {
         /// Around the diff viewer's side titles (`DiffContentTitle`
         /// `Diff.ContentTitle.insets`).
         diff_title_insets: IjInsets,
+        /// The annotation gutter's age colors: the scheme's
+        /// `VCS_ANNOTATIONS_COLOR_1`..`5` anchors, newest first
+        /// (`AnnotationsSettings.ANCHOR_COLOR_KEYS`).
+        annotation_anchors: [IjColor; 5],
+        /// The annotation text: the scheme's `ANNOTATIONS_COLOR`.
+        annotation_foreground: IjColor,
+        /// The text of the lines of the newest commit:
+        /// `ANNOTATIONS_LAST_COMMIT_COLOR`
+        /// (`AnnotationSource.LOCAL.getColor(true)`).
+        annotation_last_commit_foreground: IjColor,
+        /// The gap each annotation column adds, half on each side of its
+        /// text (`EditorGutterComponentImpl.GAP_BETWEEN_ANNOTATIONS`, 5).
+        annotation_column_gap: i32,
+        /// The gap after the annotations, before the line numbers' own gap
+        /// (`EditorGutterLayout.createNewUILayout`'s `areaGap()`, the
+        /// gutter's 5px gap between areas).
+        annotation_area_gap: i32,
     }
 }
 
@@ -394,7 +411,31 @@ impl Source<'_> {
             marker_popup_max_width: 640,
             branch_popup_offset: 2,
             diff_title_insets: self.insets("Diff.ContentTitle.insets", IjInsets::uniform(6)),
+            // Islands Dark scheme values; Islands Light inherits the
+            // expUI light scheme's.
+            annotation_anchors: [
+                self.scheme_color("VCS_ANNOTATIONS_COLOR_1", 0xA1BEF7, 0x2F5194),
+                self.scheme_color("VCS_ANNOTATIONS_COLOR_2", 0xC9DAFB, 0x2D416B),
+                self.scheme_color("VCS_ANNOTATIONS_COLOR_3", 0xDEE8FC, 0x283754),
+                self.scheme_color("VCS_ANNOTATIONS_COLOR_4", 0xEDF2FA, 0x242D42),
+                self.scheme_color("VCS_ANNOTATIONS_COLOR_5", 0xF7F8FA, 0x22252E),
+            ],
+            annotation_foreground: self.scheme_color("ANNOTATIONS_COLOR", 0x5A5D6B, 0x8D9199),
+            annotation_last_commit_foreground: self.scheme_color(
+                "ANNOTATIONS_LAST_COMMIT_COLOR",
+                0x000000,
+                0xCED0D6,
+            ),
+            annotation_column_gap: 5,
+            annotation_area_gap: 5,
         }
+    }
+
+    /// A color of the editor scheme (not an attribute), else the default.
+    fn scheme_color(&self, key: &str, light: u32, dark: u32) -> IjColor {
+        self.scheme
+            .and_then(|scheme| scheme.color(key))
+            .unwrap_or_else(|| self.pick(light, dark))
     }
 
     pub(super) fn vcs_log(&self) -> VcsLogTokens {

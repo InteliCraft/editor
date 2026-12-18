@@ -103,6 +103,7 @@ fn number_text(value: f32) -> SharedString {
 impl SettingsDialog {
     /// The dialog on `page`, with the settings in effect.
     pub fn new(page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::nodejs::reset(cx);
         let pending = cx
             .try_global::<SettingsStore>()
             .map(|store| store.settings().clone())
@@ -907,6 +908,7 @@ impl SettingsDialog {
             SettingsPage::EditorFont => self.render_font(cx),
             SettingsPage::Keymap => self.render_keymap(cx),
             SettingsPage::Plugins => self.render_plugins(cx),
+            SettingsPage::NodeJs => self.render_nodejs(cx),
             page if !page.children().is_empty() => self.render_group_page(cx),
             page => placeholder_page(page, cx),
         }

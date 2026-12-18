@@ -54,7 +54,7 @@ const ALICE: (&str, &str) = ("Alice Martin", "alice@example.com");
 const BOB: (&str, &str) = ("Bob Chen", "bob@example.com");
 
 /// The fixture folder for `scene`, under the system temp folder.
-fn fixture_root(scene: &str) -> PathBuf {
+pub(crate) fn fixture_root(scene: &str) -> PathBuf {
     std::env::temp_dir()
         .join(format!("intelicraft-snapshot-{scene}"))
         .join("inventory")
@@ -62,7 +62,7 @@ fn fixture_root(scene: &str) -> PathBuf {
 
 /// The project's history: twelve commits with a feature branch merged
 /// back, a tag, a second branch and a remote branch.
-fn write_history(root: &Path) -> TestRepo {
+pub(crate) fn write_history(root: &Path) -> TestRepo {
     let repo = TestRepo::at(root);
     repo.write(".gitignore", "/target\n");
     repo.write(
@@ -114,13 +114,24 @@ fn write_history(root: &Path) -> TestRepo {
     repo
 }
 
+/// The palette entry IntelliJ gave the commit fixture: the
+/// `RecentProjectColorInfo associatedIndex="7"` of its recent projects.
+/// IntelliJ numbers new projects' colors in the order they are opened, so
+/// the entry is not a function of the path; the scenes give it the same.
+pub(crate) const COMMIT_FIXTURE_COLOR: usize = 7;
+
 /// The composed frame over the fixture at `root`, with the frame buttons
 /// the references show.
-fn frame(root: &Path, window: &mut Window, cx: &mut App) -> gpui_kit::Entity<workspace::Workspace> {
+pub(crate) fn frame(
+    root: &Path,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::Entity<workspace::Workspace> {
     intelicraft::init(AppOptions::in_memory(), cx);
     let workspace = intelicraft::project_workspace(root, window, cx);
     workspace.update(cx, |workspace, cx| {
         workspace.set_frame_buttons(FrameButtons::Fixed(vec![WindowButton::Close]), cx);
+        workspace.set_project_color_index(COMMIT_FIXTURE_COLOR, cx);
     });
     workspace
 }

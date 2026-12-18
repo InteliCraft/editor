@@ -26,6 +26,7 @@ mod editor_area;
 mod editor_item;
 mod header;
 mod main_menu;
+mod notifications;
 mod persistence;
 mod status_bar;
 mod tool_window;
@@ -42,6 +43,11 @@ pub use editor_item::{
 pub use gpui_kit::base::dock::PanelId;
 pub use header::FrameButtons;
 pub use main_menu::{main_menu_actions, main_menu_groups};
+pub use notifications::{
+    NOTIFICATIONS_TOOL_WINDOW, Notification, NotificationCenter, NotificationCenterEvent,
+    NotificationEntry, NotificationId, NotificationKind, NotificationLink, NotificationsView,
+    format_timestamp, notify, notify_with_balloon,
+};
 pub use persistence::{LayoutStore, WorkspaceLayout};
 pub use status_bar::{StatusBarWidgetRegistry, StatusWidgetScope, TextStatusWidget, widget_ids};
 pub use tool_window::{

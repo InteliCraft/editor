@@ -8,11 +8,12 @@ use std::ops::Range;
 use gpui_kit::base::actions::{
     Cancel, Confirm, SelectDown, SelectFirst, SelectLast, SelectLeft, SelectRight, SelectUp,
 };
+use gpui_kit::component::scroll::{ScrollableElement as _, ScrollbarAxis};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Context, ElementId, Entity, EventEmitter, FocusHandle, KeyBinding, KeyDownEvent,
-    MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString,
-    UniformListScrollHandle, Window, div, uniform_list,
+    ListHorizontalSizingBehavior, MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy,
+    SharedString, UniformListScrollHandle, Window, div, uniform_list,
 };
 use gpui_kit::{IntoElement, Role, TestSupportExt as _};
 use ij_assets::{IconKey, IjIcon, icons};
@@ -652,6 +653,17 @@ impl<D: TreeDelegate> RenderOnce for LazyTree<D> {
         let focus_handle = state.focus_handle.clone();
         let focused = focus_handle.contains_focused(window, cx);
         let row_count = state.rows.len();
+        // The list is as wide as its widest row, which it measures: the row
+        // with the most indented text, as near as characters tell.
+        let widest_row = state
+            .rows
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, row)| {
+                let secondary = row.node.secondary.as_ref().map_or(0, |text| text.len() + 1);
+                row.depth * 4 + row.node.label.len() + secondary
+            })
+            .map(|(ix, _)| ix);
         let scroll_handle = state.scroll_handle.clone();
         let query = state.query.clone();
         let insets = tokens.content_insets();
@@ -717,6 +729,10 @@ impl<D: TreeDelegate> RenderOnce for LazyTree<D> {
                 .collect::<Vec<_>>()
         })
         .track_scroll(&scroll_handle)
+        // Swing's `JTree` in a `JBScrollPane`: rows wider than the view
+        // scroll sideways, under IntelliJ's always-shown scroll bars.
+        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+        .with_width_from_item(widest_row)
         .size_full()
         .pt(ij_px(insets.top, cx))
         .pb(ij_px(insets.bottom, cx))
@@ -764,6 +780,7 @@ impl<D: TreeDelegate> RenderOnce for LazyTree<D> {
             .on_action(window.listener_for(&entity, TreeState::on_cancel))
             .on_key_down(window.listener_for(&entity, TreeState::on_key_down))
             .child(list)
+            .scrollbar(&scroll_handle, ScrollbarAxis::Both)
             .children(search)
     }
 }

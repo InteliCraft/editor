@@ -31,9 +31,16 @@ pub(crate) enum Command {
         cell_height: u32,
     },
     ScrollToEnd,
+    /// Scrolls the viewport by lines (negative up), whatever the
+    /// application tracks: the scroll bar and drag selection.
+    ScrollLines(isize),
+    /// Shows the scrollback from this row, counted from its top.
+    ScrollToRow(usize),
     Select(SelectOp),
     /// Replies with [`EngineEvent::Copied`].
     Copy,
+    /// Replies with [`EngineEvent::CopiedPrimary`].
+    CopyPrimary,
     Focus(bool),
     Colors(Colors),
     CursorVisible(bool),
@@ -52,6 +59,8 @@ pub(crate) enum EngineEvent {
     Exited(Option<u32>),
     /// The selection's text, after [`Command::Copy`].
     Copied(String),
+    /// The selection's text, after [`Command::CopyPrimary`].
+    CopiedPrimary(String),
 }
 
 /// What to run on the pty.
@@ -330,6 +339,14 @@ impl State {
                 self.core.scroll(ScrollViewport::Bottom);
                 self.dirty = true;
             }
+            Command::ScrollLines(lines) => {
+                self.core.scroll(ScrollViewport::Delta(lines));
+                self.dirty = true;
+            }
+            Command::ScrollToRow(row) => {
+                self.core.scroll(ScrollViewport::Row(row));
+                self.dirty = true;
+            }
             Command::Select(op) => {
                 self.core.select(op);
                 self.dirty = true;
@@ -337,6 +354,11 @@ impl State {
             Command::Copy => {
                 if let Some(text) = self.core.selection_text() {
                     self.publisher.event(EngineEvent::Copied(text));
+                }
+            }
+            Command::CopyPrimary => {
+                if let Some(text) = self.core.selection_text() {
+                    self.publisher.event(EngineEvent::CopiedPrimary(text));
                 }
             }
             Command::Focus(gained) => {

@@ -276,7 +276,11 @@ impl BranchPopup {
                 BranchAction::Rename,
                 BranchAction::Delete,
             ],
-            (BranchKind::Remote, _) => vec![BranchAction::Checkout, BranchAction::NewBranchFrom],
+            (BranchKind::Remote, _) => vec![
+                BranchAction::Checkout,
+                BranchAction::NewBranchFrom,
+                BranchAction::Delete,
+            ],
         }
     }
 
@@ -394,6 +398,15 @@ impl BranchPopup {
                         window,
                         cx,
                     );
+                });
+            }
+            BranchAction::Delete if kind == BranchKind::Remote => {
+                window.defer(cx, move |window, cx| {
+                    if let Some(session) = session.upgrade() {
+                        session.update(cx, |session, cx| {
+                            session.delete_remote_branch(name, window, cx)
+                        });
+                    }
                 });
             }
             BranchAction::Delete => repository.update(cx, |repository, cx| {

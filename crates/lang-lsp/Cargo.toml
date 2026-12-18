@@ -26,6 +26,7 @@ test-support = []
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 lang-lsp = { path = ".", features = ["test-support"] }
+toolchain = { path = "../toolchain" }
 
 
 [[test]]
