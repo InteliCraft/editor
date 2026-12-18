@@ -8764,6 +8764,7 @@ dependencies = [
  "dap",
  "debugger",
  "editor",
+ "find",
  "gpui-kit",
  "ij-assets",
  "ij-theme",

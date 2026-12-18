@@ -159,6 +159,24 @@ pub const SCENES: &[Scene] = &[
         size: (1280, 800),
         build: crate::git_extras_scene::build_blame,
     },
+    Scene {
+        name: "find-usages",
+        about: "the IDE frame with the Find tool window on the usages of Store: tree and preview",
+        size: (1280, 800),
+        build: crate::find_scene::build_find_usages,
+    },
+    Scene {
+        name: "show-usages",
+        about: "the IDE frame with the Show Usages popup on Store at the caret",
+        size: (1280, 800),
+        build: crate::find_scene::build_show_usages,
+    },
+    Scene {
+        name: "find-in-files",
+        about: "the IDE frame with the Find in Files popup searching for \"store\"",
+        size: (1280, 800),
+        build: crate::find_scene::build_find_in_files,
+    },
 ];
 
 /// The scene called `name`.

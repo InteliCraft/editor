@@ -233,3 +233,22 @@ name = "blame"
 # eye. ij-look/shelf-*.png show the Shelf tab after shelving that change.
 size = "1280x800"
 themes = ["dark", "light"]
+
+[[scene]]
+name = "find-usages"
+# No reference yet: the Find tool window on the usages of `Store`, the
+# usage tree grouped by module, directory and file beside the preview.
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "show-usages"
+# No reference yet: the Show Usages popup at the caret in store.rs.
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "find-in-files"
+# No reference yet: the Find in Files popup searching for "store".
+size = "1280x800"
+themes = ["dark", "light"]
