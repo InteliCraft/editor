@@ -429,6 +429,9 @@ fn codelldb_stops_at_a_breakpoint_in_a_rust_program() {
     .unwrap();
     let built = std::process::Command::new("cargo")
         .args(["build", "--quiet"])
+        // The debugger needs full debug info to show locals, whatever
+        // the environment (CI trims it for the workspace build).
+        .env("CARGO_PROFILE_DEV_DEBUG", "true")
         .current_dir(&dir)
         .status()
         .unwrap();

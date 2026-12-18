@@ -16,5 +16,13 @@ anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# Keep target/ small: full debug info and incremental caches made it
+# grow past a terabyte across the many test binaries. Line tables keep
+# backtraces useful; dependencies carry no debug info at all.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
 [profile.dev.package."*"]
 opt-level = 2
+debug = false

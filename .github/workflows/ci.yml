@@ -7,9 +7,6 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # The test binaries outgrew the runner's disk with full debug info
-  # (the linker died with a bus error); line tables keep backtraces useful.
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_INCREMENTAL: "0"
 
 jobs:
