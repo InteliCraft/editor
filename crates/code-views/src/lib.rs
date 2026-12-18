@@ -3,6 +3,7 @@
 //! | View | What it is |
 //! | --- | --- |
 //! | [`StructureView`] | The Structure tool window (`Alt+7`): the document symbols of the active file. |
+//! | [`HierarchyView`] | The Hierarchy tool window: Call Hierarchy (`Ctrl+Alt+H`) and Type Hierarchy (`Ctrl+H`). |
 //! | [`ProblemsView`] | The Problems tool window (`Alt+6`): the "File" tab with the active file's diagnostics. |
 //!
 //! Both views draw their own tool window header and are told which
@@ -16,6 +17,7 @@
 //! unless the host supplies its own lookup with
 //! [`StructureView::set_service_lookup`].
 
+mod hierarchy;
 mod problems;
 mod structure;
 
@@ -23,6 +25,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, IntoElement, SharedString, div};
 use ij_theme::ActiveIjTheme as _;
 
+pub use hierarchy::{
+    CALLEE_HIERARCHY, CALLER_HIERARCHY, HierarchyKind, HierarchyNodeId, HierarchyTree,
+    HierarchyView, REFRESH as HIERARCHY_REFRESH,
+    SORT_ALPHABETICALLY as HIERARCHY_SORT_ALPHABETICALLY, SUBTYPES_HIERARCHY, SUPERTYPES_HIERARCHY,
+};
 pub use problems::{
     AUTOSCROLL_TO_SOURCE as PROBLEMS_AUTOSCROLL_TO_SOURCE, Problem, ProblemNodeId, ProblemsTree,
     ProblemsView,
@@ -37,6 +44,10 @@ pub use structure::{
 /// The id of the Structure tool window, as in IntelliJ
 /// (`ToolWindowId.STRUCTURE_VIEW`); `ActivateStructureToolWindow` opens it.
 pub const STRUCTURE_TOOL_WINDOW: &str = "Structure";
+
+/// The id of the Hierarchy tool window, as in IntelliJ
+/// (`ToolWindowId.HIERARCHY`); Call Hierarchy and Type Hierarchy open it.
+pub const HIERARCHY_TOOL_WINDOW: &str = "Hierarchy";
 
 /// The id of the Problems tool window, as in IntelliJ
 /// (`ProblemsView.ID`); `ActivateProblemsViewToolWindow` opens it.
