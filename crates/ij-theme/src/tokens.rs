@@ -1655,6 +1655,8 @@ mod code_insight;
 pub use code_insight::CodeInsightTokens;
 mod find;
 pub use find::FindTokens;
+mod plugins;
+pub use plugins::PluginsTokens;
 
 /// Every token group of one theme at one density.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1696,6 +1698,7 @@ pub struct IjTokens {
     debugger: DebuggerTokens,
     code_insight: CodeInsightTokens,
     find: FindTokens,
+    plugins: PluginsTokens,
 }
 
 macro_rules! group_readers {
@@ -1765,6 +1768,7 @@ impl IjTokens {
             debugger: source.debugger(),
             code_insight: source.code_insight(),
             find: source.find(),
+            plugins: source.plugins(),
         }
     }
 
@@ -1850,6 +1854,8 @@ impl IjTokens {
         code_insight: CodeInsightTokens,
         /// Find Usages, Show Usages, Find in Files and the Go to chooser.
         find: FindTokens,
+        /// Settings › Plugins: the marketplace and installed plugins.
+        plugins: PluginsTokens,
     }
 }
 
