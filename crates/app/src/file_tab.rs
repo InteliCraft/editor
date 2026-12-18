@@ -72,6 +72,7 @@ impl FileTab {
     ) -> Self {
         let path = path.into();
         let editor = cx.new(|cx| FileEditor::open(path.clone(), window, cx));
+        editor::track_open_editor(&editor, cx);
         let subscription = cx.subscribe_in(&editor, window, Self::on_editor_event);
         // The title follows the file's VCS status.
         let statuses = cx.observe_global::<project::FileStatuses>(|_, cx| cx.notify());

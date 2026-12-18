@@ -152,6 +152,32 @@ pub struct LanguageServers {
 
 impl EventEmitter<LanguageServersEvent> for LanguageServers {}
 
+/// `workspace/applyEdit`: apply the edit in the active window as one undo
+/// group, and tell the server whether it was applied.
+fn apply_server_edit(request: lang_lsp::ApplyEditRequest, cx: &mut gpui_kit::App) {
+    let Some(window) = cx
+        .active_window()
+        .or_else(|| cx.windows().into_iter().next())
+    else {
+        request.respond(false, Some("no window is open".into()));
+        return;
+    };
+    let params = request.params().clone();
+    let label: SharedString = params.label.unwrap_or_else(|| "Edit".into()).into();
+    let task = window.update(cx, |_, window, cx| {
+        editor::apply_workspace_edit(params.edit, label, window, cx)
+    });
+    match task {
+        Ok(task) => cx
+            .spawn(async move |_| match task.await {
+                Ok(()) => request.respond(true, None),
+                Err(error) => request.respond(false, Some(format!("{error:#}"))),
+            })
+            .detach(),
+        Err(error) => request.respond(false, Some(format!("{error:#}"))),
+    }
+}
+
 impl LanguageServers {
     /// A set of servers started on demand from `configs`.
     pub fn new(configs: Vec<LspServerConfig>, cx: &mut Context<Self>) -> Self {
@@ -166,15 +192,19 @@ impl LanguageServers {
             }
             manager
         });
-        let subscription = cx.subscribe(&manager, |this, _, event: &LspManagerEvent, cx| {
-            if let LspManagerEvent::StatusChanged {
-                key,
-                status: ServerStatus::Failed(message),
-            } = event
-            {
-                this.report_failure(key, message.clone(), cx);
-            }
-        });
+        let subscription = cx.subscribe(
+            &manager,
+            |this, _, event: &LspManagerEvent, cx| match event {
+                LspManagerEvent::StatusChanged {
+                    key,
+                    status: ServerStatus::Failed(message),
+                } => this.report_failure(key, message.clone(), cx),
+                LspManagerEvent::ApplyEdit { request, .. } => {
+                    apply_server_edit(request.clone(), cx)
+                }
+                _ => {}
+            },
+        );
         Self {
             manager,
             plugin_servers: Vec::new(),

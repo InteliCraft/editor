@@ -52,6 +52,7 @@ toml = "1"
 gpui-kit = { workspace = true, features = ["test-support"] }
 futures = "0.3"
 tempfile = "3"
+lsp-types = { version = "0.97.0", features = ["proposed"] }
 search = { path = "../search" }
 # The scripted fake debug adapter.
 dap = { path = "../dap", features = ["test-support"] }

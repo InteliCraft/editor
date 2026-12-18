@@ -26,9 +26,11 @@ pub mod highlight;
 mod indent_guides;
 mod inspection;
 mod languages;
+mod navigation;
 mod popup;
 mod style;
 mod syntax;
+mod workspace_edit;
 
 pub use annotations::{ANNOTATE_ACTION, AnnotationLine, AnnotationMenuBuilder, GutterAnnotations};
 pub use changes::{ChangeColors, ChangeKind, ChangeMarker};
@@ -39,11 +41,21 @@ pub use goto_line::{GOTO_LINE_TITLE, open_goto_line, parse_coordinates};
 pub use gutter::Breakpoints;
 pub use inspection::{InspectionWidget, ProblemCounts};
 pub use languages::{PLAIN_TEXT, builtin_languages, grammar_for, language_for_path};
+pub use navigation::{
+    NavigationHistory, NavigationHost, Place, go_back, go_forward, go_to_last_edit, navigate,
+    open_place, set_navigation_host,
+};
 pub use style::{EditorLook, EditorMetrics, LineNumbers, SeverityLook};
 pub use syntax::{Breadcrumb, BreadcrumbKind};
+pub use workspace_edit::{
+    OpenEditors, UndoJournal, apply_workspace_edit, open_editor, track_open_editor,
+};
 
 /// Registers the built-in languages and the editor's grammar refinements.
 /// Call once, after `gpui_kit::init`.
 pub fn init(cx: &mut gpui_kit::App) {
     languages::register_builtin_languages(cx);
+    cx.set_global(lang_lsp::bridge::WorkspaceEditHost(std::rc::Rc::new(
+        apply_workspace_edit,
+    )));
 }

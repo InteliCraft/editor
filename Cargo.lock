@@ -1976,6 +1976,7 @@ dependencies = [
  "ij-ui",
  "lang-api",
  "lang-lsp",
+ "log",
  "lsp-types",
  "tree-sitter",
 ]
@@ -5205,6 +5206,7 @@ dependencies = [
  "lang-api",
  "lang-lsp",
  "log",
+ "lsp-types",
  "plugin-host",
  "plugin-ui",
  "project",

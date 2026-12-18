@@ -546,3 +546,44 @@ async fn an_open_file_is_watched_without_the_project_view(cx: &mut TestAppContex
         "the open file's folder is listed, and so watched"
     );
 }
+
+#[gpui_kit::test]
+async fn a_jump_to_another_file_opens_it_and_back_returns(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    start(cx, options(&fixture));
+    let (window, workspace) = open(cx, &fixture.root).await;
+    let main = fixture.root.join("src/main.rs");
+    let lib = fixture.root.join("src/lib.rs");
+    open_from_tree(cx, window, &main);
+    let place = |cx: &mut TestAppContext| {
+        let tab = active_tab(cx, &workspace);
+        cx.read(|cx| tab.read(cx).editor().read(cx).place(cx).unwrap())
+    };
+    let from = place(cx);
+    assert_eq!(from.path, main);
+
+    // As Ctrl+click on `answer` does through the engine's showDocument hook.
+    let target = editor::Place {
+        path: lib.clone(),
+        position: lsp_types::Position::new(0, 7),
+    };
+    win(cx, window, |window, cx| {
+        editor::navigate(Some(from.clone()), &target, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(place(cx), target, "lib.rs opened at `answer`");
+
+    // Back (Ctrl+Alt+Left) returns to main.rs; Forward goes to lib.rs again.
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-alt-left", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(place(cx), from);
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-alt-right", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(place(cx), target);
+}

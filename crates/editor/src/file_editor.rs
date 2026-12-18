@@ -14,7 +14,7 @@ use gpui_kit::base::input::{
     InputHitArea, LineDecorationCollection, OverviewRulerDecoration,
     OverviewRulerDecorationCollection, OverviewRulerLane, RangeDecoration,
     RangeDecorationCollection, RangeDecorationStyle, Rope, RopeExt as _, TabSize, TextDecoration,
-    TextDecorationCollection, ToggleCodeActions,
+    TextDecorationCollection, ToggleCodeActions, Undo,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::component::input::default_context_menu;
@@ -174,6 +174,11 @@ pub struct FileEditor {
     annotations: Option<crate::GutterAnnotations>,
     /// Whether there are annotations, for the gutter menu's check mark.
     annotated: Rc<std::cell::Cell<bool>>,
+    /// Undo actions this editor dispatched itself to replay journal steps;
+    /// they go straight to the engine.
+    replaying_undos: usize,
+    /// A navigation waiting for the file to load.
+    pending_position: Option<lsp_types::Position>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -321,6 +326,22 @@ impl FileEditor {
             cx,
         );
         install_action_handler(&state, &popups, cx);
+        // Go to Declaration in another file: open it through the host and
+        // remember the caret for Back.
+        let this = cx.weak_entity();
+        state.update(cx, |state, _| {
+            state.lsp_mut().show_document = Some(Rc::new(move |params, window, cx| {
+                let Some(path) = lang_api::uri_to_path(&params.uri) else {
+                    return false;
+                };
+                let from = this.upgrade().and_then(|this| this.read(cx).place(cx));
+                let position = params
+                    .selection
+                    .map(|range| range.start)
+                    .unwrap_or_default();
+                crate::navigate(from, &crate::Place { path, position }, window, cx).is_some()
+            }));
+        });
         let focus = state.focus_handle(cx);
         let execution_text = state.update(cx, |state, cx| {
             state.create_decorations_collection(Vec::new(), cx)
@@ -418,6 +439,8 @@ impl FileEditor {
             _load: None,
             annotations: None,
             annotated,
+            replaying_undos: 0,
+            pending_position: None,
             _subscriptions: subscriptions,
         }
     }
@@ -437,6 +460,9 @@ impl FileEditor {
                 self.document = document;
                 self.load_state = LoadState::Loaded;
                 self.update_dirty(cx);
+                if let Some(position) = self.pending_position.take() {
+                    self.navigate_to_position(position, cx);
+                }
                 cx.emit(FileEditorEvent::Loaded);
             }
             Err(error) => {
@@ -656,6 +682,25 @@ impl FileEditor {
         self.navigate_with(offset, ScrollType::Center, cx);
     }
 
+    /// Navigates to an LSP position (UTF-16 column), now or once the file
+    /// has loaded.
+    pub fn navigate_to_position(&mut self, position: lsp_types::Position, cx: &mut Context<Self>) {
+        if self.load_state != LoadState::Loaded {
+            self.pending_position = Some(position);
+            return;
+        }
+        let offset = lang_lsp::bridge::lsp_position_to_offset(self.state.read(cx).text(), position);
+        self.navigate_to(offset, cx);
+    }
+
+    /// The caret as a navigation place, for Back and Forward.
+    pub fn place(&self, cx: &App) -> Option<crate::Place> {
+        let path = self.path.clone()?;
+        let state = self.state.read(cx);
+        let position = lang_lsp::bridge::offset_to_lsp_position(state.text(), state.cursor());
+        Some(crate::Place { path, position })
+    }
+
     /// Moves the caret to a byte offset and scrolls as `scroll` says: the
     /// debugger shows the top frame's line with [`ScrollType::MakeVisible`]
     /// (`ExecutionPointHighlighter`), other frames centered.
@@ -820,6 +865,13 @@ impl FileEditor {
 
     fn on_edits(&mut self, event: &InputEditsEvent, cx: &mut Context<Self>) {
         self.caret_blink.update(cx, |blink, cx| blink.restart(cx));
+        if let Some((edit, text)) = event.edits().last()
+            && let Some(path) = self.path.clone()
+        {
+            let position = lang_lsp::bridge::offset_to_lsp_position(text, edit.new_end_byte);
+            cx.default_global::<crate::NavigationHistory>()
+                .set_last_edit(crate::Place { path, position });
+        }
         if self.breakpoints.is_empty() {
             return;
         }
@@ -1073,6 +1125,57 @@ impl FileEditor {
     /// Tab in the completion list inserts the item over the rest of the
     /// identifier (`EditorChooseLookupItemReplace`). The engine binds Tab to
     /// indenting, so the editor takes it first while the list shows.
+    /// Global undo: when this file's text is the result of a multi-file edit,
+    /// Undo reverts the edit in every file it touched.
+    fn on_undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.replaying_undos > 0 {
+            self.replaying_undos -= 1;
+            return;
+        }
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        let text = self.state.read(cx).text().to_string();
+        let plan = cx
+            .default_global::<crate::UndoJournal>()
+            .plan_undo(&path, &text);
+        match plan {
+            None => {}
+            Some(crate::workspace_edit::UndoPlan::Revert { group, own }) => {
+                if own == 0 {
+                    // The file was not open when the edit ran: revert it here.
+                    cx.stop_propagation();
+                    let inverse = crate::workspace_edit::inverse_for(group, &path, cx);
+                    let this = cx.entity();
+                    window.defer(cx, move |window, cx| {
+                        crate::workspace_edit::apply_journaled(
+                            group, &path, &this, &inverse, window, cx,
+                        );
+                        crate::workspace_edit::revert_others(group, &path, window, cx);
+                    });
+                    return;
+                }
+                self.replay_undos(own, window, cx);
+                window.defer(cx, move |window, cx| {
+                    crate::workspace_edit::revert_others(group, &path, window, cx);
+                });
+            }
+            // The journal's steps undo to the same text; replay them and
+            // then the user's previous edit.
+            Some(crate::workspace_edit::UndoPlan::Skip { steps }) => {
+                self.replay_undos(steps + 1, window, cx);
+            }
+        }
+    }
+
+    /// Let this Undo reach the engine, and dispatch `total - 1` more.
+    fn replay_undos(&mut self, total: usize, window: &mut Window, cx: &mut Context<Self>) {
+        for _ in 1..total {
+            self.replaying_undos += 1;
+            window.dispatch_action(Box::new(Undo), cx);
+        }
+    }
+
     fn on_indent_inline(&mut self, _: &IndentInline, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.clone();
         let confirmed = self.popups.update(cx, |popups, cx| {
@@ -1620,6 +1723,7 @@ impl Render for FileEditor {
             .line_height(line_height)
             .capture_any_mouse_down(cx.listener(Self::on_gutter_mouse_down))
             .capture_action(cx.listener(Self::on_indent_inline))
+            .capture_action(cx.listener(Self::on_undo))
             .on_action(cx.listener(Self::on_run_action))
             .child(Editor::new(&self.state).with_line_number_renderer(line_numbers))
             .children(self.render_indent_guides(metrics, cx))

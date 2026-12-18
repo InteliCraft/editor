@@ -225,6 +225,7 @@ pub fn init(options: AppOptions, cx: &mut App) {
     install_recent_projects(&options.storage, cx);
     welcome::init(cx);
     FileTab::register(cx);
+    install_navigation_host(cx);
 
     let languages = options
         .language_servers
@@ -292,6 +293,20 @@ fn register_handlers(cx: &mut App) {
             editor::open_goto_line(editor, window, cx);
         }
     });
+    // Navigate | Back, Forward and Last Edit Location, from the active
+    // editor's caret.
+    registry.on_run("Back", |window, cx| {
+        let current = active_place(window, cx);
+        editor::go_back(current, window, cx);
+    });
+    registry.on_run("Forward", |window, cx| {
+        let current = active_place(window, cx);
+        editor::go_forward(current, window, cx);
+    });
+    registry.on_run("JumpToLastChange", |window, cx| {
+        let current = active_place(window, cx);
+        editor::go_to_last_edit(current, window, cx);
+    });
     // File | Open…: a folder opens as a project in a new window.
     registry.on_run("OpenFile", |_, cx| windows::prompt_for_project(cx));
     // Project view | Open In | Terminal: a terminal tab in the selected
@@ -306,6 +321,30 @@ fn register_handlers(cx: &mut App) {
             }
         });
     }
+}
+
+/// The caret of the window's active file editor.
+fn active_place(window: &mut Window, cx: &mut App) -> Option<editor::Place> {
+    Workspace::for_window(window, cx)
+        .and_then(|workspace| workspace.read(cx).active_item(cx))
+        .and_then(|item| FileTab::of(item.as_ref()))
+        .and_then(|tab| tab.read(cx).editor().read(cx).place(cx))
+}
+
+/// Opens files for Go to Declaration, Back and the other jumps: a tab in
+/// the window's workspace, focused.
+fn install_navigation_host(cx: &mut App) {
+    editor::set_navigation_host(cx, |path, window, cx| {
+        let workspace = Workspace::for_window(window, cx)?;
+        if !path.is_file() {
+            return None;
+        }
+        let tab = session::open_file(&workspace, path, window, cx);
+        let editor = tab.read(cx).editor().clone();
+        let focus = gpui_kit::Focusable::focus_handle(editor.read(cx), cx);
+        window.focus(&focus, cx);
+        Some(editor)
+    });
 }
 
 fn open_in_terminal(window: &mut Window, cx: &mut App) {

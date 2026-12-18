@@ -337,6 +337,41 @@ fn to_lsp_diagnostic(text: &Rope, diagnostic: &Diagnostic) -> lsp_types::Diagnos
     }
 }
 
+/// Applies a workspace edit across files as one undoable command, named by
+/// its label. The editor installs it; without one, code actions apply the
+/// edits of their own document only.
+#[derive(Clone)]
+pub struct WorkspaceEditHost(pub ApplyWorkspaceEdit);
+
+/// Applies a workspace edit under an undo label.
+pub type ApplyWorkspaceEdit =
+    Rc<dyn Fn(WorkspaceEdit, SharedString, &mut Window, &mut App) -> Task<Result<()>>>;
+
+impl gpui_kit::Global for WorkspaceEditHost {}
+
+/// Whether `edit` changes anything besides the text of `uri`.
+pub fn touches_other_documents(edit: &WorkspaceEdit, uri: &Uri) -> bool {
+    if edit
+        .changes
+        .as_ref()
+        .is_some_and(|changes| changes.keys().any(|key| key != uri))
+    {
+        return true;
+    }
+    match &edit.document_changes {
+        Some(DocumentChanges::Edits(edits)) => {
+            edits.iter().any(|edit| &edit.text_document.uri != uri)
+        }
+        Some(DocumentChanges::Operations(operations)) => {
+            operations.iter().any(|operation| match operation {
+                DocumentChangeOperation::Edit(edit) => &edit.text_document.uri != uri,
+                DocumentChangeOperation::Op(_) => true,
+            })
+        }
+        None => false,
+    }
+}
+
 /// The text edits of `edit` that target `uri`, in LSP order.
 pub fn text_edits_for_document(edit: &WorkspaceEdit, uri: &Uri) -> Vec<TextEdit> {
     let mut edits = Vec::new();
@@ -585,12 +620,27 @@ impl CodeActionProvider for Adapter {
             } else {
                 action
             };
-            if let Some(edit) = &action.edit {
-                let edits = text_edits_for_document(edit, &uri);
-                if !edits.is_empty() {
-                    cx.update(|window, cx| {
-                        editor.update(cx, |editor, cx| apply_text_edits(editor, edits, window, cx))
-                    })??;
+            if let Some(edit) = action.edit.clone() {
+                let host = cx.update(|_, cx| cx.try_global::<WorkspaceEditHost>().cloned())?;
+                // An edit of this document alone stays on its own editor.
+                let host = host.filter(|_| touches_other_documents(&edit, &uri));
+                match host {
+                    // The host edits every file and keeps one undo group.
+                    Some(host) => {
+                        let title: SharedString = action.title.clone().into();
+                        cx.update(|window, cx| (host.0)(edit, title, window, cx))?
+                            .await?;
+                    }
+                    None => {
+                        let edits = text_edits_for_document(&edit, &uri);
+                        if !edits.is_empty() {
+                            cx.update(|window, cx| {
+                                editor.update(cx, |editor, cx| {
+                                    apply_text_edits(editor, edits, window, cx)
+                                })
+                            })??;
+                        }
+                    }
                 }
             }
             if let Some(command) = action.command {
