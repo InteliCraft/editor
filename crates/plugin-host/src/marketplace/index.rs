@@ -1,0 +1,581 @@
+//! `index.json`, schema 1: the plugins the marketplace offers.
+//!
+//! The format is documented in the registry repository,
+//! `InteliCraft/plugins/docs/index-format.md`. Unknown fields are ignored;
+//! a newer `schema` is refused with [`IndexError::UnsupportedSchema`].
+
+use std::cmp::Reverse;
+
+use semver::Version;
+use serde::Deserialize;
+
+use crate::manifest::{
+    EditorAccess, FsAccess, FsRequest, FsRootKind, RequestedCapabilities, is_api_supported,
+};
+
+/// The index schema this client reads.
+pub const INDEX_SCHEMA: u32 = 1;
+
+/// Where the marketplace index is published.
+pub const DEFAULT_INDEX_URL: &str = "https://intelicraft.github.io/plugins/index.json";
+
+/// Why an index could not be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IndexError {
+    /// Not JSON, or not the expected shape.
+    Malformed(String),
+    /// The index uses a newer format than this build understands.
+    UnsupportedSchema(u32),
+}
+
+impl std::fmt::Display for IndexError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Malformed(message) => write!(f, "the plugin index is malformed: {message}"),
+            Self::UnsupportedSchema(schema) => write!(
+                f,
+                "the plugin repository uses index format {schema}, which this version of \
+                 Intelicraft cannot read; update Intelicraft to browse it"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for IndexError {}
+
+/// The parsed `index.json`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MarketplaceIndex {
+    generated: Option<String>,
+    plugins: Vec<MarketplacePlugin>,
+}
+
+impl MarketplaceIndex {
+    /// Parses index text, refusing a schema newer than [`INDEX_SCHEMA`].
+    pub fn parse(text: &str) -> Result<Self, IndexError> {
+        #[derive(Deserialize)]
+        struct Schema {
+            schema: u32,
+        }
+        let schema: Schema =
+            serde_json::from_str(text).map_err(|error| IndexError::Malformed(error.to_string()))?;
+        if schema.schema > INDEX_SCHEMA {
+            return Err(IndexError::UnsupportedSchema(schema.schema));
+        }
+        let raw: RawIndex =
+            serde_json::from_str(text).map_err(|error| IndexError::Malformed(error.to_string()))?;
+        Ok(Self {
+            generated: raw.generated,
+            plugins: raw
+                .plugins
+                .into_iter()
+                .map(MarketplacePlugin::from_raw)
+                .collect(),
+        })
+    }
+
+    /// When the index was built, as written (RFC 3339).
+    pub fn generated(&self) -> Option<&str> {
+        self.generated.as_deref()
+    }
+
+    /// Every plugin, in index order.
+    pub fn plugins(&self) -> &[MarketplacePlugin] {
+        &self.plugins
+    }
+
+    /// One plugin by id.
+    pub fn plugin(&self, id: &str) -> Option<&MarketplacePlugin> {
+        self.plugins.iter().find(|plugin| plugin.id == id)
+    }
+
+    /// The plugins matching `query`, in its order.
+    pub fn search(&self, query: &SearchQuery) -> Vec<&MarketplacePlugin> {
+        let mut found: Vec<&MarketplacePlugin> = self
+            .plugins
+            .iter()
+            .filter(|plugin| query.matches(plugin))
+            .collect();
+        query.sort(&mut found);
+        found
+    }
+}
+
+/// One plugin of the index.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarketplacePlugin {
+    id: String,
+    name: String,
+    description: String,
+    repo: String,
+    homepage: Option<String>,
+    tags: Vec<String>,
+    verified: bool,
+    stars: u64,
+    downloads: u64,
+    updated: Option<String>,
+    readme: Option<String>,
+    icon: Option<String>,
+    versions: Vec<MarketplaceVersion>,
+}
+
+impl MarketplacePlugin {
+    fn from_raw(raw: RawPlugin) -> Self {
+        let mut versions: Vec<MarketplaceVersion> = raw
+            .versions
+            .into_iter()
+            .filter_map(MarketplaceVersion::from_raw)
+            .collect();
+        versions.sort_by(|a, b| b.version.cmp(&a.version));
+        Self {
+            name: raw.name.unwrap_or_else(|| raw.id.clone()),
+            id: raw.id,
+            description: raw.description.unwrap_or_default(),
+            repo: raw.repo,
+            homepage: raw.homepage,
+            tags: raw.tags,
+            verified: raw.verified,
+            stars: raw.stars,
+            downloads: raw.downloads,
+            updated: raw.updated,
+            readme: raw.readme,
+            icon: raw.icon,
+            versions,
+        }
+    }
+
+    /// The plugin id, as in `plugin.toml`.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The display name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The one-paragraph description.
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+
+    /// The GitHub repository, `owner/name`.
+    pub fn repo(&self) -> &str {
+        &self.repo
+    }
+
+    /// The repository's page.
+    pub fn repo_url(&self) -> String {
+        format!("https://github.com/{}", self.repo)
+    }
+
+    /// The repository's issue tracker.
+    pub fn issues_url(&self) -> String {
+        format!("https://github.com/{}/issues", self.repo)
+    }
+
+    /// The homepage, or else the repository's page.
+    pub fn homepage(&self) -> String {
+        self.homepage.clone().unwrap_or_else(|| self.repo_url())
+    }
+
+    /// The registry's tags.
+    pub fn tags(&self) -> &[String] {
+        &self.tags
+    }
+
+    /// Whether the publisher is verified by the registry maintainers.
+    pub fn is_verified(&self) -> bool {
+        self.verified
+    }
+
+    /// The repository's stars: the plugin's rating.
+    pub fn stars(&self) -> u64 {
+        self.stars
+    }
+
+    /// Downloads of every version, added up.
+    pub fn downloads(&self) -> u64 {
+        self.downloads
+    }
+
+    /// When the newest stable version was published (RFC 3339).
+    pub fn updated(&self) -> Option<&str> {
+        self.updated.as_deref()
+    }
+
+    /// The README of the newest stable version, Markdown.
+    pub fn readme(&self) -> Option<&str> {
+        self.readme.as_deref()
+    }
+
+    /// The icon, SVG text.
+    pub fn icon(&self) -> Option<&str> {
+        self.icon.as_deref()
+    }
+
+    /// Every version, newest first.
+    pub fn versions(&self) -> &[MarketplaceVersion] {
+        &self.versions
+    }
+
+    /// One version by its semantic version.
+    pub fn version(&self, version: &Version) -> Option<&MarketplaceVersion> {
+        self.versions
+            .iter()
+            .find(|candidate| &candidate.version == version)
+    }
+
+    /// The newest version this host can run; pre-releases only when asked.
+    pub fn latest(&self, include_prereleases: bool) -> Option<&MarketplaceVersion> {
+        self.versions
+            .iter()
+            .find(|version| version.is_supported() && (include_prereleases || !version.prerelease))
+    }
+
+    /// The newest stable version newer than `installed` that this host can
+    /// run.
+    pub fn update_for(&self, installed: &Version) -> Option<&MarketplaceVersion> {
+        self.latest(false)
+            .filter(|latest| latest.version() > installed)
+    }
+}
+
+/// One release of a plugin.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarketplaceVersion {
+    version: Version,
+    api: String,
+    url: String,
+    sha256: String,
+    size: u64,
+    published: Option<String>,
+    prerelease: bool,
+    capabilities: RequestedCapabilities,
+    attested: bool,
+}
+
+impl MarketplaceVersion {
+    fn from_raw(raw: RawVersion) -> Option<Self> {
+        let version = Version::parse(&raw.version).ok()?;
+        let capabilities = RequestedCapabilities::from_parts(
+            raw.capabilities
+                .fs
+                .into_iter()
+                .map(|request| FsRequest::new(request.root, request.access))
+                .collect(),
+            raw.capabilities.editor,
+            raw.capabilities.process,
+        );
+        Some(Self {
+            version,
+            api: raw.api,
+            url: raw.url,
+            sha256: raw.sha256.to_ascii_lowercase(),
+            size: raw.size,
+            published: raw.published,
+            prerelease: raw.prerelease,
+            capabilities,
+            attested: raw.attested,
+        })
+    }
+
+    /// The plugin's version.
+    pub fn version(&self) -> &Version {
+        &self.version
+    }
+
+    /// The plugin API it was built against (`"0.1"`).
+    pub fn api(&self) -> &str {
+        &self.api
+    }
+
+    /// Whether this host runs it.
+    pub fn is_supported(&self) -> bool {
+        is_api_supported(&self.api)
+    }
+
+    /// The release asset.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// The asset's SHA-256, lowercase hex.
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
+    /// The asset's size in bytes.
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// When it was published (RFC 3339).
+    pub fn published(&self) -> Option<&str> {
+        self.published.as_deref()
+    }
+
+    /// Whether GitHub marks the release as a pre-release.
+    pub fn is_prerelease(&self) -> bool {
+        self.prerelease
+    }
+
+    /// What the plugin asks for.
+    pub fn capabilities(&self) -> &RequestedCapabilities {
+        &self.capabilities
+    }
+
+    /// Whether the asset has a build provenance attestation.
+    pub fn is_attested(&self) -> bool {
+        self.attested
+    }
+}
+
+/// How the marketplace list is ordered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SortBy {
+    /// Most stars first (the default).
+    #[default]
+    Stars,
+    /// Most downloads first.
+    Downloads,
+    /// By name, A to Z.
+    Name,
+    /// Most recently updated first.
+    Updated,
+}
+
+impl SortBy {
+    /// Every order, as the search options list them.
+    pub const ALL: [Self; 4] = [Self::Stars, Self::Downloads, Self::Name, Self::Updated];
+
+    /// The `/sortBy:` value.
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::Stars => "stars",
+            Self::Downloads => "downloads",
+            Self::Name => "name",
+            Self::Updated => "updated",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|sort| sort.keyword().eq_ignore_ascii_case(text))
+    }
+}
+
+/// A marketplace search: free text plus `/tag:x` and `/sortBy:y` options,
+/// as IntelliJ's plugin search field takes them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchQuery {
+    text: String,
+    tags: Vec<String>,
+    sort: SortBy,
+}
+
+impl SearchQuery {
+    /// Parses the search field. Unknown options are kept as text.
+    pub fn parse(input: &str) -> Self {
+        let mut query = Self::default();
+        let mut words = Vec::new();
+        for word in input.split_whitespace() {
+            if let Some(tag) = word.strip_prefix("/tag:") {
+                let tag = tag.trim_matches('"');
+                if !tag.is_empty() {
+                    query.tags.push(tag.to_lowercase());
+                }
+            } else if let Some(sort) = word.strip_prefix("/sortBy:").and_then(SortBy::parse) {
+                query.sort = sort;
+            } else {
+                words.push(word);
+            }
+        }
+        query.text = words.join(" ").to_lowercase();
+        query
+    }
+
+    /// The free text, lowercase.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The `/tag:` filters, lowercase.
+    pub fn tags(&self) -> &[String] {
+        &self.tags
+    }
+
+    /// The order.
+    pub fn sort_by(&self) -> SortBy {
+        self.sort
+    }
+
+    /// Whether `plugin` passes the text and tag filters.
+    pub fn matches(&self, plugin: &MarketplacePlugin) -> bool {
+        let tags_match = self.tags.iter().all(|wanted| {
+            plugin
+                .tags
+                .iter()
+                .any(|tag| tag.eq_ignore_ascii_case(wanted))
+        });
+        tags_match && self.matches_text([plugin.name(), plugin.id(), plugin.description()])
+    }
+
+    /// Whether any of `fields` contains the free text (case-insensitive).
+    pub fn matches_text<'a>(&self, fields: impl IntoIterator<Item = &'a str>) -> bool {
+        self.text.is_empty()
+            || fields
+                .into_iter()
+                .any(|field| field.to_lowercase().contains(&self.text))
+    }
+
+    fn sort(&self, plugins: &mut [&MarketplacePlugin]) {
+        match self.sort {
+            SortBy::Stars => plugins.sort_by_key(|plugin| Reverse(plugin.stars)),
+            SortBy::Downloads => plugins.sort_by_key(|plugin| Reverse(plugin.downloads)),
+            SortBy::Name => plugins.sort_by_key(|plugin| plugin.name.to_lowercase()),
+            // RFC 3339 timestamps in UTC sort as text.
+            SortBy::Updated => plugins.sort_by(|a, b| b.updated.cmp(&a.updated)),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RawIndex {
+    #[serde(default)]
+    generated: Option<String>,
+    #[serde(default)]
+    plugins: Vec<RawPlugin>,
+}
+
+#[derive(Deserialize)]
+struct RawPlugin {
+    id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    repo: String,
+    #[serde(default)]
+    homepage: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    verified: bool,
+    #[serde(default)]
+    stars: u64,
+    #[serde(default)]
+    downloads: u64,
+    #[serde(default)]
+    updated: Option<String>,
+    #[serde(default)]
+    readme: Option<String>,
+    #[serde(default)]
+    icon: Option<String>,
+    #[serde(default)]
+    versions: Vec<RawVersion>,
+}
+
+#[derive(Deserialize)]
+struct RawVersion {
+    version: String,
+    api: String,
+    url: String,
+    sha256: String,
+    size: u64,
+    #[serde(default)]
+    published: Option<String>,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    capabilities: RawCapabilities,
+    #[serde(default)]
+    attested: bool,
+}
+
+#[derive(Default, Deserialize)]
+struct RawCapabilities {
+    #[serde(default)]
+    editor: EditorAccess,
+    #[serde(default)]
+    process: bool,
+    #[serde(default)]
+    fs: Vec<RawFsRequest>,
+}
+
+#[derive(Deserialize)]
+struct RawFsRequest {
+    root: FsRootKind,
+    access: FsAccess,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INDEX: &str = r#"{
+        "schema": 1,
+        "generated": "2026-12-18T12:17:00Z",
+        "future-field": true,
+        "plugins": [
+            {"id": "a", "name": "Alpha", "repo": "o/a", "tags": ["lang"], "stars": 3,
+             "downloads": 50, "updated": "2026-01-01T00:00:00Z", "versions": [
+                {"version": "1.0.0", "api": "0.1", "url": "https://github.com/o/a/1.zip",
+                 "sha256": "AB", "size": 1, "capabilities": {"process": true,
+                 "fs": [{"root": "project", "access": "read"}]}},
+                {"version": "1.1.0-beta.1", "api": "0.1", "url": "u", "sha256": "", "size": 1,
+                 "prerelease": true},
+                {"version": "2.0.0", "api": "9.0", "url": "u", "sha256": "", "size": 1}
+             ]},
+            {"id": "b", "name": "beta", "repo": "o/b", "stars": 9, "downloads": 5,
+             "updated": "2026-06-01T00:00:00Z", "versions": []}
+        ]
+    }"#;
+
+    #[test]
+    fn parses_and_picks_versions() {
+        let index = MarketplaceIndex::parse(INDEX).unwrap();
+        let alpha = index.plugin("a").unwrap();
+        assert_eq!(alpha.versions()[0].version(), &Version::new(2, 0, 0));
+        assert_eq!(
+            alpha.latest(false).unwrap().version(),
+            &Version::new(1, 0, 0)
+        );
+        assert_eq!(
+            alpha.latest(true).unwrap().version().to_string(),
+            "1.1.0-beta.1"
+        );
+        let stable = alpha.latest(false).unwrap();
+        assert!(stable.capabilities().wants_process());
+        assert_eq!(stable.sha256(), "ab");
+        assert!(alpha.update_for(&Version::new(0, 9, 0)).is_some());
+        assert!(alpha.update_for(&Version::new(1, 0, 0)).is_none());
+    }
+
+    #[test]
+    fn refuses_newer_schemas() {
+        assert_eq!(
+            MarketplaceIndex::parse(r#"{"schema": 2, "plugins": "anything"}"#),
+            Err(IndexError::UnsupportedSchema(2))
+        );
+    }
+
+    #[test]
+    fn search_filters_and_sorts() {
+        let index = MarketplaceIndex::parse(INDEX).unwrap();
+        let ids = |query: &str| -> Vec<String> {
+            index
+                .search(&SearchQuery::parse(query))
+                .iter()
+                .map(|plugin| plugin.id().to_owned())
+                .collect()
+        };
+        assert_eq!(ids(""), ["b", "a"]);
+        assert_eq!(ids("/sortBy:downloads"), ["a", "b"]);
+        assert_eq!(ids("/sortBy:name"), ["a", "b"]);
+        assert_eq!(ids("/sortBy:updated"), ["b", "a"]);
+        assert_eq!(ids("/tag:lang"), ["a"]);
+        assert_eq!(ids("BET"), ["b"]);
+    }
+}

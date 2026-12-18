@@ -18,7 +18,10 @@ plugin-host = { path = "../plugin-host" }
 toolchain = { path = "../toolchain" }
 dirs = "6"
 toml = "1"
+log = "0.4"
+semver = "1"
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 tempfile = "3"
+plugin-host = { path = "../plugin-host", features = ["test-support"] }

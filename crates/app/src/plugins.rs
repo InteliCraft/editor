@@ -3,8 +3,10 @@
 
 use std::rc::Rc;
 
+use actions::{ActionRegistry, ActionSpec};
 use gpui_kit::{App, AppContext as _, Entity, SharedString, WeakEntity};
 use lang_api::{LanguageConfig, LanguageId, LanguageRegistry};
+use plugin_host::marketplace::{Marketplace, MarketplaceConfig, MarketplaceEvent};
 use plugin_host::{Grammar, LanguageHost, PluginHostConfig, PluginManager};
 use plugin_ui::{PluginUiBridge, WorkspaceEditorHost};
 
@@ -16,15 +18,24 @@ use crate::language_servers::LanguageServers;
 pub struct Plugins {
     manager: Entity<PluginManager>,
     bridge: Entity<PluginUiBridge>,
+    marketplace: Option<Entity<Marketplace>>,
 }
+
+/// The action the "Plugin updates available" balloon's Update link runs.
+pub const UPDATE_PLUGINS: &str = "Intelicraft.UpdatePlugins";
 
 impl Plugins {
     /// Creates the manager and the bridge, installs the editor and language
     /// hosts, and schedules discovery and activation for after the current
     /// update, so the first window is built before any plugin loads. Each
-    /// plugin then compiles and runs on its own thread.
+    /// plugin then compiles and runs on its own thread; the ones the user
+    /// disabled stay off.
+    ///
+    /// With a marketplace configuration, the marketplace checks for updates
+    /// at startup and every 24 hours and announces them in a balloon.
     pub(crate) fn start(
         config: PluginHostConfig,
+        marketplace: Option<MarketplaceConfig>,
         languages: Option<&Entity<LanguageServers>>,
         cx: &mut App,
     ) -> Self {
@@ -47,13 +58,20 @@ impl Plugins {
         });
         let starting = manager.downgrade();
         cx.spawn(async move |cx| {
-            let _ = starting.update(cx, |manager, cx| {
-                manager.discover(cx);
-                manager.enable_all(cx);
-            });
+            let _ = starting.update(cx, |manager, cx| manager.start(cx));
         })
         .detach();
-        Self { manager, bridge }
+        let marketplace = marketplace.map(|config| start_marketplace(&manager, config, cx));
+        Self {
+            manager,
+            bridge,
+            marketplace,
+        }
+    }
+
+    /// The marketplace, when the application browses one.
+    pub fn marketplace(&self) -> Option<&Entity<Marketplace>> {
+        self.marketplace.as_ref()
     }
 
     /// The plugin manager.
@@ -65,6 +83,71 @@ impl Plugins {
     pub fn bridge(&self) -> &Entity<PluginUiBridge> {
         &self.bridge
     }
+}
+
+/// Creates the marketplace, schedules its update checks, and wires the
+/// "Plugin updates available" balloon and its Update action.
+fn start_marketplace(
+    manager: &Entity<PluginManager>,
+    config: MarketplaceConfig,
+    cx: &mut App,
+) -> Entity<Marketplace> {
+    let marketplace = cx.new(|cx| Marketplace::new(manager.clone(), config, cx));
+    let registry = ActionRegistry::global_mut(cx);
+    if registry.spec(UPDATE_PLUGINS).is_none() {
+        registry.register(
+            ActionSpec::new(UPDATE_PLUGINS, "Update Plugins")
+                .with_description("Install the available plugin updates"),
+        );
+    }
+    let updating = marketplace.downgrade();
+    registry.on_run(UPDATE_PLUGINS, move |_, cx| {
+        if let Some(marketplace) = updating.upgrade() {
+            marketplace.update(cx, |marketplace, cx| marketplace.update_all(cx));
+        }
+    });
+    cx.subscribe(&marketplace, |marketplace, event: &MarketplaceEvent, cx| {
+        if let MarketplaceEvent::UpdatesAvailable { .. } = event {
+            announce_updates(&marketplace, cx);
+        }
+    })
+    .detach();
+    // After the first window, like discovery.
+    let checking = marketplace.downgrade();
+    cx.spawn(async move |cx| {
+        let _ = checking.update(cx, |marketplace, cx| marketplace.start_update_checks(cx));
+    })
+    .detach();
+    marketplace
+}
+
+/// IntelliJ's "Plugin updates available" balloon, in the active window.
+fn announce_updates(marketplace: &Entity<Marketplace>, cx: &mut App) {
+    let names: Vec<String> = marketplace
+        .read(cx)
+        .updates(cx)
+        .iter()
+        .map(|update| format!("{} {}", update.name(), update.available()))
+        .collect();
+    if names.is_empty() {
+        return;
+    }
+    let Some(window) = cx
+        .active_window()
+        .or_else(|| cx.windows().into_iter().next())
+    else {
+        return;
+    };
+    let content = format!("Updates are ready for {}.", names.join(", "));
+    let _ = window.update(cx, |_, window, cx| {
+        workspace::notify(
+            window,
+            workspace::Notification::info("Plugin updates available", content)
+                .with_link("Update", UPDATE_PLUGINS)
+                .with_link("Show Plugins", settings::SHOW_PLUGINS),
+            cx,
+        );
+    });
 }
 
 /// Feeds the language contributions of plugins to the language registry and

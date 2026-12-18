@@ -40,6 +40,7 @@ use anyhow::Result;
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, Global, Window};
 use lang_lsp::LspServerConfig;
 use plugin_host::PluginHostConfig;
+use plugin_host::marketplace::MarketplaceConfig;
 use project::RecentProjects;
 use workspace::Workspace;
 
@@ -59,6 +60,7 @@ pub use windows::{open_project, open_welcome, project_workspace};
 pub struct AppOptions {
     storage: Storage,
     plugins: Option<PluginHostConfig>,
+    marketplace: Option<MarketplaceConfig>,
     language_servers: Option<Vec<LspServerConfig>>,
 }
 
@@ -70,6 +72,7 @@ impl AppOptions {
         Self {
             storage: Storage::User,
             plugins: Some(PluginHostConfig::for_user()),
+            marketplace: Some(MarketplaceConfig::for_user()),
             language_servers: Some(builtin_servers()),
         }
     }
@@ -80,6 +83,7 @@ impl AppOptions {
         Self {
             storage: Storage::None,
             plugins: None,
+            marketplace: None,
             language_servers: None,
         }
     }
@@ -93,6 +97,19 @@ impl AppOptions {
     /// Runs plugins with `config`.
     pub fn with_plugins(mut self, config: PluginHostConfig) -> Self {
         self.plugins = Some(config);
+        self
+    }
+
+    /// Browses the plugin marketplace with `config`, and checks it for
+    /// updates at startup and every 24 hours. Needs the plugin host.
+    pub fn with_marketplace(mut self, config: MarketplaceConfig) -> Self {
+        self.marketplace = Some(config);
+        self
+    }
+
+    /// Never contacts the plugin marketplace.
+    pub fn without_marketplace(mut self) -> Self {
+        self.marketplace = None;
         self
     }
 
@@ -233,7 +250,7 @@ pub fn init(options: AppOptions, cx: &mut App) {
         .map(|configs| cx.new(|cx| LanguageServers::new(configs, cx)));
     let plugins = options
         .plugins
-        .map(|config| Plugins::start(config, languages.as_ref(), cx));
+        .map(|config| Plugins::start(config, options.marketplace, languages.as_ref(), cx));
     cx.set_global(Intelicraft {
         storage: options.storage,
         languages,
@@ -258,7 +275,13 @@ fn init_search_and_settings(cx: &mut App) {
     search::init(cx);
     search_files::init(cx);
     if let Some(plugins) = Intelicraft::plugins(cx) {
-        settings::set_plugin_manager(plugins.manager().clone(), cx);
+        match plugins.marketplace() {
+            Some(marketplace) => {
+                settings::set_marketplace(marketplace.clone(), cx);
+                settings::install_permission_prompts(marketplace, cx);
+            }
+            None => settings::set_plugin_manager(plugins.manager().clone(), cx),
+        }
     }
 }
 

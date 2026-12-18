@@ -268,3 +268,20 @@ name = "find-in-files"
 # No reference yet: the Find in Files popup searching for "store".
 size = "1280x800"
 themes = ["dark", "light"]
+
+# Settings › Plugins (milestone 4). No IntelliJ references yet; Phase C
+# captures them. Offline: a fixed index, nothing runs.
+[[scene]]
+name = "plugins-marketplace"
+size = "900x700"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "plugins-installed"
+size = "900x700"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "plugins-detail"
+size = "900x700"
+themes = ["dark", "light"]

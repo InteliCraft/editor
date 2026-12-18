@@ -17,8 +17,13 @@ dirs = "6"
 indexmap = "2"
 log = "0.4"
 semver = "1"
+sha2 = "0.10"
+tiny_http = { version = "0.12", optional = true }
 tokio = { version = "1", default-features = false }
 toml = "1"
+# Marketplace downloads: the client and features the terminal's build script
+# already pulls into the tree.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 wasmtime = { version = "51", default-features = false, features = [
     "anyhow",
     "component-model",
@@ -29,8 +34,15 @@ wasmtime = { version = "51", default-features = false, features = [
 ] }
 wasmtime-wasi = { version = "51", default-features = false, features = ["p2"] }
 wasmtime-wasi-io = "51"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+
+[features]
+# A local HTTP fixture server and in-memory packages for tests.
+test-support = ["dep:tiny_http"]
 
 [dev-dependencies]
+plugin-host = { path = ".", features = ["test-support"] }
 gpui-kit = { workspace = true, features = ["test-support"] }
 futures = "0.3"
 tempfile = "3"
+

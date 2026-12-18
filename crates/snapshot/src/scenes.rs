@@ -195,6 +195,24 @@ pub const SCENES: &[Scene] = &[
         size: (1280, 800),
         build: crate::find_scene::build_find_in_files,
     },
+    Scene {
+        name: "plugins-marketplace",
+        about: "Settings › Plugins on the Marketplace tab over a fixed index, sorted by stars",
+        size: (900, 700),
+        build: crate::plugins_scene::build_marketplace,
+    },
+    Scene {
+        name: "plugins-installed",
+        about: "Settings › Plugins on the Installed tab: an update available and a disabled plugin",
+        size: (900, 700),
+        build: crate::plugins_scene::build_installed,
+    },
+    Scene {
+        name: "plugins-detail",
+        about: "Settings › Plugins with a marketplace plugin's details: README and capabilities",
+        size: (900, 700),
+        build: crate::plugins_scene::build_detail,
+    },
 ];
 
 /// The scene called `name`.

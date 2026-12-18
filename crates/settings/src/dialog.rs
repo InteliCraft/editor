@@ -18,13 +18,13 @@ use gpui_kit::{
 };
 use ij_assets::{IconSize, IjIcon, icons};
 use ij_theme::tokens::UI_FONT_SIZE;
-use ij_theme::{ActiveIjTheme as _, IjColor, IjThemeKind, ij_px, ij_px_f, ij_radius};
+use ij_theme::{ActiveIjTheme as _, IjThemeKind, ij_px, ij_px_f, ij_radius};
 use ij_ui::{ActionButton, SearchField};
 
 use crate::page::{ROOTS, SettingsPage};
-use crate::plugins::{PluginState, catalog};
+use crate::plugins_page::{PluginsHeader, PluginsPage, counter};
 use crate::store::{SettingsStore, UserSettings, apply_settings};
-use crate::widgets::{CheckBox, PushButton, group_title, ui_font};
+use crate::widgets::{PushButton, group_title, ui_font};
 
 /// The key context of the dialog.
 pub const KEY_CONTEXT: &str = "SettingsDialog";
@@ -74,7 +74,7 @@ pub struct SettingsDialog {
     keymap_rows: Rc<Vec<KeymapRow>>,
     keymap_visible: Rc<Vec<usize>>,
     keymap_scroll: UniformListScrollHandle,
-    plugin_errors: HashMap<SharedString, SharedString>,
+    plugins_page: Option<Entity<PluginsPage>>,
     dialog: Option<DialogId>,
     _subscriptions: Vec<Subscription>,
 }
@@ -237,22 +237,22 @@ impl SettingsDialog {
             keymap_rows: Rc::new(Vec::new()),
             keymap_visible: Rc::new(Vec::new()),
             keymap_scroll: UniformListScrollHandle::new(),
-            plugin_errors: HashMap::new(),
+            plugins_page: None,
             dialog: None,
             _subscriptions: subscriptions,
         };
         this.keymap_rows = Rc::new(keymap_rows(cx));
         this.filter_keymap(cx);
-        if let Some(catalog) = catalog(cx) {
-            let view = cx.entity().downgrade();
-            if let Some(subscription) = catalog.observe(
-                Box::new(move |cx| {
-                    view.update(cx, |_, cx| cx.notify()).ok();
-                }),
-                cx,
-            ) {
-                this._subscriptions.push(subscription);
-            }
+        if crate::plugins::slot(cx).is_some() {
+            let page = cx.new(|cx| PluginsPage::new(window, cx).expect("a plugin manager is set"));
+            this._subscriptions
+                .push(cx.observe(&page, |_, _, cx| cx.notify()));
+            this.plugins_page = Some(page);
+        }
+        if let Some(marketplace) = crate::plugins::slot(cx).and_then(|slot| slot.marketplace) {
+            // The update badge on the tree follows the marketplace.
+            this._subscriptions
+                .push(cx.observe(&marketplace, |_, _, cx| cx.notify()));
         }
         this
     }
@@ -488,6 +488,7 @@ impl SettingsDialog {
         // field has the focus.
         let selection = tokens.tree_selection_background();
         let chevron_width = tokens.tree_text_inset() - tokens.tree_chevron_inset();
+        let updates = crate::plugins::update_count(cx);
         div()
             .id("settings-tree")
             .flex()
@@ -575,6 +576,9 @@ impl SettingsDialog {
                             .when(page.is_project_level(), |this| {
                                 this.child(IjIcon::new(icons::general::PROJECT_CONFIGURABLE))
                             })
+                            .when(page == SettingsPage::Plugins && updates > 0, |this| {
+                                this.child(counter(updates, cx))
+                            })
                     })),
             )
     }
@@ -612,7 +616,16 @@ impl SettingsDialog {
                             );
                         }
                         parts
-                    })),
+                    }))
+                    .when_some(
+                        self.plugins_page
+                            .clone()
+                            .filter(|_| self.page == SettingsPage::Plugins),
+                        |this, page| {
+                            this.child(div().w(ij_px(tokens.banner_text_inset(), cx)))
+                                .child(PluginsHeader::new(page))
+                        },
+                    ),
             )
             .child(
                 div()
@@ -769,109 +782,9 @@ impl SettingsDialog {
             .into_any_element()
     }
 
-    fn render_plugins(&self, cx: &mut Context<Self>) -> AnyElement {
-        let tokens = *cx.ij_tokens().settings();
-        let text = *cx.ij_tokens().text();
-        let Some(catalog) = catalog(cx) else {
-            return empty_state("No plugins installed", cx);
-        };
-        let plugins = catalog.plugins(cx);
-        if plugins.is_empty() {
-            return empty_state("No plugins installed", cx);
-        }
-        div()
-            .id("settings-plugins")
-            .flex()
-            .flex_col()
-            .border_1()
-            .border_color(cx.ij_tokens().separator().color())
-            .children(plugins.into_iter().map(|plugin| {
-                let id = plugin.id().clone();
-                let status: Option<(SharedString, IjColor)> =
-                    match (self.plugin_errors.get(&id), plugin.state()) {
-                        (Some(error), _) => Some((error.clone(), text.error_foreground())),
-                        (None, PluginState::Failed(message)) => {
-                            Some((message.clone(), text.error_foreground()))
-                        }
-                        (None, PluginState::Loading) => {
-                            Some(("Loading…".into(), text.info_foreground()))
-                        }
-                        _ => None,
-                    };
-                let enabled = plugin.state().is_enabled();
-                let toggle_id = id.clone();
-                div()
-                    .id(ElementId::from(SharedString::from(format!("plugin-{id}"))))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(ij_px(tokens.label_gap(), cx))
-                    .p(ij_px(tokens.label_gap() + tokens.row_gap() / 2, cx))
-                    .border_b_1()
-                    .border_color(tokens.grid_color())
-                    .child(IjIcon::new(icons::nodes::PLUGIN).size(IconSize::Toolbar))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .gap(ij_px(tokens.label_gap(), cx))
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(plugin.name().clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_color(text.info_foreground())
-                                            .child(plugin.version().clone()),
-                                    ),
-                            )
-                            .when(!plugin.description().is_empty(), |this| {
-                                this.child(
-                                    div()
-                                        .text_color(text.info_foreground())
-                                        .child(plugin.description().clone()),
-                                )
-                            })
-                            .when_some(status, |this, (message, color)| {
-                                this.child(div().text_color(color).child(message))
-                            }),
-                    )
-                    .child(
-                        CheckBox::new(ElementId::from(SharedString::from(format!(
-                            "plugin-enabled-{id}"
-                        ))))
-                        .checked(enabled)
-                        .on_click(cx.listener(
-                            move |this, checked: &bool, _, cx| {
-                                this.toggle_plugin(&toggle_id, *checked, cx);
-                            },
-                        )),
-                    )
-            }))
-            .into_any_element()
-    }
-
-    /// Enables or disables a plugin through the registered catalog.
-    pub fn toggle_plugin(&mut self, id: &SharedString, enabled: bool, cx: &mut Context<Self>) {
-        let Some(catalog) = catalog(cx) else {
-            return;
-        };
-        match catalog.set_enabled(id, enabled, cx) {
-            Ok(()) => {
-                self.plugin_errors.remove(id);
-            }
-            Err(error) => {
-                self.plugin_errors.insert(id.clone(), error);
-            }
-        }
-        cx.notify();
+    /// The Plugins page's view, when plugins are registered.
+    pub fn plugins_page(&self) -> Option<&Entity<PluginsPage>> {
+        self.plugins_page.as_ref()
     }
 
     /// A group page: links to the pages under it, as IntelliJ shows for a
@@ -907,7 +820,10 @@ impl SettingsDialog {
             SettingsPage::Appearance => self.render_appearance(cx),
             SettingsPage::EditorFont => self.render_font(cx),
             SettingsPage::Keymap => self.render_keymap(cx),
-            SettingsPage::Plugins => self.render_plugins(cx),
+            SettingsPage::Plugins => match &self.plugins_page {
+                Some(page) => page.clone().into_any_element(),
+                None => empty_state("No plugins installed", cx),
+            },
             SettingsPage::NodeJs => self.render_nodejs(cx),
             SettingsPage::ActionsOnSave => self.render_actions_on_save(cx),
             page if !page.children().is_empty() => self.render_group_page(cx),
@@ -1064,8 +980,18 @@ impl Render for SettingsDialog {
                             .flex_1()
                             .min_w_0()
                             .child(self.render_banner(cx))
-                            .child(
-                                div().flex_1().min_h_0().overflow_hidden().child(
+                            .child(div().flex_1().min_h_0().overflow_hidden().child(
+                                // The Plugins page spans the content area and
+                                // scrolls its list and details itself.
+                                if self.page == SettingsPage::Plugins && self.plugins_page.is_some()
+                                {
+                                    div()
+                                        .id("settings-page")
+                                        .size_full()
+                                        .border_t(ij_px_f(1., cx))
+                                        .border_color(tokens.divider_color())
+                                        .child(self.render_page(cx))
+                                } else {
                                     div()
                                         .id("settings-page")
                                         .size_full()
@@ -1074,9 +1000,9 @@ impl Render for SettingsDialog {
                                         .pb(ij_px(content.bottom, cx))
                                         .pl(ij_px(content.left, cx))
                                         .pr(ij_px(content.right, cx))
-                                        .child(self.render_page(cx)),
-                                ),
-                            ),
+                                        .child(self.render_page(cx))
+                                },
+                            )),
                     ),
             )
             .child(self.render_south(cx))

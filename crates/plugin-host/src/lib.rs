@@ -42,8 +42,8 @@
 //! actions::init(cx);
 //! let plugins = cx.new(|cx| {
 //!     let mut manager = PluginManager::new(PluginHostConfig::for_user(), cx);
-//!     manager.discover(cx);
-//!     manager.enable_all(cx);
+//!     // Discovers the packages and starts those the user left enabled.
+//!     manager.start(cx);
 //!     manager
 //! });
 //! cx.subscribe(&plugins, |_plugins, event: &PluginEvent, _cx| match event {
@@ -58,9 +58,15 @@
 mod hosts;
 mod manager;
 mod manifest;
+pub mod marketplace;
 mod model;
+mod package;
 mod runtime;
 mod settings;
+mod state;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod testing;
 mod ui;
 
 pub use hosts::{
@@ -68,19 +74,24 @@ pub use hosts::{
     RecordingLanguageHost, apply_text_edits, offset_of,
 };
 pub use manager::{
-    DiscoveryError, PluginError, PluginEvent, PluginHostConfig, PluginInfo, PluginManager,
-    PluginStatus,
+    DiscoveryError, InstallOutcome, PermissionRequest, PluginError, PluginEvent, PluginHostConfig,
+    PluginInfo, PluginManager, PluginStatus,
 };
 pub use manifest::{
     API_VERSION, EditorAccess, FsAccess, FsRequest, FsRootKind, MANIFEST_FILE_NAME, ManifestError,
-    PluginManifest, RequestedCapabilities,
+    PluginManifest, RequestedCapabilities, is_api_supported,
 };
 pub use model::{
     ColorSchemeFragment, Grammar, HostError, LogLevel, LspServerConfig, Notification,
     NotificationAction, NotificationKind, SchemeMapping, StatusWidget, TextEdit, TextPosition,
     TextRange, ToolWindow, ToolWindowAnchor,
 };
+pub use package::{
+    ExpectedDigest, InstallError, STAGING_DIR_NAME, StagedPackage, file_digest, stage_dir,
+    stage_zip,
+};
 pub use runtime::SandboxLimits;
+pub use state::{PermissionGrant, STATE_FILE_NAME};
 pub use ui::{
     FlatUiNode, MAX_UI_DEPTH, MAX_UI_ITEMS, MAX_UI_NODES, UiEvent, UiKind, UiListItem, UiNode,
     UiTreeError, UiTreeItem,
