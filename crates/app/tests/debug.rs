@@ -439,3 +439,26 @@ async fn the_same_flow_runs_against_the_fake_adapter(cx: &mut TestAppContext) {
         assert!(opened.debugger.read(cx).breakpoints().read(cx).is_empty());
     });
 }
+
+#[gpui_kit::test]
+async fn the_evaluate_shortcut_opens_the_dialog(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+
+    let fixture = fixture();
+    let opened = open(cx, &fixture).await;
+    set_breakpoint(cx, &opened);
+    start_fake(cx, &opened, &fixture);
+    wait_for_stop(cx, &opened, BREAKPOINT_ROW as u32 + 1, "the breakpoint").await;
+
+    // The keymap's Evaluate Expression keystroke (Alt+F8, Shift+Alt+8 in
+    // the KDE keymap) opens the dialog from the editor.
+    win(cx, opened.window, |window, cx| {
+        let focus = opened.editor.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    press(cx, opened.window, "EvaluateExpression");
+    cx.run_until_parked();
+    win(cx, opened.window, |window, cx| {
+        assert!(window.has_active_dialog(cx), "the Evaluate dialog opened");
+    });
+}

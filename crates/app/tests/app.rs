@@ -458,3 +458,39 @@ async fn alt_7_and_alt_6_open_structure_and_problems_for_the_active_editor(
         );
     });
 }
+
+#[gpui_kit::test]
+async fn ctrl_g_goes_to_a_line_and_column(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+
+    let fixture = fixture();
+    start(cx, options(&fixture));
+    let (window, workspace) = open(cx, &fixture.root).await;
+    open_from_tree(cx, window, &fixture.root.join("src/main.rs"));
+    let position = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            let status_bar = workspace.read(cx).status_bar().read(cx);
+            let widget = status_bar.text_widget(workspace::widget_ids::POSITION);
+            widget.unwrap().read(cx).current_text().cloned().unwrap()
+        })
+    };
+
+    // Ctrl+G opens Go to Line:Column with the caret's position selected;
+    // typing replaces it and Enter moves the caret.
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-g", cx);
+    });
+    cx.run_until_parked();
+    win(cx, window, |window, cx| {
+        assert!(window.has_active_dialog(cx), "Go to Line opened");
+        window.render_frame(cx);
+        window.input("2:5", cx);
+        window.press("enter", cx);
+    });
+    cx.run_until_parked();
+    win(cx, window, |window, cx| {
+        assert!(!window.has_active_dialog(cx), "the dialog closed");
+    });
+    assert_eq!(position(cx), "2:5");
+}

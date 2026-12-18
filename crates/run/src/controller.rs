@@ -143,6 +143,9 @@ impl Global for Controllers {}
 /// Says whether a configuration can be debugged.
 type Debuggable = Rc<dyn Fn(&RunConfiguration) -> bool>;
 
+/// What runs before a launch; the launch waits for its task.
+type BeforeLaunch = Rc<dyn Fn(&mut App) -> Task<()>>;
+
 /// The run feature of one project window: its run configurations, the runs
 /// of the Run tool window, the header's Run widget, and the run markers of
 /// the active Rust editor.
@@ -167,6 +170,7 @@ pub struct RunController {
     marker_task: Option<Task<()>>,
     /// Which configurations the debugger can debug; none without one.
     debuggable: Option<Debuggable>,
+    before_launch: Option<BeforeLaunch>,
     /// The live debug sessions, counted by the Run widget with the runs.
     debug_sessions: usize,
     debug_paused: bool,
@@ -217,6 +221,7 @@ impl RunController {
             marked: None,
             marker_task: None,
             debuggable: None,
+            before_launch: None,
             debug_sessions: 0,
             debug_paused: false,
             _detect: None,
@@ -426,9 +431,28 @@ impl RunController {
     pub fn debug(&mut self, config: RunConfiguration, cx: &mut Context<Self>) -> bool {
         let debuggable = self.is_debuggable(&config);
         if debuggable {
-            cx.emit(RunEvent::DebugRequested(config));
+            match self.before_launch.clone() {
+                Some(hook) => {
+                    let ready = hook(cx);
+                    cx.spawn(async move |this, cx| {
+                        ready.await;
+                        this.update(cx, |_, cx| cx.emit(RunEvent::DebugRequested(config)))
+                            .ok();
+                    })
+                    .detach();
+                }
+                None => cx.emit(RunEvent::DebugRequested(config)),
+            }
         }
         debuggable
+    }
+
+    /// Sets what runs before every Run and Debug launch, as IntelliJ saves
+    /// all documents first (`ExecutionManagerImpl`,
+    /// `FileDocumentManager.saveAllDocuments`); the launch waits for its
+    /// task.
+    pub fn set_before_launch(&mut self, hook: impl Fn(&mut App) -> Task<()> + 'static) {
+        self.before_launch = Some(Rc::new(hook));
     }
 
     /// `Debug` (Shift+F9): debugs the selected configuration.
@@ -551,7 +575,17 @@ impl RunController {
         cx: &mut Context<Self>,
     ) -> RunId {
         let id = self.prepare_tab(config, window, cx);
-        self.start(id, cx);
+        match self.before_launch.clone() {
+            Some(hook) => {
+                let ready = hook(cx);
+                cx.spawn(async move |this, cx| {
+                    ready.await;
+                    this.update(cx, |this, cx| this.start(id, cx)).ok();
+                })
+                .detach();
+            }
+            None => self.start(id, cx),
+        }
         self.show(window, cx);
         id
     }

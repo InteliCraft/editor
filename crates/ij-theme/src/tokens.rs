@@ -1261,6 +1261,11 @@ token_group! {
         /// before the text: the `gutter.vcs.changes.width` registry value, 4
         /// (`LineStatusMarkerDrawUtil.getGutterArea`).
         gutter_change_marker_width: i32,
+        /// The Go to Line:Column dialog's field width
+        /// (`GotoLineNumberDialog`: 200).
+        goto_line_field_width: i32,
+        /// Between that dialog's label and field (its insets' 8 right).
+        goto_line_label_gap: i32,
         /// How far before its column an indent guide is drawn: 2, half of the
         /// 4px tab gap (`EditorPainter.getIndentGuideShift`,
         /// `-Session.getTabGap(scale) / 2`).
@@ -2655,6 +2660,8 @@ impl Source<'_> {
             gutter_line_number_min_width: 14,
             gutter_end_gap: 1,
             gutter_change_marker_width: 4,
+            goto_line_field_width: 200,
+            goto_line_label_gap: 8,
             indent_guide_shift: 2,
             gutter_separator_inset: 3,
             breakpoint_color: self.pick(0xE55765, 0xDB5C5C),

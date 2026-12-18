@@ -298,6 +298,10 @@ pub struct DebugSession {
 
 impl EventEmitter<DebugSessionEvent> for DebugSession {}
 
+/// How long a session whose root connection ended waits for its child
+/// sessions to report the exit code before it finishes anyway.
+const CHILD_EXIT_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+
 impl DebugSession {
     /// A session that debugs what `target` resolves to (after a build,
     /// say), with an adapter from `adapters` found by `locator`.
@@ -721,8 +725,20 @@ impl DebugSession {
         };
         found.terminated = true;
         let root = self.connections.first().is_some_and(|c| c.id == connection);
-        if root || self.connections.iter().all(|c| c.terminated) {
+        if self.connections.iter().all(|c| c.terminated) {
             self.finish(cx);
+        } else if root {
+            // The root can end before a child session reports the exit
+            // code over its own connection: wait for the children, briefly.
+            if self.exit_code.is_some() {
+                self.finish(cx);
+            } else {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(CHILD_EXIT_GRACE).await;
+                    this.update(cx, |this, cx| this.finish(cx)).ok();
+                })
+                .detach();
+            }
         } else if self
             .stop
             .as_ref()

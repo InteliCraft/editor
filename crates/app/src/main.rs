@@ -92,6 +92,20 @@ fn main() {
             }
             intelicraft::init(options, cx);
 
+            // A developer aid: `INTELICRAFT_TRACE_KEYS=1` prints each
+            // keystroke as GPUI reports it and the action it dispatched,
+            // to check keymap bindings against the real keyboard.
+            if std::env::var_os("INTELICRAFT_TRACE_KEYS").is_some() {
+                cx.observe_keystrokes(|event, _, _| {
+                    eprintln!(
+                        "keystroke {:?} -> {:?}",
+                        event.keystroke,
+                        event.action.as_ref().map(|action| action.name())
+                    );
+                })
+                .detach();
+            }
+
             // Closing the last window ends the application.
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {

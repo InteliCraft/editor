@@ -163,6 +163,14 @@ impl ProjectSession {
         let run_store = storage.run_configurations_file(&root);
         let run_root = root.clone();
         let runs = cx.new(|cx| RunController::new(workspace, run_root, run_store, window, cx));
+        // Run and Debug save all files first.
+        let saved_workspace = workspace.downgrade();
+        runs.update(cx, |runs, _| {
+            runs.set_before_launch(move |cx| match saved_workspace.upgrade() {
+                Some(workspace) => save_all_task(&workspace, cx),
+                None => Task::ready(()),
+            });
+        });
         let debugger = {
             let debug_root = root.clone();
             let opener_workspace = workspace.downgrade();
@@ -666,6 +674,12 @@ pub fn open_file(
 /// Saves every modified file open in `workspace`. A failed save shows a
 /// balloon in the file's window.
 pub fn save_all(workspace: &Entity<Workspace>, cx: &mut gpui_kit::App) {
+    save_all_task(workspace, cx).detach();
+}
+
+/// Saves every modified file of `workspace`; the task ends when all saves
+/// have.
+pub fn save_all_task(workspace: &Entity<Workspace>, cx: &mut gpui_kit::App) -> Task<()> {
     let editors: Vec<_> = workspace
         .read(cx)
         .items(cx)
@@ -674,11 +688,17 @@ pub fn save_all(workspace: &Entity<Workspace>, cx: &mut gpui_kit::App) {
         .map(|tab| tab.read(cx).editor().clone())
         .filter(|editor| editor.read(cx).is_dirty())
         .collect();
-    for editor in editors {
-        // The editor reports a failure as `FileEditorEvent::SaveFailed`,
-        // which its tab turns into a balloon.
-        editor.update(cx, |editor, cx| editor.save(cx)).detach();
-    }
+    // The editor reports a failure as `FileEditorEvent::SaveFailed`, which
+    // its tab turns into a balloon.
+    let saves: Vec<_> = editors
+        .into_iter()
+        .map(|editor| editor.update(cx, |editor, cx| editor.save(cx)))
+        .collect();
+    cx.spawn(async move |_| {
+        for save in saves {
+            save.await.ok();
+        }
+    })
 }
 
 fn is_read_only(path: Option<&Path>) -> bool {

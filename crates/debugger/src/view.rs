@@ -684,6 +684,10 @@ impl DebugToolWindow {
         let selector = Button::new("debug-threads")
             .ghost()
             .small()
+            // Shrinks with the row, so a long thread name ends in an
+            // ellipsis before the filter button.
+            .min_w_0()
+            .flex_shrink(1.)
             .label(thread_label)
             .dropdown_menu(move |mut menu, _, _| {
                 for thread in &threads {

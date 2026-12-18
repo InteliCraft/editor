@@ -105,6 +105,18 @@ pub enum LoadState {
     Failed(SharedString),
 }
 
+/// How [`FileEditor::navigate_with`] scrolls to the caret line
+/// (`ScrollType`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ScrollType {
+    /// A third of the way down the editor (`ScrollType.CENTER`).
+    Center,
+    /// Only when the line is out of view, then as [`Self::Center`]
+    /// (`ScrollType.MAKE_VISIBLE`).
+    MakeVisible,
+}
+
 /// One file in the code editor.
 ///
 /// The view owns the gpui-base [`EditorState`] and everything IntelliJ adds
@@ -149,7 +161,8 @@ pub struct FileEditor {
     /// The caret the light bulb was last looked for at.
     probed_caret: Option<(usize, usize)>,
     /// A navigation whose `ScrollType.CENTER` scroll waits for a layout.
-    pending_center: bool,
+    /// A scroll to the caret line waiting for the layout.
+    pending_scroll: Option<ScrollType>,
     /// What the gutter's margin gains so that the text starts on a whole
     /// pixel: IntelliJ's gutter areas are whole pixels wide, while the
     /// engine's icon column is a fraction of the line height.
@@ -363,7 +376,7 @@ impl FileEditor {
             popups,
             bulb: None,
             probed_caret: None,
-            pending_center: false,
+            pending_scroll: None,
             gutter_snap: Pixels::ZERO,
             _intentions_probe: Task::ready(()),
             lsp: None,
@@ -575,6 +588,22 @@ impl FileEditor {
         text.line_start_offset(row.min(text.lines_len().saturating_sub(1)))
     }
 
+    /// The byte offset of a zero-based row and column, the column clamped
+    /// to the row's length.
+    pub fn row_column_offset(&self, row: usize, column: usize, cx: &App) -> usize {
+        let text = self.state.read(cx).text();
+        let row = row.min(text.lines_len().saturating_sub(1));
+        let start = text.line_start_offset(row);
+        let end = text.line_end_offset(row);
+        let line = text.slice(start..end).to_string();
+        // Columns count characters, as IntelliJ's do.
+        start
+            + line
+                .char_indices()
+                .nth(column)
+                .map_or(line.len(), |(ix, _)| ix)
+    }
+
     /// Replaces the selection (byte offsets; the caret goes to its end).
     pub fn select(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         self.state
@@ -589,12 +618,19 @@ impl FileEditor {
     /// ends in `scrollToCaret(ScrollType.CENTER)`), a third of the way down
     /// the editor.
     pub fn navigate_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.navigate_with(offset, ScrollType::Center, cx);
+    }
+
+    /// Moves the caret to a byte offset and scrolls as `scroll` says: the
+    /// debugger shows the top frame's line with [`ScrollType::MakeVisible`]
+    /// (`ExecutionPointHighlighter`), other frames centered.
+    pub fn navigate_with(&mut self, offset: usize, scroll: ScrollType, cx: &mut Context<Self>) {
         self.select(offset..offset, cx);
-        self.pending_center = true;
+        self.pending_scroll = Some(scroll);
         cx.notify();
     }
 
-    /// Applies a pending [`Self::navigate_to`] scroll once the engine has
+    /// Applies a pending [`Self::navigate_with`] scroll once the engine has
     /// laid the text out; before that it asks for another frame.
     fn center_caret_line(
         &mut self,
@@ -609,13 +645,23 @@ impl FileEditor {
             return;
         }
         let row = self.caret.0.saturating_sub(1) as f32;
+        let scroll = self.pending_scroll.take().unwrap_or(ScrollType::Center);
+        if scroll == ScrollType::MakeVisible {
+            // Measured runtime geometry: the scroll offset is negative.
+            let visible_top = -state.scroll_offset().y.as_f32();
+            let line_top = row * line_height.as_f32();
+            if line_top >= visible_top
+                && line_top + line_height.as_f32() <= visible_top + viewport.as_f32()
+            {
+                return;
+            }
+        }
         let top = center_scroll_top(
             row * line_height.as_f32(),
             line_height.as_f32(),
             viewport.as_f32(),
         );
         let x = state.scroll_offset().x;
-        self.pending_center = false;
         self.state.update(cx, |state, cx| {
             // Measured runtime geometry: a scroll offset in pixels.
             state.set_scroll_offset(gpui_kit::point(x, gpui_kit::px(-top)), cx);
@@ -971,6 +1017,12 @@ impl FileEditor {
                 let focus = self.state.focus_handle(cx);
                 window.focus(&focus, cx);
                 window.dispatch_action(Box::new(ToggleCodeActions), cx);
+            }
+            "GotoLine" => {
+                let editor = cx.entity();
+                window.defer(cx, move |window, cx| {
+                    crate::goto_line::open_goto_line(editor, window, cx)
+                });
             }
             "QuickJavaDoc" => {
                 let cursor = self.state.read(cx).cursor();
@@ -1494,7 +1546,7 @@ impl Render for FileEditor {
                 ..Edges::default()
             });
         });
-        if self.pending_center {
+        if self.pending_scroll.is_some() {
             self.center_caret_line(line_height, window, cx);
         }
         let caret = CaretLook::resolve(&self.look, &metrics, window, cx);

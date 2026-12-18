@@ -352,3 +352,39 @@ async fn a_cargo_run_of_a_tiny_crate(cx: &mut TestAppContext) {
         "{text}"
     );
 }
+
+#[gpui_kit::test]
+async fn running_saves_modified_files_first(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let (window, workspace) = open(cx, &fixture).await;
+    let runs = controller(cx, window);
+    let main = fixture.root.join("src/main.rs");
+    win(cx, window, |window, cx| {
+        intelicraft::open_file(&workspace, &main, window, cx);
+    });
+    cx.run_until_parked();
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.input("// unsaved\n", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&main).unwrap(), MAIN_RS);
+
+    // As IntelliJ saves all documents before a launch, the script sees the
+    // edit.
+    let id = win(cx, window, |window, cx| {
+        runs.update(cx, |runs, cx| {
+            runs.run(shell("Cat", "head -1 src/main.rs"), window, cx)
+        })
+    });
+    wait_until(
+        cx,
+        &runs,
+        Duration::from_secs(30),
+        "the script to exit",
+        finished(id),
+    )
+    .await;
+    let text = cx.read(|cx| runs.read(cx).console_text(id, cx).unwrap());
+    assert!(text.lines().any(|line| line == "// unsaved"), "{text}");
+}

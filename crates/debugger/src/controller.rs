@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use editor::{
     BreakpointState, ExecutionPoint, FileEditor, FileEditorEvent, InlineValue, LoadState,
+    ScrollType,
 };
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, EventEmitter, Global,
@@ -84,7 +85,7 @@ pub struct DebuggerController {
     opener: Option<FileOpener>,
     /// An editor that was still loading when the debugger stopped in it,
     /// and the row to show once it has loaded.
-    pending_navigation: Option<(EntityId, usize)>,
+    pending_navigation: Option<(EntityId, usize, ScrollType)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -639,20 +640,20 @@ impl DebuggerController {
             });
         }
         self.refresh_editor(editor, cx);
-        if let Some((id, row)) = self.pending_navigation
+        if let Some((id, row, scroll)) = self.pending_navigation
             && id == editor.entity_id()
         {
             self.pending_navigation = None;
             editor.update(cx, |editor, cx| {
                 let offset = editor.row_start_offset(row, cx);
-                editor.navigate_to(offset, cx);
+                editor.navigate_with(offset, scroll, cx);
             });
         }
     }
 
     /// Opens the selected frame's file and scrolls to its line.
     fn show_execution_point(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((path, line, _)) = self
+        let Some((path, line, top_frame)) = self
             .selected_session(cx)
             .and_then(|session| session.read(cx).execution_point())
         else {
@@ -669,13 +670,20 @@ impl DebuggerController {
         };
         self.adopt(&editor, cx);
         let row = line.saturating_sub(1) as usize;
+        // The top frame's line only needs to be in view; another frame's is
+        // centered (`ExecutionPointHighlighter`).
+        let scroll = if top_frame {
+            ScrollType::MakeVisible
+        } else {
+            ScrollType::Center
+        };
         if editor.read(cx).load_state() == &LoadState::Loaded {
             editor.update(cx, |editor, cx| {
                 let offset = editor.row_start_offset(row, cx);
-                editor.navigate_to(offset, cx);
+                editor.navigate_with(offset, scroll, cx);
             });
         } else {
-            self.pending_navigation = Some((editor.entity_id(), row));
+            self.pending_navigation = Some((editor.entity_id(), row, scroll));
         }
     }
 

@@ -19,6 +19,7 @@ mod changes;
 mod debug;
 mod document;
 mod file_editor;
+mod goto_line;
 mod grammar;
 mod gutter;
 pub mod highlight;
@@ -33,7 +34,8 @@ pub use annotations::{ANNOTATE_ACTION, AnnotationLine, AnnotationMenuBuilder, Gu
 pub use changes::{ChangeColors, ChangeKind, ChangeMarker};
 pub use debug::{BreakpointState, ExecutionPoint, InlineValue};
 pub use document::{LineSeparator, TextDocument};
-pub use file_editor::{FileEditor, FileEditorEvent, LoadState};
+pub use file_editor::{FileEditor, FileEditorEvent, LoadState, ScrollType};
+pub use goto_line::{GOTO_LINE_TITLE, open_goto_line, parse_coordinates};
 pub use gutter::Breakpoints;
 pub use inspection::{InspectionWidget, ProblemCounts};
 pub use languages::{PLAIN_TEXT, builtin_languages, grammar_for, language_for_path};

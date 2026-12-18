@@ -281,6 +281,17 @@ fn register_handlers(cx: &mut App) {
             save_all(&workspace, cx);
         }
     });
+    // Navigate | Line/Column (Ctrl+G) when the editor does not have focus,
+    // as from the status bar's caret position: the active editor's.
+    registry.on_run("GotoLine", |window, cx| {
+        let editor = Workspace::for_window(window, cx)
+            .and_then(|workspace| workspace.read(cx).active_item(cx))
+            .and_then(|item| FileTab::of(item.as_ref()))
+            .map(|tab| tab.read(cx).editor().clone());
+        if let Some(editor) = editor {
+            editor::open_goto_line(editor, window, cx);
+        }
+    });
     // File | Open…: a folder opens as a project in a new window.
     registry.on_run("OpenFile", |_, cx| windows::prompt_for_project(cx));
     // Project view | Open In | Terminal: a terminal tab in the selected
