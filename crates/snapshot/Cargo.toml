@@ -23,6 +23,8 @@ lang-api = { path = "../lang-api" }
 lsp-types = { version = "0.97.0", features = ["proposed"] }
 search = { path = "../search" }
 settings = { path = "../settings" }
+plugin-host = { path = "../plugin-host" }
+serde_json.workspace = true
 intelicraft = { path = "../app" }
 run = { path = "../run" }
 # The `debug` scene is fed by the scripted fake adapter.
