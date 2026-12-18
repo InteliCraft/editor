@@ -250,11 +250,23 @@ pub fn init(options: AppOptions, cx: &mut App) {
 fn init_search_and_settings(cx: &mut App) {
     let storage = Intelicraft::storage(cx);
     settings::init_with_path(storage.settings_file(), cx);
+    // Settings › Tools › Actions on Save drive the editor's saves.
+    sync_save_actions(cx);
+    cx.observe_global::<settings::ActionsOnSaveSettings>(sync_save_actions)
+        .detach();
     search::init(cx);
     search_files::init(cx);
     if let Some(plugins) = Intelicraft::plugins(cx) {
         settings::set_plugin_manager(plugins.manager().clone(), cx);
     }
+}
+
+fn sync_save_actions(cx: &mut App) {
+    let actions = settings::ActionsOnSaveSettings::get(cx);
+    editor::set_save_actions(
+        editor::SaveActions::new(actions.reformat_code, actions.optimize_imports),
+        cx,
+    );
 }
 
 /// `project::init` loads the user's recent projects; other storage replaces
@@ -307,6 +319,14 @@ fn register_handlers(cx: &mut App) {
         let current = active_place(window, cx);
         editor::go_to_last_edit(current, window, cx);
     });
+    // Navigate | Call Hierarchy and Type Hierarchy: the Hierarchy tool
+    // window for the active editor's caret.
+    registry.on_run("CallHierarchy", |window, cx| {
+        show_hierarchy(false, window, cx)
+    });
+    registry.on_run("TypeHierarchy", |window, cx| {
+        show_hierarchy(true, window, cx)
+    });
     // File | Open…: a folder opens as a project in a new window.
     registry.on_run("OpenFile", |_, cx| windows::prompt_for_project(cx));
     // Project view | Open In | Terminal: a terminal tab in the selected
@@ -321,6 +341,37 @@ fn register_handlers(cx: &mut App) {
             }
         });
     }
+}
+
+/// Fills the Hierarchy tool window for the active editor's caret and
+/// shows it.
+fn show_hierarchy(types: bool, window: &mut Window, cx: &mut App) {
+    let Some(session) = Intelicraft::session(window.window_handle(), cx) else {
+        return;
+    };
+    let Some(workspace) = Workspace::for_window(window, cx) else {
+        return;
+    };
+    let editor = workspace
+        .read(cx)
+        .active_item(cx)
+        .and_then(|item| FileTab::of(item.as_ref()))
+        .map(|tab| tab.read(cx).editor().clone());
+    let Some(editor) = editor else {
+        return;
+    };
+    let hierarchy = session.read(cx).hierarchy_view().clone();
+    hierarchy.update(cx, |view, cx| {
+        if types {
+            view.show_type_hierarchy(&editor, cx);
+        } else {
+            view.show_call_hierarchy(&editor, cx);
+        }
+    });
+    let manager = workspace.read(cx).tool_windows().clone();
+    manager.update(cx, |manager, cx| {
+        manager.show(code_views::HIERARCHY_TOOL_WINDOW, window, cx)
+    });
 }
 
 /// The caret of the window's active file editor.
