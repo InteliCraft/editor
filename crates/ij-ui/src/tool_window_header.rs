@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use gpui_kit::{Role, TestSupportExt as _};
 use ij_assets::{IjIcon, icons};
-use ij_theme::{ActiveIjTheme as _, ij_px, ij_radius};
+use ij_theme::{ActiveIjTheme as _, IjColor, ij_px, ij_px_f, ij_radius};
 
 use crate::action_button::ActionButton;
 use crate::menu::{MenuBuilder, menu_popover};
@@ -67,42 +67,54 @@ impl HeaderTab {
 }
 
 impl RenderOnce for HeaderTab {
+    /// The Islands theme's tool window tab (`IslandsUICustomization`'s
+    /// `toolWindowTabPainter`): a pill inset from the tab's bounds, filled
+    /// and outlined when selected, filled when hovered.
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let tokens = *cx.ij_tokens().tool_window();
-        let insets = tokens.header_tab_insets();
-        let underline = if self.active {
-            tokens.header_tab_underline_color()
+        let insets = cx.ij_tokens().tool_window().header_tab_insets();
+        let pill = *cx.ij_tokens().editor_tabs();
+        let offset = pill.shape_horizontal_offset();
+        let (selected_fill, selected_border) = if self.active {
+            (pill.selected_background(), pill.selected_border_color())
+        } else if self.hovered {
+            (
+                pill.hover_background(),
+                pill.selected_inactive_border_color(),
+            )
         } else {
-            tokens.header_tab_inactive_underline_color()
+            (
+                pill.selected_inactive_background(),
+                pill.selected_inactive_border_color(),
+            )
         };
-        let hover = tokens.header_tab_hover_background();
+        let hover = pill.hover_background();
         div()
             .id(self.id)
-            .relative()
             .h_full()
             .flex()
             .items_center()
             .flex_none()
-            .pl(ij_px(insets.left, cx))
-            .pr(ij_px(insets.right, cx))
-            .when(self.hovered && !self.selected, |this| this.bg(hover))
-            .when(!self.selected, |this| this.hover(|style| style.bg(hover)))
+            .px(ij_px(offset, cx))
             .when_some(self.on_click, |this, handler| {
                 this.on_click(move |event, window, cx| handler(event, window, cx))
             })
-            .child(self.label)
-            .when(self.selected, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .h(ij_px(tokens.header_tab_underline_height(), cx))
-                        .rounded_t(ij_radius(tokens.header_tab_underline_arc(), cx))
-                        .bg(underline),
-                )
-            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(ij_px(pill.shape_height(), cx))
+                    .pl(ij_px(insets.left - offset, cx))
+                    .pr(ij_px(insets.right - offset, cx))
+                    .rounded(ij_radius(pill.shape_arc(), cx))
+                    .border(ij_px_f(1., cx))
+                    .border_color(IjColor::TRANSPARENT)
+                    .when(self.selected, |this| {
+                        this.bg(selected_fill).border_color(selected_border)
+                    })
+                    .when(!self.selected && self.hovered, |this| this.bg(hover))
+                    .when(!self.selected, |this| this.hover(|style| style.bg(hover)))
+                    .child(self.label),
+            )
     }
 }
 
