@@ -26,7 +26,9 @@ use gpui_kit::App;
 
 pub use popup::{FindPopup, open_find_popup, open_find_popup_in};
 pub use search::{FindModel, FindScope, search_text};
-pub use show_usages::{ShowUsagesPopup, open_show_usages, show_usages_popup};
+pub use show_usages::{
+    ShowUsagesPopup, open_show_usages, show_usages_list_popup, show_usages_popup,
+};
 pub use tree::{Grouping, UsageNode, UsageTree};
 pub use usage::{Usage, usages_from_locations};
 pub use view::{FIND_TOOL_WINDOW, FindToolWindow, FindToolWindowEvent, UsageSource, UsageView};

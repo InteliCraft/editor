@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use editor::UsageQuery;
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, Global, Window};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, Global, SharedString, Window};
 use ij_assets::icons;
 use workspace::{ToolWindowAnchor, ToolWindowDescriptor, Workspace};
 
@@ -75,19 +75,13 @@ fn ensure_find_tool_window(window: &mut Window, cx: &mut App) -> Option<Entity<F
 }
 
 /// Shows the Find tool window with `tab` selected and focuses its tree.
-fn activate(
-    view: &Entity<FindToolWindow>,
-    tab: &Entity<UsageView>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn activate(tab: &Entity<UsageView>, window: &mut Window, cx: &mut App) {
     if let Some(workspace) = Workspace::for_window(window, cx) {
         let manager = workspace.read(cx).tool_windows().clone();
         manager.update(cx, |manager, cx| {
             manager.activate(FIND_TOOL_WINDOW, window, cx)
         });
     }
-    let _ = view;
     let focus = tab.read(cx).tree().read(cx).focus_handle().clone();
     window.focus(&focus, cx);
 }
@@ -106,13 +100,15 @@ pub fn open_tab(
 ) -> Option<Entity<UsageView>> {
     let view = ensure_find_tool_window(window, cx)?;
     let tab = view.update(cx, |view, cx| view.add_search(source, window, cx));
-    activate(&view, &tab, window, cx);
+    activate(&tab, window, cx);
     Some(tab)
 }
 
-/// Show Usages' "Open in Find Window": the usages it found, in a new tab.
+/// The usages of `symbol` found already, in a new tab, as Show Usages'
+/// "Open in Find Window" does; Rerun searches again with `query`.
 pub fn show_usages_in_find_window(
-    query: UsageQuery,
+    symbol: SharedString,
+    query: Option<UsageQuery>,
     usages: Vec<Usage>,
     window: &mut Window,
     cx: &mut App,
@@ -120,8 +116,10 @@ pub fn show_usages_in_find_window(
     let Some(view) = ensure_find_tool_window(window, cx) else {
         return;
     };
-    let tab = view.update(cx, |view, cx| view.add_usages(query, usages, window, cx));
-    activate(&view, &tab, window, cx);
+    let tab = view.update(cx, |view, cx| {
+        view.add_usages(symbol, query, usages, window, cx)
+    });
+    activate(&tab, window, cx);
 }
 
 /// Next or Previous Occurrence outside the Find tool window: in its

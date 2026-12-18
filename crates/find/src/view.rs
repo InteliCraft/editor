@@ -129,20 +129,22 @@ impl UsageView {
         this
     }
 
-    /// A tab for the usages Show Usages found for `query`, without
-    /// searching again.
+    /// A tab for usages already found, such as Show Usages hands over:
+    /// the usages of `symbol`, which Rerun searches again with `query`.
     pub fn with_usages(
         id: u64,
         root: PathBuf,
-        query: UsageQuery,
+        symbol: SharedString,
+        query: Option<UsageQuery>,
         usages: Vec<Usage>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut this = Self::new(id, root, UsageSource::Fixed, usages.clone(), window, cx);
-        this.source = UsageSource::References(query.clone());
-        this.title = format!("Usages of {}", query.symbol()).into();
-        let symbol = query.symbol().clone();
+        let mut this = Self::new(id, root, UsageSource::Fixed, Vec::new(), window, cx);
+        if let Some(query) = query {
+            this.source = UsageSource::References(query);
+        }
+        this.title = format!("Usages of {symbol}").into();
         this.tree.update(cx, |tree, cx| {
             *tree.delegate_mut() = UsageTree::new(
                 this.root.clone(),
@@ -654,17 +656,18 @@ impl FindToolWindow {
         view
     }
 
-    /// Adds a tab with `usages` Show Usages found for `query`.
+    /// Adds a tab with the usages of `symbol` found already.
     pub fn add_usages(
         &mut self,
-        query: UsageQuery,
+        symbol: SharedString,
+        query: Option<UsageQuery>,
         usages: Vec<Usage>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<UsageView> {
         let id = self.take_id();
         let root = self.root.clone();
-        let view = cx.new(|cx| UsageView::with_usages(id, root, query, usages, window, cx));
+        let view = cx.new(|cx| UsageView::with_usages(id, root, symbol, query, usages, window, cx));
         self.add_tab(view.clone(), cx);
         view
     }

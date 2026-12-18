@@ -26,7 +26,8 @@ pub(crate) const KEY_CONTEXT: &str = "ShowUsages";
 
 /// The Show Usages popup's state.
 pub struct ShowUsagesPopup {
-    query: UsageQuery,
+    symbol: SharedString,
+    query: Option<UsageQuery>,
     usages: Vec<Usage>,
     searching: bool,
     selected: usize,
@@ -50,6 +51,38 @@ pub fn open_show_usages(cx: &App) -> Option<Entity<ShowUsagesPopup>> {
 pub fn show_usages_popup(query: UsageQuery, window: &mut Window, cx: &mut App) {
     let position = query.anchor().unwrap_or_default();
     let popup = cx.new(|cx| ShowUsagesPopup::new(query, window, cx));
+    open(popup, position, window, cx);
+}
+
+/// Shows `usages` of `symbol`, found already, in the popup with its
+/// top-left corner at `position` (window coordinates).
+pub fn show_usages_list_popup(
+    symbol: impl Into<SharedString>,
+    usages: Vec<Usage>,
+    position: gpui_kit::Point<gpui_kit::Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let symbol = symbol.into();
+    let popup = cx.new(|cx| ShowUsagesPopup {
+        symbol,
+        query: None,
+        usages,
+        searching: false,
+        selected: 0,
+        focus: cx.focus_handle(),
+        scroll: ScrollHandle::new(),
+        _search: Task::ready(()),
+    });
+    open(popup, position, window, cx);
+}
+
+fn open(
+    popup: Entity<ShowUsagesPopup>,
+    position: gpui_kit::Point<gpui_kit::Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     cx.set_global(OpenPopup(popup.downgrade()));
     let focus = popup.read(cx).focus.clone();
     ij_ui::open_anchored_popup(position, popup.into(), focus, window, cx);
@@ -75,7 +108,8 @@ impl ShowUsagesPopup {
             });
         });
         Self {
-            query,
+            symbol: query.symbol().clone(),
+            query: Some(query),
             usages: Vec::new(),
             searching: true,
             selected: 0,
@@ -115,7 +149,8 @@ impl ShowUsagesPopup {
         let to = usage.place();
         let from = self
             .query
-            .editor()
+            .as_ref()
+            .and_then(UsageQuery::editor)
             .and_then(|editor| editor.read(cx).place(cx));
         window.close_dialog(cx);
         cx.emit(gpui_kit::DismissEvent);
@@ -126,12 +161,13 @@ impl ShowUsagesPopup {
 
     /// Open in Find Window: the same usages in a new Find tool window tab.
     pub fn open_in_find_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let symbol = self.symbol.clone();
         let query = self.query.clone();
         let usages = self.usages.clone();
         window.close_dialog(cx);
         cx.emit(gpui_kit::DismissEvent);
         window.defer(cx, move |window, cx| {
-            crate::windows::show_usages_in_find_window(query, usages, window, cx);
+            crate::windows::show_usages_in_find_window(symbol, query, usages, window, cx);
         });
     }
 
@@ -188,7 +224,7 @@ impl ShowUsagesPopup {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.query.symbol().clone()),
+                    .child(self.symbol.clone()),
             )
             .child(div().text_color(gray).child(self.count_text()))
             .child(div().flex_1())

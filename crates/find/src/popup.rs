@@ -267,6 +267,13 @@ impl FindPopup {
         cx.try_global::<OpenFindPopup>()?.0.upgrade()
     }
 
+    /// Types `text` into the search field and searches.
+    pub fn set_query(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.query
+            .update(cx, |query, cx| query.set_value(text.to_owned(), window, cx));
+        self.search(window, cx);
+    }
+
     /// The search field.
     pub fn query_input(&self) -> &Entity<InputState> {
         &self.query
@@ -406,8 +413,31 @@ impl FindPopup {
         cx.notify();
     }
 
+    /// The listed rows: one per line, with every match on it
+    /// (`FindPopupPanel`'s table merges a line's usages).
+    fn line_rows(&self) -> Vec<Vec<Usage>> {
+        let mut rows: Vec<Vec<Usage>> = Vec::new();
+        for usage in &self.results {
+            match rows.last_mut() {
+                Some(row) if row[0].path() == usage.path() && row[0].line() == usage.line() => {
+                    row.push(usage.clone())
+                }
+                _ => rows.push(vec![usage.clone()]),
+            }
+        }
+        rows
+    }
+
+    /// The matches of the selected line.
+    fn selected_row(&self) -> Vec<Usage> {
+        self.line_rows()
+            .into_iter()
+            .nth(self.selected)
+            .unwrap_or_default()
+    }
+
     fn update_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(usage) = self.results.get(self.selected).cloned() else {
+        let Some(usage) = self.selected_row().first().cloned() else {
             self.preview = None;
             return;
         };
@@ -425,10 +455,11 @@ impl FindPopup {
     }
 
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.results.is_empty() {
+        let count = self.line_rows().len();
+        if count == 0 {
             return;
         }
-        self.selected = index.min(self.results.len() - 1);
+        self.selected = index.min(count - 1);
         self.scroll.scroll_to_item(self.selected);
         self.update_preview(window, cx);
         cx.notify();
@@ -458,7 +489,7 @@ impl FindPopup {
     }
 
     fn on_confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(usage) = self.results.get(self.selected).cloned() else {
+        let Some(usage) = self.selected_row().first().cloned() else {
             return;
         };
         self.remember(cx);
@@ -544,13 +575,15 @@ impl FindPopup {
         .detach();
     }
 
-    /// Replace: the selected match, then the next one is selected.
+    /// Replace: the matches of the selected line, then the search runs
+    /// again.
     pub fn replace_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(usage) = self.results.get(self.selected).cloned() else {
+        let usages = self.selected_row();
+        if usages.is_empty() {
             return;
-        };
+        }
         self.remember(cx);
-        let edit = self.replace_edit(std::slice::from_ref(&usage), cx);
+        let edit = self.replace_edit(&usages, cx);
         let task = editor::apply_workspace_edit(edit, "Replace in Files", window, cx);
         cx.spawn_in(window, async move |this, cx| {
             if task.await.is_ok() {
@@ -761,7 +794,8 @@ impl FindPopup {
             .children(directory)
     }
 
-    fn result_row(&self, index: usize, usage: &Usage, cx: &mut Context<Self>) -> AnyElement {
+    fn result_row(&self, index: usize, row: &[Usage], cx: &mut Context<Self>) -> AnyElement {
+        let usage = &row[0];
         let list = *cx.ij_tokens().list();
         let popup = *cx.ij_tokens().popup();
         let find = *cx.ij_tokens().find();
@@ -772,14 +806,13 @@ impl FindPopup {
         } else {
             find.count_foreground()
         };
-        let code = StyledText::new(usage.code().clone()).with_highlights([(
-            usage.highlight(),
-            HighlightStyle {
-                background_color: Some(text.search_match_background().into()),
-                color: Some(text.search_match_foreground().into()),
-                ..HighlightStyle::default()
-            },
-        )]);
+        let found = HighlightStyle {
+            background_color: Some(text.search_match_background().into()),
+            color: Some(text.search_match_foreground().into()),
+            ..HighlightStyle::default()
+        };
+        let code = StyledText::new(usage.code().clone())
+            .with_highlights(row.iter().map(|usage| (usage.highlight(), found)));
         div()
             .id(SharedString::from(format!("find-result-{}", usage.key())))
             .px(ij_px(popup.selection_inset(), cx))
@@ -913,11 +946,10 @@ impl Render for FindPopup {
             )
         });
         let rows: Vec<AnyElement> = self
-            .results
-            .clone()
+            .line_rows()
             .iter()
             .enumerate()
-            .map(|(index, usage)| self.result_row(index, usage, cx))
+            .map(|(index, row)| self.result_row(index, row, cx))
             .collect();
         let separator = cx.ij_tokens().search_everywhere().separator_color();
         div()
