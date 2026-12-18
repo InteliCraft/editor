@@ -86,6 +86,8 @@ pub struct DebuggerController {
     /// An editor that was still loading when the debugger stopped in it,
     /// and the row to show once it has loaded.
     pending_navigation: Option<(EntityId, usize, ScrollType)>,
+    /// Where the breakpoints are saved, on every change.
+    breakpoints_file: Option<PathBuf>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -119,6 +121,7 @@ impl DebuggerController {
                 }
             }),
             cx.observe(&store, |this, _, cx| {
+                this.save_breakpoints(cx);
                 this.refresh_editors(cx);
                 cx.emit(DebuggerEvent::BreakpointsChanged);
                 cx.notify();
@@ -138,6 +141,7 @@ impl DebuggerController {
             active_editor: None,
             opener: None,
             pending_navigation: None,
+            breakpoints_file: None,
             _subscriptions: subscriptions,
         };
         this.register_tool_window(window, cx);
@@ -522,6 +526,35 @@ impl DebuggerController {
     }
 
     // Breakpoints.
+
+    /// Loads the project's breakpoints from `file` and saves them there on
+    /// every change from now on. Paths in the file are relative to the
+    /// project root.
+    pub fn set_breakpoints_file(&mut self, file: PathBuf, cx: &mut Context<Self>) {
+        let loaded = match BreakpointStore::load(&file, &self.root) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                log::warn!("could not load the breakpoints: {error:#}");
+                BreakpointStore::new()
+            }
+        };
+        // Set before the change notifies, which saves what was loaded.
+        self.breakpoints_file = Some(file);
+        self.store.update(cx, |store, cx| {
+            if *store != loaded {
+                *store = loaded;
+                cx.notify();
+            }
+        });
+    }
+
+    fn save_breakpoints(&self, cx: &App) {
+        if let Some(file) = &self.breakpoints_file
+            && let Err(error) = self.store.read(cx).save(file, &self.root)
+        {
+            log::warn!("could not save the breakpoints: {error:#}");
+        }
+    }
 
     /// The project's breakpoints.
     pub fn breakpoints(&self) -> &Entity<BreakpointStore> {

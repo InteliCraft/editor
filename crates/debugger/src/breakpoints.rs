@@ -4,15 +4,24 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use anyhow::{Context as _, Result};
 use dap::types::SourceBreakpoint;
+use serde::{Deserialize, Serialize};
 
 /// One line breakpoint. Lines are one-based, as the adapters count them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LineBreakpoint {
     line: u32,
+    #[serde(default = "enabled_by_default")]
     enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     condition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     log_message: Option<String>,
+}
+
+fn enabled_by_default() -> bool {
+    true
 }
 
 impl LineBreakpoint {
@@ -60,16 +69,62 @@ impl LineBreakpoint {
 ///
 /// Every change method returns whether anything changed, so the owner
 /// notifies only then.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+///
+/// It is saved per project ([`Self::save`], [`Self::load`]) with paths
+/// relative to the project root, as IntelliJ keeps breakpoints in the
+/// workspace file with `$PROJECT_DIR$` URLs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BreakpointStore {
-    files: BTreeMap<PathBuf, Vec<LineBreakpoint>>,
+    #[serde(default)]
     muted: bool,
+    #[serde(default)]
+    files: BTreeMap<PathBuf, Vec<LineBreakpoint>>,
 }
 
 impl BreakpointStore {
     /// An empty store.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Reads the breakpoints saved in `file`, resolving their paths against
+    /// `root`. A missing file has none.
+    pub fn load(file: &Path, root: &Path) -> Result<Self> {
+        let text = match std::fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::new());
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("reading {}", file.display()));
+            }
+        };
+        let stored: Self =
+            toml::from_str(&text).with_context(|| format!("parsing {}", file.display()))?;
+        Ok(stored.with_paths(|path| root.join(path)))
+    }
+
+    /// Writes the breakpoints to `file`, with paths under `root` relative
+    /// to it.
+    pub fn save(&self, file: &Path, root: &Path) -> Result<()> {
+        let stored = self.clone().with_paths(|path| {
+            path.strip_prefix(root)
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|_| path.to_path_buf())
+        });
+        let text = toml::to_string(&stored).context("serializing breakpoints")?;
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        std::fs::write(file, text).with_context(|| format!("writing {}", file.display()))
+    }
+
+    fn with_paths(mut self, map: impl Fn(&Path) -> PathBuf) -> Self {
+        self.files = std::mem::take(&mut self.files)
+            .into_iter()
+            .map(|(path, breakpoints)| (map(&path), breakpoints))
+            .collect();
+        self
     }
 
     /// Replaces the breakpoint lines of `path`, as the editor reports them
@@ -373,6 +428,34 @@ mod tests {
         assert_eq!(
             lines(&sync.diff(&store.wanted(Some((a, 2))))),
             [("/p/a.rs".into(), vec![2])]
+        );
+    }
+
+    #[test]
+    fn breakpoints_round_trip_through_a_file_relative_to_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let file = dir.path().join("state").join("abc.breakpoints.toml");
+        let main = root.join("src/main.rs");
+        let outside = Path::new("/elsewhere/lib.rs");
+        let mut store = BreakpointStore::new();
+        store.set_lines(&main, [3, 8]);
+        store.set_condition(&main, 8, "n > 1");
+        store.set_log_message(&main, 3, "at {n}");
+        store.set_enabled(&main, 3, false);
+        store.set_lines(outside, [1]);
+        store.set_muted(true);
+        store.save(&file, &root).unwrap();
+
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("\"src/main.rs\""), "{text}");
+        assert!(!text.contains(root.to_str().unwrap()), "{text}");
+
+        let loaded = BreakpointStore::load(&file, &root).unwrap();
+        assert_eq!(loaded, store);
+        assert_eq!(
+            BreakpointStore::load(&dir.path().join("none.toml"), &root).unwrap(),
+            BreakpointStore::new()
         );
     }
 

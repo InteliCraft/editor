@@ -54,6 +54,12 @@ impl Storage {
             .map(|store| store.path().with_extension("run.toml"))
     }
 
+    /// The line breakpoints of the project at `root`, beside its layout.
+    pub fn breakpoints_file(&self, root: &Path) -> Option<PathBuf> {
+        self.layout_store(root)
+            .map(|store| store.path().with_extension("breakpoints.toml"))
+    }
+
     /// Where [`project::Project`] metadata is kept.
     pub fn project_metadata_dir(&self) -> Option<PathBuf> {
         self.dir().map(|dir| dir.join("projects"))
@@ -91,6 +97,10 @@ mod tests {
         );
         let placement = storage.window_placement_file(Path::new("/a")).unwrap();
         assert_eq!(placement, layout.path().with_extension("window.toml"));
+        assert_eq!(
+            storage.breakpoints_file(Path::new("/a")).unwrap(),
+            layout.path().with_extension("breakpoints.toml")
+        );
         assert_eq!(
             storage.recent_projects_file().unwrap(),
             Path::new("/state/recent-projects.toml")

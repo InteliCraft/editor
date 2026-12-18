@@ -177,6 +177,7 @@ impl ProjectSession {
                 None => Task::ready(()),
             });
         });
+        let breakpoints_file = storage.breakpoints_file(&root);
         let debugger = {
             let debug_root = root.clone();
             let opener_workspace = workspace.downgrade();
@@ -190,6 +191,9 @@ impl ProjectSession {
                     let tab = open_file(&workspace, path, window, cx);
                     Some(tab.read(cx).editor().clone())
                 }));
+                if let Some(file) = breakpoints_file {
+                    debugger.set_breakpoints_file(file, cx);
+                }
                 debugger
             })
         };

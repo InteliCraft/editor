@@ -470,3 +470,38 @@ async fn the_evaluate_shortcut_opens_the_dialog(cx: &mut TestAppContext) {
         assert!(window.has_active_dialog(cx), "Enter kept the dialog open");
     });
 }
+
+#[gpui_kit::test]
+async fn breakpoints_survive_reopening_the_project(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let opened = open(cx, &fixture).await;
+    set_breakpoint(cx, &opened);
+    let file = cx.read(|cx| {
+        Intelicraft::storage(cx)
+            .breakpoints_file(&fixture.root)
+            .expect("a breakpoints file")
+    });
+    let saved = std::fs::read_to_string(&file).expect("the breakpoints were saved");
+    assert!(saved.contains("src/main.rs"), "{saved}");
+    assert!(
+        !saved.contains(fixture.root.to_str().unwrap()),
+        "paths are relative to the project: {saved}"
+    );
+
+    // Close the window, then open the project again.
+    win(cx, opened.window, |window, _| window.remove_window());
+    drop(opened);
+    cx.run_until_parked();
+    let reopened = open(cx, &fixture).await;
+    cx.read(|cx| {
+        let store = reopened.debugger.read(cx).breakpoints().read(cx);
+        let path = fixture.root.join("src/main.rs");
+        assert_eq!(store.len(), 1);
+        assert!(store.get(&path, BREAKPOINT_ROW as u32 + 1).is_some());
+        assert_eq!(
+            reopened.editor.read(cx).breakpoint_rows(cx),
+            [BREAKPOINT_ROW],
+            "the editor shows the saved breakpoint"
+        );
+    });
+}

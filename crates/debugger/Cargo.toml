@@ -25,6 +25,7 @@ dirs = "6"
 futures = "0.3"
 log = "0.4"
 smol = "2"
+toml = "1"
 
 [features]
 # The scripted fake adapter, for tests and previews.
