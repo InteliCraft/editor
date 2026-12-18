@@ -30,7 +30,7 @@ use crate::popup::{ErrorHintView, Placement, anchored_popup_at};
 use crate::style::EditorMetrics;
 
 /// The action ids the editor handles here.
-const ACTIONS: &[&str] = &[
+pub(super) const ACTIONS: &[&str] = &[
     "RenameElement",
     "Refactorings.QuickListPopupAction",
     "ReformatCode",

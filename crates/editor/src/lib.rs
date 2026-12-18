@@ -40,8 +40,9 @@ pub use changes::{ChangeColors, ChangeKind, ChangeMarker};
 pub use debug::{BreakpointState, ExecutionPoint, InlineValue};
 pub use document::{LineSeparator, TextDocument};
 pub use file_editor::{
-    FileEditor, FileEditorEvent, LoadState, RefactoringPreviewHost, SaveActions, ScrollType,
-    set_save_actions,
+    FILE_EDITOR_CONTEXT, FileEditor, FileEditorEvent, LoadState, RefactoringPreviewHost,
+    SaveActions, ScrollType, TextEdit, duplicate, file_editor_actions, join_lines,
+    set_save_actions, toggle_block_comment, toggle_line_comment,
 };
 pub use goto_line::{GOTO_LINE_TITLE, open_goto_line, parse_coordinates};
 pub use gutter::Breakpoints;
@@ -65,6 +66,11 @@ pub use workspace_edit::{
 pub fn init(cx: &mut gpui_kit::App) {
     languages::register_builtin_languages(cx);
     popup::bind_chooser_keys(cx);
+    actions::init(cx);
+    actions::ActionRegistry::global_mut(cx).handle_in_view(
+        file_editor::FILE_EDITOR_CONTEXT,
+        file_editor::file_editor_actions(),
+    );
     cx.set_global(lang_lsp::bridge::WorkspaceEditHost(std::rc::Rc::new(
         apply_workspace_edit,
     )));

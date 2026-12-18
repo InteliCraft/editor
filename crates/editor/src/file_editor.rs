@@ -50,6 +50,7 @@ use crate::popup::{
 use crate::style::{EditorLook, EditorMetrics, LineNumberLane, center_scroll_top};
 use crate::syntax::{Breadcrumb, SyntaxTree};
 
+mod edit_actions;
 mod format;
 mod insight;
 mod parameter_info;
@@ -57,7 +58,34 @@ mod quick_definition;
 mod refactor_this;
 mod rename;
 
+pub use edit_actions::{
+    TextEdit, duplicate, join_lines, toggle_block_comment, toggle_line_comment,
+};
 pub use format::{SaveActions, set_save_actions};
+
+/// The key context of a [`FileEditor`]'s element.
+pub const FILE_EDITOR_CONTEXT: &str = "FileEditor";
+
+/// The action ids a [`FileEditor`] runs from its own `RunAction` listener:
+/// enabled in menus while focus is in an editor.
+pub fn file_editor_actions() -> impl Iterator<Item = &'static str> {
+    [
+        "CodeCompletion",
+        "ShowIntentionActions",
+        "GotoLine",
+        "QuickJavaDoc",
+        "GotoDeclaration",
+        "GotoImplementation",
+        "GotoTypeDeclaration",
+        "GotoSuperMethod",
+        "FindUsages",
+        "ShowUsages",
+        "HighlightUsagesInFile",
+    ]
+    .into_iter()
+    .chain(insight::ACTIONS.iter().copied())
+    .chain(edit_actions::ACTIONS.iter().copied())
+}
 use insight::CodeInsight;
 pub use insight::RefactoringPreviewHost;
 
@@ -1186,6 +1214,7 @@ impl FileEditor {
             "ShowUsages" => self.run_usages_action(crate::UsagesMode::Popup, window, cx),
             "HighlightUsagesInFile" => self.toggle_usages_in_file(window, cx),
             id if insight::handles(id) => self.run_insight_action(id, window, cx),
+            id if edit_actions::handles(id) => self.run_edit_action(id, window, cx),
             _ => cx.propagate(),
         }
     }
@@ -1786,6 +1815,7 @@ impl Render for FileEditor {
         let popups = self.render_popups(metrics, window, cx);
         div()
             .id("file-editor")
+            .key_context(FILE_EDITOR_CONTEXT)
             .relative()
             .size_full()
             .overflow_hidden()

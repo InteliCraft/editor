@@ -436,3 +436,92 @@ fn clicking_a_change_marker_reports_it(cx: &mut TestAppContext) {
             .is_empty()
     );
 }
+
+/// Opens `text` as `path` with the default keymap installed, focused, with
+/// the caret at `caret`.
+fn keymap_editor<'a>(
+    cx: &'a mut TestAppContext,
+    path: &str,
+    text: &str,
+    caret: usize,
+) -> (Entity<FileEditor>, &'a mut VisualTestContext) {
+    setup(cx);
+    cx.update(|cx| {
+        let keymap = actions::KeymapLibrary::bundled()
+            .unwrap()
+            .resolve(actions::LINUX_DEFAULT_KEYMAP)
+            .unwrap();
+        actions::install_keymap(&keymap, cx);
+    });
+    let path = PathBuf::from(path);
+    let text = text.to_owned();
+    let (editor, cx) =
+        cx.add_window_view(move |window, cx| FileEditor::from_text(Some(path), &text, window, cx));
+    draw(cx);
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| editor.select(caret..caret, cx));
+        let focus = editor.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    draw(cx);
+    (editor, cx)
+}
+
+fn text_of(editor: &Entity<FileEditor>, cx: &mut VisualTestContext) -> String {
+    editor.read_with(cx, |editor, cx| {
+        editor.editor_state().read(cx).text().to_string()
+    })
+}
+
+#[gpui_kit::test]
+fn ctrl_slash_comments_a_rust_line(cx: &mut TestAppContext) {
+    let text = "fn main() {\n    let x = 1;\n}\n";
+    let (editor, cx) = keymap_editor(cx, "src/main.rs", text, text.find("let").unwrap());
+    cx.simulate_keystrokes("ctrl-/");
+    cx.run_until_parked();
+    assert_eq!(text_of(&editor, cx), "fn main() {\n    // let x = 1;\n}\n");
+    assert!(editor.read_with(cx, |editor, _| editor.is_dirty()));
+
+    // Undo takes the comment off in one step.
+    cx.simulate_keystrokes("ctrl-z");
+    cx.run_until_parked();
+    assert_eq!(text_of(&editor, cx), text);
+}
+
+#[gpui_kit::test]
+fn ctrl_slash_toggles_a_typescript_line(cx: &mut TestAppContext) {
+    let text = "const a = 1;\n// const b = 2;\n";
+    let (editor, cx) = keymap_editor(cx, "src/index.ts", text, 0);
+    cx.simulate_keystrokes("ctrl-/");
+    cx.run_until_parked();
+    assert_eq!(text_of(&editor, cx), "// const a = 1;\n// const b = 2;\n");
+    // The caret moved to the next line, which is commented: uncomment it.
+    cx.simulate_keystrokes("ctrl-/");
+    cx.run_until_parked();
+    assert_eq!(text_of(&editor, cx), "// const a = 1;\nconst b = 2;\n");
+}
+
+#[gpui_kit::test]
+fn block_comment_wraps_the_selection(cx: &mut TestAppContext) {
+    let text = "let x = 1 + 2;\n";
+    let (editor, cx) = keymap_editor(cx, "src/main.rs", text, 0);
+    let at = text.find("1 + 2").unwrap();
+    editor.update(cx, |editor, cx| editor.select(at..at + 5, cx));
+    cx.update(|window, cx| {
+        window.dispatch_action(
+            Box::new(actions::RunAction::new("CommentByBlockComment")),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert_eq!(text_of(&editor, cx), "let x = /*1 + 2*/;\n");
+}
+
+#[gpui_kit::test]
+fn ctrl_d_duplicates_the_caret_line(cx: &mut TestAppContext) {
+    let text = "a\nb\n";
+    let (editor, cx) = keymap_editor(cx, "notes.txt", text, 0);
+    cx.simulate_keystrokes("ctrl-d");
+    cx.run_until_parked();
+    assert_eq!(text_of(&editor, cx), "a\na\nb\n");
+}
