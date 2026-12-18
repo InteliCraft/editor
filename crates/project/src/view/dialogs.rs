@@ -102,7 +102,9 @@ impl ProjectView {
                     match action {
                         NameAction::NewFile(dir) => view.create_file(&dir, &name, cx),
                         NameAction::NewDir(dir) => view.create_dir(&dir, &name, cx),
-                        NameAction::Rename(path) => view.rename(&path, &name, cx),
+                        NameAction::Rename(path) => {
+                            view.rename_with_refactoring(&path, &name, window, cx)
+                        }
                     }
                 })
                 .ok();

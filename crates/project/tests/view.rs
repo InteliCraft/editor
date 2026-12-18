@@ -303,3 +303,35 @@ async fn the_header_menus_open_and_toggle_excluded_files(cx: &mut TestAppContext
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+async fn the_rename_dialog_runs_the_before_rename_hook_first(cx: &mut TestAppContext) {
+    let fixture = open(cx).await;
+    let file = fixture.root.join("main.rs");
+    // The hook sees the file still under its old name, as a language
+    // server's `workspace/willRenameFiles` must.
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let record = seen.clone();
+    fixture.view.update(cx, |view, _| {
+        view.set_before_rename(move |from, to, _, _| {
+            record
+                .borrow_mut()
+                .push((from.clone(), to.clone(), from.exists(), to.exists()));
+            gpui_kit::Task::ready(())
+        });
+    });
+    select(&fixture, &file, cx);
+    run(&fixture, "RenameElement", cx);
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.input("app", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let renamed = fixture.root.join("app.rs");
+    assert_eq!(
+        seen.borrow().clone(),
+        [(file.clone(), renamed.clone(), true, false)]
+    );
+    assert!(renamed.exists() && !file.exists());
+}
