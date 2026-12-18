@@ -508,10 +508,12 @@ async fn ungranted_roots_and_editor_are_denied(cx: &mut TestAppContext) {
     let Some(mut h) = Harness::new(&[], |config| config, cx) else {
         return;
     };
-    install("test-probe", &h.plugins_dir, |manifest| {
+    // Skips, like the other tests, when the probe plugin is not built.
+    let Some(_) = install("test-probe", &h.plugins_dir, |manifest| {
         manifest.split("[capabilities]").next().unwrap().to_owned()
-    })
-    .unwrap();
+    }) else {
+        return;
+    };
     h.manager.update(cx, |manager, cx| manager.discover(cx));
     h.enable("test-probe", cx).await;
 
@@ -535,7 +537,10 @@ async fn process_needs_both_the_request_and_the_grant(cx: &mut TestAppContext) {
     let Some(mut h) = Harness::new(&[], |config| config, cx) else {
         return;
     };
-    install("test-probe", &h.plugins_dir, requesting).unwrap();
+    // Skips, like the other tests, when the probe plugin is not built.
+    let Some(_) = install("test-probe", &h.plugins_dir, requesting) else {
+        return;
+    };
     h.manager.update(cx, |manager, cx| manager.discover(cx));
     h.enable("test-probe", cx).await;
     let denied = h.probe("probe.process", cx).await;
