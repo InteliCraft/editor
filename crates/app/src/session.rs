@@ -203,6 +203,7 @@ impl ProjectSession {
             cx.subscribe_in(&view, window, Self::on_project_view_event),
             cx.subscribe_in(&terminal, window, Self::on_terminal_event),
             cx.observe_in(workspace, window, |this, _, window, cx| {
+                this.watch_open_files(cx);
                 this.sync_active_editor(window, cx);
             }),
             cx.observe_window_bounds(window, |this, window, cx| {
@@ -452,6 +453,30 @@ impl ProjectSession {
     }
 
     /// Follows the workspace's active tab: the status bar shows its editor.
+    /// Lists (and so watches) the folder of every open file, so a change
+    /// on disk reaches its editor even when the Project view never showed
+    /// the folder.
+    fn watch_open_files(&self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let dirs: Vec<PathBuf> = workspace
+            .read(cx)
+            .items(cx)
+            .into_iter()
+            .filter_map(|(_, item)| {
+                let tab = FileTab::of(item.as_ref())?;
+                Some(tab.read(cx).path().parent()?.to_owned())
+            })
+            .collect();
+        let vfs = self.project.read(cx).vfs().clone();
+        vfs.update(cx, |vfs, cx| {
+            for dir in &dirs {
+                vfs.load(dir, cx);
+            }
+        });
+    }
+
     fn sync_active_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self
             .workspace

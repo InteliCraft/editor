@@ -523,3 +523,26 @@ async fn a_file_changed_on_disk_reloads_its_editor(cx: &mut TestAppContext) {
     assert_eq!(text(cx), changed);
     assert!(!cx.read(|cx| editor.read(cx).is_dirty()));
 }
+
+#[gpui_kit::test]
+async fn an_open_file_is_watched_without_the_project_view(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    start(cx, options(&fixture));
+    let (window, workspace) = open(cx, &fixture.root).await;
+    let src = fixture.root.join("src");
+    let vfs = cx.read(|cx| {
+        let session = Intelicraft::session(window, cx).unwrap();
+        session.read(cx).project().read(cx).vfs().clone()
+    });
+    assert!(cx.read(|cx| vfs.read(cx).entries(&src).is_none()));
+
+    // As the debugger or Go to File open it, with `src` never expanded.
+    win(cx, window, |window, cx| {
+        intelicraft::open_file(&workspace, &src.join("main.rs"), window, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.read(|cx| vfs.read(cx).entries(&src).is_some()),
+        "the open file's folder is listed, and so watched"
+    );
+}
