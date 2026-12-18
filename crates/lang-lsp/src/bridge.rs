@@ -177,6 +177,17 @@ impl EditorLspAttachment {
         let sync = self.sync.borrow();
         sync.service.save_document(&sync.document, text)
     }
+
+    /// The service the document is open in.
+    pub fn service(&self) -> Arc<dyn LanguageService> {
+        self.sync.borrow().service.clone()
+    }
+
+    /// Makes sure the service has `text`, for a request issued next: the
+    /// editor may have changed in the same update.
+    pub fn sync_text(&self, text: &Rope) {
+        self.sync.borrow_mut().ensure_synced(text);
+    }
 }
 
 impl Drop for EditorLspAttachment {

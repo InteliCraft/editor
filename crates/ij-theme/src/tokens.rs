@@ -1651,6 +1651,8 @@ mod run;
 pub use run::RunTokens;
 mod debugger;
 pub use debugger::DebuggerTokens;
+mod code_insight;
+pub use code_insight::CodeInsightTokens;
 
 /// Every token group of one theme at one density.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1690,6 +1692,7 @@ pub struct IjTokens {
     vcs_log: VcsLogTokens,
     run: RunTokens,
     debugger: DebuggerTokens,
+    code_insight: CodeInsightTokens,
 }
 
 macro_rules! group_readers {
@@ -1757,6 +1760,7 @@ impl IjTokens {
             vcs_log: source.vcs_log(),
             run: source.run(),
             debugger: source.debugger(),
+            code_insight: source.code_insight(),
         }
     }
 
@@ -1837,6 +1841,9 @@ impl IjTokens {
         run: RunTokens,
         /// The Debug tool window and the debugger dialogs.
         debugger: DebuggerTokens,
+        /// Editor hints, Parameter Info, Quick Definition and the Hierarchy
+        /// tool window.
+        code_insight: CodeInsightTokens,
     }
 }
 
