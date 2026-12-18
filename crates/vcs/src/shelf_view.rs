@@ -573,8 +573,14 @@ pub fn open_shelve_dialog(
             let input = content.read(cx).name_input().clone();
             input.update(cx, |input, cx| input.focus(window, cx));
         }
+        // Enter shelves, as the dialog's default button does.
+        let confirm = content.downgrade();
         dialog
             .title("Shelve Changes")
+            .on_ok(move |_, window, cx| {
+                confirm.update(cx, |this, cx| this.confirm(window, cx)).ok();
+                false
+            })
             .centered()
             .entrance(DialogEntrance::None)
             .bg(popup.background())

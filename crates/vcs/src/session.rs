@@ -54,6 +54,11 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("ChangesView.Refresh", "Refresh", "general/refresh"),
     ("ChangesView.Revert", "Rollback…", "vcs/revert"),
     ("ChangesView.Shelve", "Shelve Changes…", "vcs/shelve"),
+    (
+        "ChangesView.ShelveSilently",
+        "Shelve Silently",
+        "vcs/shelve",
+    ),
     // `AnnotateToggleAction`, shown for Git as "Annotate with Git Blame".
     (editor::ANNOTATE_ACTION, "Annotate with Git Blame", ""),
 ];
@@ -108,6 +113,11 @@ pub fn init(cx: &mut App) {
     on(registry, "ChangesView.Shelve", |this, window, cx| {
         this.commit.update(cx, |commit, cx| {
             commit.shelve(window, cx);
+        });
+    });
+    on(registry, "ChangesView.ShelveSilently", |this, _, cx| {
+        this.commit.update(cx, |commit, cx| {
+            commit.shelve_silently(cx);
         });
     });
     for id in ["Diff.ShowDiff", "Compare.SameVersion"] {

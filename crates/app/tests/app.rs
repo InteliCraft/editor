@@ -494,3 +494,32 @@ async fn ctrl_g_goes_to_a_line_and_column(cx: &mut TestAppContext) {
     });
     assert_eq!(position(cx), "2:5");
 }
+
+#[gpui_kit::test]
+async fn a_file_changed_on_disk_reloads_its_editor(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    start(cx, options(&fixture));
+    let (window, workspace) = open(cx, &fixture.root).await;
+    let main = fixture.root.join("src/main.rs");
+    open_from_tree(cx, window, &main);
+    let editor = active_tab(cx, &workspace);
+    let editor = cx.read(|cx| editor.read(cx).editor().clone());
+    let text = |cx: &mut TestAppContext| {
+        cx.read(|cx| editor.read(cx).editor_state().read(cx).text().to_string())
+    };
+    assert_eq!(text(cx), MAIN_RS);
+
+    // As Git rewrites it when unshelving.
+    let changed = format!("{MAIN_RS}// a local change\n");
+    std::fs::write(&main, &changed).unwrap();
+    let vfs = cx.read(|cx| {
+        let session = Intelicraft::session(window, cx).unwrap();
+        session.read(cx).project().read(cx).vfs().clone()
+    });
+    vfs.update(cx, |vfs, cx| {
+        vfs.apply_changes(vec![project::VfsEvent::Changed(main.clone())], cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(text(cx), changed);
+    assert!(!cx.read(|cx| editor.read(cx).is_dirty()));
+}

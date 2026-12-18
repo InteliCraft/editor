@@ -2,6 +2,7 @@
 //! (`XDebuggerEvaluationDialog`) and Breakpoints (`BreakpointsDialog`).
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use dap::types::EvaluateResponse;
 use gpui_kit::component::WindowExt as _;
@@ -217,7 +218,19 @@ pub(crate) fn open_evaluate(
 ) -> Entity<EvaluateDialog> {
     let view = cx.new(|cx| EvaluateDialog::new(controller, expression, window, cx));
     let width = ij_px(cx.ij_tokens().debugger().evaluate_dialog_size().width, cx);
-    open(view.clone(), "Evaluate", width, window, cx);
+    // Enter evaluates and keeps the dialog open, as IntelliJ's does.
+    let evaluate = view.downgrade();
+    let on_confirm: OnConfirm = Rc::new(move |_, cx| {
+        evaluate.update(cx, |dialog, cx| dialog.evaluate(cx)).ok();
+    });
+    open(
+        view.clone(),
+        "Evaluate",
+        width,
+        Some(on_confirm),
+        window,
+        cx,
+    );
     view
 }
 
@@ -562,19 +575,30 @@ pub(crate) fn open_breakpoints(
         cx.ij_tokens().debugger().breakpoints_dialog_size().width,
         cx,
     );
-    open(view.clone(), "Breakpoints", width, window, cx);
+    open(view.clone(), "Breakpoints", width, None, window, cx);
     view
 }
+
+/// What Enter (the dialog's Confirm) runs instead of closing the dialog.
+type OnConfirm = Rc<dyn Fn(&mut Window, &mut App)>;
 
 fn open<V: Render>(
     content: Entity<V>,
     title: &'static str,
     width: gpui_kit::Pixels,
+    on_confirm: Option<OnConfirm>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let popup = *cx.ij_tokens().popup();
     window.open_dialog(cx, move |dialog, _, cx| {
+        let dialog = match on_confirm.clone() {
+            Some(on_confirm) => dialog.on_ok(move |_, window, cx| {
+                on_confirm(window, cx);
+                false
+            }),
+            None => dialog,
+        };
         dialog
             .title(title)
             .w(width)

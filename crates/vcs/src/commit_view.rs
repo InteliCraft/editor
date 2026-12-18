@@ -227,13 +227,21 @@ impl CommitView {
         cx.notify();
     }
 
-    /// Shelve Changes…: the selected (or checked) changes, named in a
-    /// dialog (`ShelveChangesAction`).
-    pub fn shelve(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<crate::ShelveDialog>> {
+    /// Shelve Silently (Ctrl+Shift+H, the toolbar button): the selected
+    /// (or checked) changes, shelved under the change list's name without a
+    /// dialog (`ShelveSilentlyAction`). Returns whether anything was
+    /// shelved.
+    pub fn shelve_silently(&mut self, cx: &mut Context<Self>) -> bool {
+        let changes = self.changes_to_shelve(cx);
+        if changes.is_empty() {
+            return false;
+        }
+        crate::shelf_view::shelve_now(&self.repository, &changes, "Changes".to_owned(), cx);
+        true
+    }
+
+    /// The selected changes, else the checked ones.
+    fn changes_to_shelve(&self, cx: &App) -> Vec<FileChange> {
         let mut changes = self.selected_changes(cx);
         if changes.is_empty() {
             changes = self
@@ -245,6 +253,17 @@ impl CommitView {
                 .cloned()
                 .collect();
         }
+        changes
+    }
+
+    /// Shelve Changes…: the selected (or checked) changes, named in a
+    /// dialog (`ShelveChangesAction`).
+    pub fn shelve(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::ShelveDialog>> {
+        let changes = self.changes_to_shelve(cx);
         if changes.is_empty() {
             return None;
         }
@@ -590,6 +609,9 @@ impl CommitView {
             "ChangesView.Shelve" => {
                 self.shelve(window, cx);
             }
+            "ChangesView.ShelveSilently" => {
+                self.shelve_silently(cx);
+            }
             "ExpandAll" => self.expand_all(cx),
             "CollapseAll" => self.collapse_all(cx),
             _ => cx.propagate(),
@@ -619,8 +641,6 @@ impl CommitView {
         };
         // `ChangesViewToolbar`: Refresh, Rollback, Show Diff, Shelve, View
         // Options, then Select Opened File, Expand All and Collapse All.
-        // IntelliJ's toolbar button shelves silently; this one asks for the
-        // name, as Shelve Changes… does.
         toolbar::row(cx)
             .child(toolbar::button(
                 button("commit-refresh", icons::general::REFRESH, "Refresh")
@@ -643,9 +663,9 @@ impl CommitView {
                 cx,
             ))
             .child(toolbar::button(
-                button("commit-shelve", icons::vcs::SHELVE, "Shelve Changes…")
+                button("commit-shelve", icons::vcs::SHELVE, "Shelve Silently")
                     .disabled(!has_selection)
-                    .action("ChangesView.Shelve"),
+                    .action("ChangesView.ShelveSilently"),
                 cx,
             ))
             .child(toolbar::button(

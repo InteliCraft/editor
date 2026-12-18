@@ -197,6 +197,41 @@ impl FileEditor {
         this
     }
 
+    /// Reloads the file after it changed on disk, as IntelliJ's
+    /// `FileDocumentManagerImpl.reloadFromDisk` does for a document without
+    /// unsaved changes: the caret stays at its offset (or the end), and an
+    /// editor with unsaved changes is left alone.
+    pub fn reload_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_dirty() || self.load_state != LoadState::Loaded {
+            return;
+        }
+        let Some(path) = self.path().map(Path::to_owned) else {
+            return;
+        };
+        self._load = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { TextDocument::read(&path) })
+                .await;
+            let Ok(document) = result else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                // Typed into meanwhile, or already the same text.
+                let text = document.text();
+                if this.is_dirty() || this.saved_text == text {
+                    return;
+                }
+                let mut caret = this.state.read(cx).cursor().min(text.len());
+                while !text.is_char_boundary(caret) {
+                    caret -= 1;
+                }
+                this.finish_load(Ok(document), window, cx);
+                this.select(caret..caret, cx);
+            });
+        }));
+    }
+
     /// An editor for text that is already in memory. `path` names the file
     /// it would be saved to and picks the language; `None` makes it an
     /// unsaved buffer in plain text.

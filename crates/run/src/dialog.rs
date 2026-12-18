@@ -734,8 +734,14 @@ pub fn open_edit_configurations(
     let width = ij_px(tokens.dialog_size().width, cx);
     let content = view.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
+        // Enter is OK: apply, then close.
+        let ok = content.downgrade();
         dialog
             .title("Run/Debug Configurations")
+            .on_ok(move |_, _, cx| {
+                ok.update(cx, |this, cx| this.apply(cx)).ok();
+                true
+            })
             .w(width)
             .centered()
             .entrance(DialogEntrance::None)

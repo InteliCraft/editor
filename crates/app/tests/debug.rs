@@ -460,5 +460,13 @@ async fn the_evaluate_shortcut_opens_the_dialog(cx: &mut TestAppContext) {
     cx.run_until_parked();
     win(cx, opened.window, |window, cx| {
         assert!(window.has_active_dialog(cx), "the Evaluate dialog opened");
+        window.render_frame(cx);
+        window.input("total", cx);
+        window.press("enter", cx);
+    });
+    cx.run_until_parked();
+    // Enter evaluates and keeps the dialog open, as IntelliJ's does.
+    win(cx, opened.window, |window, cx| {
+        assert!(window.has_active_dialog(cx), "Enter kept the dialog open");
     });
 }

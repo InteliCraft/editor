@@ -18,7 +18,7 @@ use ij_theme::ActiveIjTheme as _;
 use lang_api::{Capability, ServiceRegistry, SharedLanguageService};
 use lang_lsp::{LspManagerEvent, LspServerManager, ServerKey};
 use plugin_host::{Notification, NotificationKind};
-use project::{Project, ProjectView, ProjectViewEvent};
+use project::{Project, ProjectView, ProjectViewEvent, VfsEvent};
 use run::RunController;
 use terminal::{TerminalOptions, TerminalToolWindow, TerminalToolWindowEvent};
 use vcs::VcsSession;
@@ -214,6 +214,30 @@ impl ProjectSession {
                 }
             }),
         ];
+        // A file changed on disk (Git, a build, another editor) reloads its
+        // open editor, unless that has unsaved changes.
+        let vfs = project.read(cx).vfs().clone();
+        let editors = workspace.downgrade();
+        subscriptions.push(
+            cx.subscribe_in(&vfs, window, move |_, _, event, window, cx| {
+                let path = match event {
+                    VfsEvent::Changed(path) | VfsEvent::Created(path) => path,
+                    VfsEvent::Renamed { to, .. } => to,
+                    _ => return,
+                };
+                let Some(workspace) = editors.upgrade() else {
+                    return;
+                };
+                for (_, item) in workspace.read(cx).items(cx) {
+                    if let Some(tab) = FileTab::of(item.as_ref())
+                        && tab.read(cx).path() == path
+                    {
+                        let editor = tab.read(cx).editor().clone();
+                        editor.update(cx, |editor, cx| editor.reload_from_disk(window, cx));
+                    }
+                }
+            }),
+        );
         let languages = Intelicraft::language_servers(cx);
         let servers = languages
             .as_ref()

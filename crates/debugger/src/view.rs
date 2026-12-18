@@ -672,9 +672,11 @@ impl DebugToolWindow {
         let stopped = session.is_stopped();
         let thread_label: SharedString = match &selected_thread {
             Some(thread) => format!(
-                "\"{}\"@{}: {}",
-                thread.name,
-                thread.id,
+                "{}: {}",
+                elide(
+                    &format!("\"{}\"@{}", thread.name, thread.id),
+                    tokens.thread_label_chars() as usize,
+                ),
                 thread_state(session)
             )
             .into(),
@@ -684,10 +686,6 @@ impl DebugToolWindow {
         let selector = Button::new("debug-threads")
             .ghost()
             .small()
-            // Shrinks with the row, so a long thread name ends in an
-            // ellipsis before the filter button.
-            .min_w_0()
-            .flex_shrink(1.)
             .label(thread_label)
             .dropdown_menu(move |mut menu, _, _| {
                 for thread in &threads {
@@ -1133,6 +1131,15 @@ fn thread_state(session: &DebugSession) -> &'static str {
 /// A frame's function, without the module path that the location shows.
 fn frame_name(frame: &StackFrame) -> SharedString {
     frame.name.clone().into()
+}
+
+/// `text` cut to `max` characters and "...", as IntelliJ's thread combo
+/// shortens a thread before its state.
+fn elide(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((ix, _)) => format!("{}...", &text[..ix]),
+        None => text.to_owned(),
+    }
 }
 
 /// Whether "Hide Frames from Libraries" hides `frame`: the adapter marks

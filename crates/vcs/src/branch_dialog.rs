@@ -238,8 +238,14 @@ pub fn open(
             let input = content.read(cx).name_input().clone();
             input.update(cx, |input, cx| input.focus(window, cx));
         }
+        // Enter confirms, as the dialog's default button does.
+        let confirm = content.downgrade();
         dialog
             .title(title.clone())
+            .on_ok(move |_, window, cx| {
+                confirm.update(cx, |this, cx| this.confirm(window, cx)).ok();
+                false
+            })
             .centered()
             .entrance(DialogEntrance::None)
             .bg(popup.background())

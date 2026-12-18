@@ -631,6 +631,49 @@ async fn shelve_and_unshelve_through_the_commit_window(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+async fn the_toolbar_shelves_silently_and_enter_confirms_the_dialog(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
+
+    setup(cx);
+    let repo = repo();
+    repo.write("src/main.rs", "fn main() {}\n");
+    let opened = open(cx, &repo).await;
+    let commit = cx.read(|cx| opened.session.read(cx).commit_view().clone());
+    assert!(settle(cx, |cx| commit.read(cx).rows().len() == 2).await);
+    commit.update(cx, |commit, cx| {
+        commit.select(ChangeNode::File("src/main.rs".into()), cx)
+    });
+
+    // Shelve Silently (the toolbar's button) asks for no name: the list is
+    // the change list's, "Changes".
+    win(cx, opened.window, |window, cx| {
+        actions::run_action("ChangesView.ShelveSilently", window, cx);
+        assert!(!window.has_active_dialog(cx));
+    });
+    let shelf = cx.read(|cx| commit.read(cx).shelf_view().clone());
+    assert!(settle(cx, |cx| shelf.read(cx).lists().len() == 1).await);
+    let list = cx.read(|cx| shelf.read(cx).lists()[0].clone());
+    assert_eq!(list.description(), "Changes");
+
+    // Shelve Changes… asks; Enter shelves.
+    repo.write("src/main.rs", "fn main() { let _ = 1; }\n");
+    commit.update(cx, |commit, cx| commit.refresh(cx));
+    assert!(settle(cx, |cx| commit.read(cx).rows().len() >= 2).await);
+    commit.update(cx, |commit, cx| {
+        commit.select(ChangeNode::File("src/main.rs".into()), cx)
+    });
+    win(cx, opened.window, |window, cx| {
+        commit.update(cx, |commit, cx| commit.shelve(window, cx));
+    });
+    win(cx, opened.window, |window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+    });
+    assert!(settle(cx, |cx| shelf.read(cx).lists().len() == 2).await);
+}
+
+#[gpui_kit::test]
 async fn a_commit_is_recorded_in_notifications_until_the_window_opens(cx: &mut TestAppContext) {
     setup(cx);
     let repo = repo();

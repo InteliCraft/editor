@@ -42,6 +42,10 @@ token_group! {
         /// Between the frames list's edges and its rows' rounded
         /// selection: 8, measured in 2026.3.
         frames_inset: i32,
+        /// The most characters of a thread's `"name"@id` the selector shows
+        /// before its state; longer ones end in "..." (`XFramesView`'s
+        /// combo, measured: `"main"@1...: RUNNING`).
+        thread_label_chars: i32,
         /// The height of the thread selector row over the frames list and of
         /// the evaluate field row over the variables: a toolbar row
         /// (`XFramesView`'s combo sits in a toolbar-height panel).
@@ -115,6 +119,7 @@ impl Source<'_> {
             keyword_value_foreground: foreground_of("DEFAULT_KEYWORD"),
             frames_proportion: 0.2,
             frames_inset: 8,
+            thread_label_chars: 10,
             selector_height: 30,
             selector_insets: IjInsets::new(0, 8, 0, 8),
             toolbar_gap: 16,
