@@ -580,6 +580,28 @@ impl FileEditor {
         self.language.as_ref()
     }
 
+    /// Picks the file's language again from the registered languages, as
+    /// after a plugin adds or removes a grammar: the text is highlighted
+    /// with the grammar the file's language has now, or as plain text when
+    /// it has none any more.
+    pub fn refresh_language(&mut self, cx: &mut Context<Self>) {
+        let language = self
+            .path
+            .as_deref()
+            .and_then(|path| languages::language_for_path(path, cx));
+        let grammar = languages::grammar_for(language.as_ref()).to_owned();
+        self.language = language;
+        // A plugin grammar registered again under the same name is a new
+        // parser, so its files parse again too.
+        let reparse = crate::is_wasm_grammar(&grammar);
+        self.state.update(cx, |state, cx| {
+            if reparse || state.language_name() != grammar.as_str() {
+                state.set_highlighter(grammar, cx);
+            }
+        });
+        cx.notify();
+    }
+
     /// Whether the file has finished loading.
     pub fn load_state(&self) -> &LoadState {
         &self.load_state
@@ -619,6 +641,13 @@ impl FileEditor {
     /// The scopes around the caret, outermost first, for the breadcrumbs bar.
     pub fn breadcrumbs(&self, cx: &App) -> Vec<Breadcrumb> {
         self.syntax.breadcrumbs(self.state.read(cx).cursor())
+    }
+
+    /// The highlight capture names the file's grammar gives its text, by
+    /// byte range (`tag`, `property`, `string`…): the runs the scheme
+    /// colors. Empty when no grammar highlights the file.
+    pub fn highlight_captures(&self) -> Vec<(std::ops::Range<usize>, SharedString)> {
+        self.syntax.highlight_captures()
     }
 
     /// The zero-based rows with a breakpoint.

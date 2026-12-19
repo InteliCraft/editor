@@ -224,6 +224,8 @@ impl LanguageHost for AppLanguageHost {
                         .or_default()
                         .push(language_id.clone());
                     ensure_language(&language_id, &globs, cx);
+                    // Files already open take the new grammar.
+                    refresh_open_editors(cx);
                 }
                 Err(error) => log::warn!(
                     "plugin {plugin_id}: cannot load the `{language_id}` grammar: {error:#}"
@@ -234,14 +236,25 @@ impl LanguageHost for AppLanguageHost {
     }
 
     fn contributions_removed(&self, plugin_id: &str, cx: &mut App) {
-        if let Some(names) = self.grammars.borrow_mut().remove(plugin_id) {
+        let names = self.grammars.borrow_mut().remove(plugin_id);
+        if let Some(names) = names {
             for name in names {
                 editor::unregister_wasm_grammar(&name);
             }
+            // Their files are plain text again.
+            refresh_open_editors(cx);
         }
         if let Some(languages) = self.languages.as_ref().and_then(WeakEntity::upgrade) {
             languages.update(cx, |languages, _| languages.remove_plugin(plugin_id));
         }
+    }
+}
+
+/// Has every open editor pick its file's language again, after a plugin
+/// grammar came or went.
+fn refresh_open_editors(cx: &mut App) {
+    for editor in editor::open_editors(cx) {
+        editor.update(cx, |editor, cx| editor.refresh_language(cx));
     }
 }
 

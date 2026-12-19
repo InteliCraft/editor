@@ -302,8 +302,9 @@ taken to be the language id, else the file name without `tree-sitter-`.
 The language is created for the globs unless the editor knows it; a known
 language without a grammar, like XML, takes the plugin's. A plugin cannot
 replace a grammar built into the editor. Highlight capture names are the
-usual tree-sitter ones (`keyword`, `string`, `tag`, `property`…); files
-already open when the grammar loads may need reopening.
+usual tree-sitter ones (`keyword`, `string`, `tag`, `property`…). Files
+already open when the grammar loads are highlighted with it, and go back to
+plain text when the plugin is disabled or uninstalled.
 
 ## Publishing to the marketplace
 

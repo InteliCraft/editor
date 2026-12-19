@@ -67,10 +67,56 @@ impl SyntaxTree {
             .unwrap_or_default()
     }
 
+    /// The highlight capture names the syntax highlighter gives the whole
+    /// text (`tag`, `property`, `string`…), by byte range: what the editor
+    /// colors through the scheme. Empty without a grammar.
+    pub fn highlight_captures(&self) -> Vec<(Range<usize>, SharedString)> {
+        let slot = self.slot.borrow();
+        let Some(highlighter) = slot.as_ref() else {
+            return Vec::new();
+        };
+        let highlighter = highlighter.borrow();
+        let names = CaptureNames::default();
+        let styles = highlighter.styles(&(0..highlighter.text().len()), &names);
+        let names = names
+            .0
+            .into_inner()
+            .unwrap_or_else(|poison| poison.into_inner());
+        styles
+            .into_iter()
+            .filter_map(|(range, style)| {
+                let name = names.get(style.fade_out? as usize)?;
+                Some((range, name.clone()))
+            })
+            .collect()
+    }
+
     /// The bracket at or just before `offset` and its partner.
     pub fn matching_brackets(&self, offset: usize) -> Option<(Range<usize>, Range<usize>)> {
         self.with_tree(|tree, _| matching_brackets(tree, offset))
             .flatten()
+    }
+}
+
+/// Resolves each capture name to a style that encodes the name's index,
+/// so the highlighter's ranges map back to the names.
+#[derive(Default)]
+struct CaptureNames(std::sync::Mutex<Vec<SharedString>>);
+
+impl HighlightStyleResolver for CaptureNames {
+    fn style(&self, name: &str) -> Option<HighlightStyle> {
+        let mut names = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        let ix = match names.iter().position(|known| known == name) {
+            Some(ix) => ix,
+            None => {
+                names.push(SharedString::from(name.to_owned()));
+                names.len() - 1
+            }
+        };
+        Some(HighlightStyle {
+            fade_out: Some(ix as f32),
+            ..HighlightStyle::default()
+        })
     }
 }
 
