@@ -18,14 +18,14 @@ use editor::FileEditor;
 use gpui_kit::base::actions::Confirm;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, ElementId, Entity, FocusHandle, Focusable, IntoElement, Render, SharedString,
-    Subscription, Task, WeakEntity, Window, div,
+    App, ClipboardItem, Context, ElementId, Entity, FocusHandle, Focusable, IntoElement, Render,
+    SharedString, Subscription, Task, WeakEntity, Window, div,
 };
 use ij_assets::{IconKey, IjIcon, icons};
-use ij_theme::{ActiveIjTheme as _, ij_px};
+use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f, ij_radius};
 use ij_ui::{
-    ActionButton, HeaderTab, LazyTree, Separator, ToolWindowHeader, TreeDelegate, TreeEvent,
-    TreeNode, TreeState,
+    ActionButton, HeaderTab, LazyTree, ToolWindowHeader, TreeDelegate, TreeEvent, TreeNode,
+    TreeState,
 };
 use lang_api::lsp_types::{CallHierarchyItem, Position, SymbolKind, TypeHierarchyItem, Uri};
 use lang_api::{Capability, SharedLanguageService};
@@ -47,6 +47,11 @@ pub const SUBTYPES_HIERARCHY: &str = "Hierarchy.Subtypes";
 pub const SORT_ALPHABETICALLY: &str = "Hierarchy.SortAlphabetically";
 /// Refresh (`HierarchyBrowserBaseEx.RefreshAction`).
 pub const REFRESH: &str = "Hierarchy.Refresh";
+/// Close (`HierarchyBrowserBase.CloseAction`): empties the view.
+pub const CLOSE: &str = "Hierarchy.Close";
+/// Export to Text File (`CommonActionsManager.createExportToTextFileAction`):
+/// the tree as indented text, copied to the clipboard.
+pub const EXPORT: &str = "ExportToTextFile";
 
 /// What the tree shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,7 +232,9 @@ impl TreeDelegate for HierarchyTree {
         let Some(node) = self.nodes.get(node) else {
             return TreeNode::new("");
         };
-        let mut secondary = node.item.detail().map(str::to_owned);
+        // The container in parentheses, as `CallHierarchyNodeDescriptor`
+        // prints the class: "put(String) (Store)".
+        let mut secondary = node.item.detail().map(|detail| format!("({detail})"));
         if node.usages > 1 {
             let usages = format!("({} usages)", node.usages);
             secondary = Some(match secondary {
@@ -362,6 +369,50 @@ impl HierarchyView {
             })
             .ok();
         });
+    }
+
+    /// Empties the view, as closing its tab does.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.revision += 1;
+        self.loads.clear();
+        self.title = None;
+        self.roots.clear();
+        self.tree.update(cx, |tree, cx| {
+            let delegate = tree.delegate_mut();
+            delegate.nodes.clear();
+            delegate.roots.clear();
+            tree.refresh(cx);
+        });
+        cx.notify();
+    }
+
+    /// The tree as text, two spaces per level: each element's name, then
+    /// its container. Only loaded levels are written.
+    pub fn export_text(&self, cx: &App) -> String {
+        fn visit(
+            tree: &HierarchyTree,
+            ids: Vec<HierarchyNodeId>,
+            depth: usize,
+            out: &mut String,
+            cx: &App,
+        ) {
+            for id in ids {
+                let Some(node) = tree.nodes.get(&id) else {
+                    continue;
+                };
+                out.push_str(&"  ".repeat(depth));
+                out.push_str(node.item.name());
+                if let Some(detail) = node.item.detail() {
+                    out.push_str(&format!(" ({detail})"));
+                }
+                out.push('\n');
+                visit(tree, tree.children(&id, cx), depth + 1, out, cx);
+            }
+        }
+        let tree = self.tree.read(cx).delegate();
+        let mut out = String::new();
+        visit(tree, tree.roots(cx), 0, &mut out, cx);
+        out
     }
 
     /// Roots the tree at `roots` and loads their first level.
@@ -614,6 +665,8 @@ impl HierarchyView {
                 cx.notify();
             }
             REFRESH => self.refresh(cx),
+            CLOSE => self.close(cx),
+            EXPORT => cx.write_to_clipboard(ClipboardItem::new_string(self.export_text(cx))),
             "ExpandAll" => self.expand_all(cx),
             "CollapseAll" => self.collapse_all(cx),
             _ => cx.propagate(),
@@ -626,6 +679,8 @@ impl HierarchyView {
     fn toolbar(&self, empty: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = *cx.ij_tokens().code_insight();
         let text = *cx.ij_tokens().text();
+        let buttons = *cx.ij_tokens().action_button();
+        let component = *cx.ij_tokens().component();
         let insets = tokens.hierarchy_toolbar_insets();
         let focus = self.tree.read(cx).focus_handle().clone();
         let button =
@@ -703,10 +758,22 @@ impl HierarchyView {
                     .text_color(text.foreground())
                     .whitespace_nowrap()
                     .child("Scope:")
-                    .child("All")
-                    .child(IjIcon::new(icons::general::CHEVRON_DOWN)),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .h(ij_px(buttons.size().height, cx))
+                            .pl(ij_px(tokens.hierarchy_scope_gap() * 2, cx))
+                            .pr(ij_px(tokens.hierarchy_scope_gap(), cx))
+                            .gap(ij_px(tokens.hierarchy_scope_gap(), cx))
+                            .rounded(ij_radius(component.arc(), cx))
+                            .border(ij_px_f(1., cx))
+                            .border_color(component.border_color())
+                            .child("All")
+                            .child(IjIcon::new(icons::general::CHEVRON_DOWN)),
+                    ),
             )
-            .child(Separator::vertical())
             .child(button(
                 "hierarchy-refresh",
                 icons::general::REFRESH,
@@ -731,6 +798,16 @@ impl HierarchyView {
                 )
                 .disabled(empty),
             )
+            .child(
+                button(
+                    "hierarchy-export",
+                    icons::general::EXPORT,
+                    EXPORT,
+                    "Export to Text File",
+                )
+                .disabled(empty),
+            )
+            .child(button("hierarchy-close", icons::general::CLOSE, CLOSE, "Close").disabled(empty))
     }
 }
 
@@ -741,7 +818,14 @@ impl Render for HierarchyView {
         let empty = self.roots.is_empty();
         let mut header = ToolWindowHeader::new("hierarchy-header", "Hierarchy").active(active);
         if let Some(title) = &self.title {
-            header = header.tab(HeaderTab::new("hierarchy-tab", title.clone()).selected(true));
+            let entity = cx.weak_entity();
+            header = header.tab(
+                HeaderTab::new("hierarchy-tab", title.clone())
+                    .selected(true)
+                    .on_close(move |_, _, cx| {
+                        let _ = entity.update(cx, |this, cx| this.close(cx));
+                    }),
+            );
         }
         let header = header.action(
             ActionButton::new("hierarchy-hide", icons::general::HIDE)

@@ -25,8 +25,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{ElementId, IntoElement, SharedString, div};
 
 pub use hierarchy::{
-    CALLEE_HIERARCHY, CALLER_HIERARCHY, HierarchyKind, HierarchyNodeId, HierarchyTree,
-    HierarchyView, REFRESH as HIERARCHY_REFRESH,
+    CALLEE_HIERARCHY, CALLER_HIERARCHY, CLOSE as HIERARCHY_CLOSE, HierarchyKind, HierarchyNodeId,
+    HierarchyTree, HierarchyView, REFRESH as HIERARCHY_REFRESH,
     SORT_ALPHABETICALLY as HIERARCHY_SORT_ALPHABETICALLY, SUBTYPES_HIERARCHY, SUPERTYPES_HIERARCHY,
 };
 pub use problems::{

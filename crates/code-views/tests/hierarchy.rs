@@ -292,7 +292,7 @@ async fn ctrl_alt_h_shows_the_callers_and_expands_lazily(cx: &mut TestAppContext
         let main = tree.visible_nodes().nth(1).unwrap().clone();
         tree.node(&main).unwrap().secondary_text().cloned()
     });
-    assert_eq!(secondary, Some(SharedString::from("crate  (2 usages)")));
+    assert_eq!(secondary, Some(SharedString::from("(crate)  (2 usages)")));
 
     // Expanding `helper` asks for its callers.
     let helper = root.read_with(cx, |root, cx| {
