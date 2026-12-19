@@ -9,25 +9,25 @@ use actions::{
     ActionId, ActionRegistry, ActionSpec, ActiveKeymap, DoubleModifierDetector, RunAction,
 };
 use anyhow::Result;
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::dock::{
     DockArea, DockEvent, DockPlacement, InsertTarget, PaneRef, PanelId, PanelInfo, register_panel,
 };
 use gpui_kit::base::{HandleEdge, Placement, resize_handle};
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Action as _, AnyElement, AnyView, AnyWindowHandle, App, Axis, Context, DismissEvent,
     DragMoveEvent, Entity, FocusHandle, Focusable, Global, IntoElement, KeyDownEvent,
     ModifiersChangedEvent, Render, SharedString, Subscription, Task, WeakEntity, Window, anchored,
-    deferred, div, point, relative,
+    deferred, div, relative,
 };
 use ij_assets::{IconKey, IconSize, IjIcon, icons};
 use ij_theme::{ActiveIjTheme as _, IjColor, IjThemeKind, ij_px, ij_px_f};
 use ij_ui::{
-    ActionButton, Island, IslandKind, JbPopup, SearchField, Separator, StripeButton, StripeSide,
-    ToolWindowHeader, ToolbarButton, island_insets,
+    ActionButton, IjMenu, Island, IslandKind, JbPopup, MenuBarStep, MenuKind, SearchField,
+    Separator, StripeButton, StripeSide, ToolWindowHeader, ToolbarButton, island_insets,
 };
 
 use crate::editor_area::{IjDockRenderer, editor_panel, panel_id_of};
@@ -46,6 +46,30 @@ use crate::tool_window::{
     ToolWindowAnchor, ToolWindowDescriptor, ToolWindowEvent, ToolWindowManager,
 };
 use crate::{CloseOverlay, FocusEditor};
+
+/// A main toolbar item's slot: the button inside `MainToolbar.Icon.insets`.
+fn toolbar_slot(cx: &App) -> gpui_kit::Div {
+    let insets = cx.ij_tokens().main_toolbar().button_insets();
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h_full()
+        .pt(ij_px(insets.top, cx))
+        .pb(ij_px(insets.bottom, cx))
+        .pl(ij_px(insets.left, cx))
+        .pr(ij_px(insets.right, cx))
+}
+
+/// The expanded main menu bar (`ExpandableMenu`): which group is open,
+/// and what its items act on.
+struct MainMenuBar {
+    group: usize,
+    menu: Option<(Entity<IjMenu>, [Subscription; 2])>,
+    action_context: FocusHandle,
+    target: main_menu::MenuTarget,
+    tool_windows: Rc<[(ActionId, SharedString)]>,
+}
 
 /// The project a workspace shows: its name and root, and what the header
 /// widgets display.
@@ -222,7 +246,8 @@ pub struct Workspace {
     panel_subscriptions: HashMap<PanelId, Subscription>,
     active_panel: Option<PanelId>,
     detector: DoubleModifierDetector,
-    main_menu: Option<(Entity<PopupMenu>, Subscription)>,
+    /// The expanded main menu bar and its open group.
+    main_menu: Option<MainMenuBar>,
     /// What had focus when the last mouse button went down, before the
     /// click moved it: the main menu acts on that view.
     focus_before_click: Option<FocusHandle>,
@@ -899,9 +924,10 @@ impl Workspace {
 
     // Overlays.
 
-    /// Opens the main menu popup under the hamburger button.
+    /// Expands the main menu bar in place of the hamburger button, with
+    /// the File menu open (`ExpandableMenu.switchState`).
     pub fn open_main_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let tool_windows: Vec<(ActionId, SharedString)> = self
+        let tool_windows: Rc<[(ActionId, SharedString)]> = self
             .tool_windows
             .read(cx)
             .descriptors()
@@ -916,27 +942,88 @@ impl Workspace {
         // the menu returns focus there.
         let action_context = window.focused(cx).unwrap_or_else(|| self.focus.clone());
         let target = main_menu::MenuTarget::capture(window);
-        let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
-            main_menu::build_menu(
+        self.main_menu = Some(MainMenuBar {
+            group: 0,
+            menu: None,
+            action_context,
+            target,
+            tool_windows,
+        });
+        self.open_main_menu_group(0, window, cx);
+    }
+
+    /// Opens the popup of the main menu group `group` under its name.
+    fn open_main_menu_group(&mut self, group: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bar) = self.main_menu.as_mut() else {
+            return;
+        };
+        let action_context = bar.action_context.clone();
+        let target = bar.target.clone();
+        let tool_windows = bar.tool_windows.clone();
+        let menu = IjMenu::build(MenuKind::Main, window, cx, move |menu, window, cx| {
+            main_menu::build_group(
+                group,
                 menu.action_context(action_context.clone()),
-                tool_windows.clone(),
-                target.clone(),
+                &tool_windows,
+                &target,
                 window,
                 cx,
             )
         });
-        let subscription = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, _, cx| {
-            this.main_menu = None;
-            cx.notify();
+        let dismiss = cx.subscribe_in(&menu, window, |this, menu, _: &DismissEvent, window, cx| {
+            this.close_main_menu(
+                menu.read(cx).focus_handle(cx).contains_focused(window, cx),
+                window,
+                cx,
+            );
+        });
+        let step = cx.subscribe_in(&menu, window, |this, _, step: &MenuBarStep, window, cx| {
+            let Some(bar) = &this.main_menu else {
+                return;
+            };
+            let count = main_menu::main_menu_groups().count();
+            let group = match step {
+                MenuBarStep::Previous => (bar.group + count - 1) % count,
+                MenuBarStep::Next => (bar.group + 1) % count,
+            };
+            this.open_main_menu_group(group, window, cx);
+            if let Some(menu) = this.main_menu.as_ref().and_then(|bar| bar.menu.as_ref()) {
+                menu.0.update(cx, |menu, cx| menu.select_first(cx));
+            }
         });
         menu.read(cx).focus_handle(cx).focus(window, cx);
-        self.main_menu = Some((menu, subscription));
+        bar.group = group;
+        bar.menu = Some((menu, [dismiss, step]));
+        cx.notify();
+    }
+
+    /// Collapses the main menu bar; `restore_focus` gives the focus back
+    /// to the view the menu acted on.
+    fn close_main_menu(
+        &mut self,
+        restore_focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(bar) = self.main_menu.take()
+            && restore_focus
+        {
+            bar.action_context.focus(window, cx);
+        }
         cx.notify();
     }
 
     /// Whether the main menu is open.
     pub fn is_main_menu_open(&self) -> bool {
         self.main_menu.is_some()
+    }
+
+    /// The open popup of the main menu bar, if any.
+    pub fn main_menu_popup(&self) -> Option<Entity<IjMenu>> {
+        self.main_menu
+            .as_ref()
+            .and_then(|bar| bar.menu.as_ref())
+            .map(|(menu, _)| menu.clone())
     }
 
     /// Opens the Search Everywhere stand-in.
@@ -995,20 +1082,6 @@ impl Workspace {
 
     fn render_header(&self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = *cx.ij_tokens().main_toolbar();
-        let insets = tokens.button_insets();
-        let branch = self.project.branch.clone();
-        // A toolbar item's slot: the button inside `MainToolbar.Icon.insets`.
-        let slot = |cx: &App| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .h_full()
-                .pt(ij_px(insets.top, cx))
-                .pb(ij_px(insets.bottom, cx))
-                .pl(ij_px(insets.left, cx))
-                .pr(ij_px(insets.right, cx))
-        };
         TitleBar::new()
             // The header draws IntelliJ's window buttons itself.
             .window_controls(false)
@@ -1018,25 +1091,27 @@ impl Workspace {
             .pl(ij_px(tokens.product_icon_inset(), cx))
             .text_color(tokens.foreground())
             .child(ProductIcon)
-            .child(
-                div()
-                    .flex_none()
-                    .ml(ij_px(tokens.product_icon_gap(), cx))
-                    .child(
-                        ToolbarButton::icon("main-menu", icons::general::MENU)
-                            .tooltip("Main Menu")
-                            .selected(self.main_menu.is_some())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                // The menu acts on the view that had focus
-                                // before the click, as IntelliJ's menus act
-                                // on the last focused component.
-                                if let Some(before) = this.focus_before_click.take() {
-                                    before.focus(window, cx);
-                                }
-                                this.open_main_menu(window, cx);
-                            })),
-                    ),
-            )
+            .when(self.main_menu.is_none(), |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .ml(ij_px(tokens.product_icon_gap(), cx))
+                        .child(
+                            ToolbarButton::icon("main-menu", icons::general::MENU)
+                                .tooltip("Main Menu")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    // The menu acts on the view that had
+                                    // focus before the click, as IntelliJ's
+                                    // menus act on the last focused
+                                    // component.
+                                    if let Some(before) = this.focus_before_click.take() {
+                                        before.focus(window, cx);
+                                    }
+                                    this.open_main_menu(window, cx);
+                                })),
+                        ),
+                )
+            })
             .child(
                 div()
                     .id("main-toolbar")
@@ -1046,63 +1121,215 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .px(ij_px(tokens.placeholder_inset(), cx))
-                    .map(|this| {
-                        if self.project.home {
-                            this.child(
-                                slot(cx).child(
-                                    ToolbarButton::widget("home-widget", self.project.name.clone())
-                                        .leading_icon(icons::general::HOME, IconSize::Small)
-                                        .chevron(true),
-                                ),
-                            )
-                        } else {
-                            this.child(slot(cx).child(ProjectWidget::new(
-                                "project-widget",
-                                self.project.name.clone(),
-                                self.color_index,
-                            )))
-                        }
-                    })
-                    .when_some(branch, |this, branch| {
-                        let bounds = self.vcs_widget_bounds.clone();
-                        this.child(
-                            slot(cx)
-                                .relative()
+                    .map(|this| match &self.main_menu {
+                        // The expanded menu bar takes the hamburger's place
+                        // and the left widgets'; the rest of the toolbar
+                        // stays, dimmed under a shadow that closes the menu
+                        // when clicked (`ExpandableMenu.ShadowComponent`).
+                        Some(bar) => {
+                            let shadow = tokens
+                                .background()
+                                .with_alpha(cx.ij_tokens().menu().bar_shadow_alpha());
+                            this.ml(ij_px(tokens.product_icon_gap(), cx))
+                                .child(self.render_main_menu_bar(bar, cx))
                                 .child(
-                                    ToolbarButton::widget("vcs-widget", branch)
-                                        .leading_icon(icons::toolwindows::VCS, IconSize::Small)
-                                        .tooltip("Git Branch")
-                                        .action("Vcs.Branches"),
+                                    div()
+                                        .relative()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h_full()
+                                        .pr(ij_px(tokens.placeholder_inset(), cx))
+                                        .children(self.render_toolbar_end(cx))
+                                        .child(
+                                            div()
+                                                .id("main-menu-shadow")
+                                                .absolute()
+                                                .inset_0()
+                                                .occlude()
+                                                .bg(shadow)
+                                                .on_mouse_down(
+                                                    gpui_kit::MouseButton::Left,
+                                                    cx.listener(|this, _, window, cx| {
+                                                        this.close_main_menu(true, window, cx);
+                                                    }),
+                                                ),
+                                        ),
                                 )
+                        }
+                        None => this
+                            .px(ij_px(tokens.placeholder_inset(), cx))
+                            .children(self.render_toolbar_start(cx))
+                            .children(self.render_toolbar_end(cx)),
+                    }),
+            )
+            .child(FrameButtonRow::new(self.frame_buttons.clone()))
+    }
+
+    /// The main toolbar's left widgets: the project (or home) widget and
+    /// the VCS widget.
+    fn render_toolbar_start(&self, cx: &App) -> Vec<AnyElement> {
+        let mut children = Vec::new();
+        if self.project.home {
+            children.push(
+                toolbar_slot(cx)
+                    .child(
+                        ToolbarButton::widget("home-widget", self.project.name.clone())
+                            .leading_icon(icons::general::HOME, IconSize::Small)
+                            .chevron(true),
+                    )
+                    .into_any_element(),
+            );
+        } else {
+            children.push(
+                toolbar_slot(cx)
+                    .child(ProjectWidget::new(
+                        "project-widget",
+                        self.project.name.clone(),
+                        self.color_index,
+                    ))
+                    .into_any_element(),
+            );
+        }
+        if let Some(branch) = self.project.branch.clone() {
+            let bounds = self.vcs_widget_bounds.clone();
+            children.push(
+                toolbar_slot(cx)
+                    .relative()
+                    .child(
+                        ToolbarButton::widget("vcs-widget", branch)
+                            .leading_icon(icons::toolwindows::VCS, IconSize::Small)
+                            .tooltip("Git Branch")
+                            .action("Vcs.Branches"),
+                    )
+                    .child(
+                        gpui_kit::canvas(
+                            move |widget, _, _| bounds.set(Some(widget)),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .into_any_element(),
+            );
+        }
+        children
+    }
+
+    /// The main toolbar's right part: the Run widget, Search Everywhere and
+    /// Settings, after a flexible gap.
+    fn render_toolbar_end(&self, cx: &App) -> Vec<AnyElement> {
+        let mut children = vec![div().flex_1().into_any_element()];
+        if !self.project.home {
+            children.push(self.render_run_widget(cx).into_any_element());
+        }
+        children.push(
+            toolbar_slot(cx)
+                .child(
+                    ToolbarButton::icon("search-everywhere", icons::general::SEARCH)
+                        .action("SearchEverywhere"),
+                )
+                .into_any_element(),
+        );
+        children.push(
+            toolbar_slot(cx)
+                .child(
+                    ToolbarButton::icon("settings", icons::general::SETTINGS)
+                        .action("ShowSettings"),
+                )
+                .into_any_element(),
+        );
+        children
+    }
+
+    /// The expanded main menu bar (`IdeJMenuBar` in `ExpandableMenu`): the
+    /// group names, the open one selected with its popup under it.
+    /// Pressing a name opens its group, or closes the open one; while a
+    /// group is open, pointing at another opens that one.
+    fn render_main_menu_bar(&self, bar: &MainMenuBar, cx: &Context<Self>) -> impl IntoElement {
+        let tokens = *cx.ij_tokens().menu();
+        let toolbar = *cx.ij_tokens().main_toolbar();
+        let outer = tokens.bar_selection_outer_insets();
+        let open = bar.menu.as_ref().map(|(menu, _)| (bar.group, menu.clone()));
+        div()
+            .id("main-menu-bar")
+            .flex()
+            .flex_row()
+            .flex_none()
+            .h_full()
+            .pr(ij_px(tokens.bar_panel_right_padding(), cx))
+            .children(main_menu::main_menu_groups().enumerate().map(|(ix, name)| {
+                let selected = open.as_ref().is_some_and(|(group, _)| *group == ix);
+                let popup = open
+                    .as_ref()
+                    .filter(|(group, _)| *group == ix)
+                    .map(|(_, menu)| menu.clone());
+                div()
+                    .id(SharedString::from(format!("main-menu-group:{name}")))
+                    .test_support()
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .h_full()
+                    .pt(ij_px(outer.top, cx))
+                    .pb(ij_px(outer.bottom, cx))
+                    .role(gpui_kit::Role::MenuItem)
+                    .aria_label(name)
+                    .on_mouse_down(
+                        gpui_kit::MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            if this
+                                .main_menu
+                                .as_ref()
+                                .is_some_and(|bar| bar.group == ix && bar.menu.is_some())
+                            {
+                                this.close_main_menu(true, window, cx);
+                            } else {
+                                this.open_main_menu_group(ix, window, cx);
+                            }
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(move |this, _, window, cx| {
+                        let switch = this
+                            .main_menu
+                            .as_ref()
+                            .is_some_and(|bar| bar.menu.is_some() && bar.group != ix);
+                        if switch {
+                            this.open_main_menu_group(ix, window, cx);
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .h_full()
+                            .px(ij_px(tokens.bar_item_padding(), cx))
+                            .rounded(ij_theme::ij_radius(tokens.bar_selection_arc(), cx))
+                            .text_color(toolbar.foreground())
+                            .when(selected, |this| this.bg(toolbar.button_hover_background()))
+                            .child(name),
+                    )
+                    .when_some(popup, |this, menu| {
+                        // The popup opens under the group, one pixel below
+                        // the toolbar (`JMenu.getPopupMenuOrigin`).
+                        this.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .bottom(-ij_px(tokens.bar_popup_offset(), cx))
                                 .child(
-                                    gpui_kit::canvas(
-                                        move |widget, _, _| bounds.set(Some(widget)),
-                                        |_, _, _, _| {},
+                                    deferred(
+                                        anchored()
+                                            .snap_to_window()
+                                            .child(div().occlude().child(menu)),
                                     )
-                                    .absolute()
-                                    .size_full(),
+                                    .with_priority(1),
                                 ),
                         )
                     })
-                    .child(div().flex_1())
-                    .when(!self.project.home, |this| {
-                        this.child(self.render_run_widget(cx))
-                    })
-                    .child(
-                        slot(cx).child(
-                            ToolbarButton::icon("search-everywhere", icons::general::SEARCH)
-                                .action("SearchEverywhere"),
-                        ),
-                    )
-                    .child(
-                        slot(cx).child(
-                            ToolbarButton::icon("settings", icons::general::SETTINGS)
-                                .action("ShowSettings"),
-                        ),
-                    ),
-            )
-            .child(FrameButtonRow::new(self.frame_buttons.clone()))
+            }))
     }
 
     /// The Run widget (`RedesignedRunWidget`): the run configuration
@@ -1631,20 +1858,6 @@ impl Workspace {
     fn render_overlays(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let mut overlays = Vec::new();
         let toolbar = *cx.ij_tokens().main_toolbar();
-        if let Some((menu, _)) = &self.main_menu {
-            let x = toolbar.product_icon_inset()
-                + toolbar.product_icon_size()
-                + toolbar.product_icon_gap();
-            overlays.push(
-                deferred(
-                    anchored()
-                        .position(point(ij_px(x, cx), ij_px(toolbar.height(), cx)))
-                        .snap_to_window()
-                        .child(div().occlude().child(menu.clone())),
-                )
-                .into_any_element(),
-            );
-        }
         if let Some(search) = &self.search {
             overlays.push(
                 deferred(

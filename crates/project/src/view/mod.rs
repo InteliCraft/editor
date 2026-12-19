@@ -8,14 +8,14 @@ use std::sync::Arc;
 
 use actions::{ActionRegistry, GroupItem, RunAction};
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Action as _, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, SharedString, Subscription, Window, div,
+    IntoElement, MouseButton, SharedString, Subscription, Window, div,
 };
-use ij_assets::icons;
-use ij_ui::{ActionButton, LazyTree, ToolWindowHeader, TreeEvent, TreeState};
+use ij_assets::{IconKey, icons};
+use ij_ui::{ActionButton, IjMenu, LazyTree, MenuItem, ToolWindowHeader, TreeEvent, TreeState};
 
 pub use tree::{ProjectNode, ProjectTree, location_text};
 
@@ -627,14 +627,7 @@ impl ProjectView {
             .menu_with_disabled("Group Tabs…", run("ProjectView.GroupTabs"), true)
     }
 
-    fn context_menu(
-        menu: PopupMenu,
-        focus: FocusHandle,
-        editable: bool,
-        window: &mut Window,
-        cx: &mut Context<PopupMenu>,
-    ) -> PopupMenu {
-        let run = |id: &'static str| RunAction::new(id).boxed_clone();
+    fn context_menu(menu: IjMenu, editable: bool, cx: &mut Context<IjMenu>) -> IjMenu {
         // The menu's own items, with plugin actions added to
         // `ProjectViewPopupMenu` merged in by their anchors.
         let own = vec![
@@ -643,9 +636,12 @@ impl ProjectView {
             PopupEntry::Action("CopyPaths", "Copy Absolute Path", false),
             PopupEntry::Separator,
             PopupEntry::Action("RenameElement", "Rename…", !editable),
+            PopupEntry::Separator,
             PopupEntry::Action("$Delete", "Delete…", !editable),
             PopupEntry::Separator,
             PopupEntry::OpenIn,
+            PopupEntry::Separator,
+            PopupEntry::Action("Synchronize", "Reload from Disk", false),
         ];
         let items = match cx.try_global::<ActionRegistry>() {
             Some(registry) => {
@@ -656,37 +652,57 @@ impl ProjectView {
             }
             None => own.into_iter().map(GroupItem::Own).collect(),
         };
-        let mut menu = menu.action_context(focus);
+        let mut menu = menu;
         for item in items {
             menu = match item {
                 GroupItem::Own(PopupEntry::New) => {
-                    menu.submenu("New", window, cx, move |menu, _, _| {
-                        menu.menu("File", run("NewFile"))
-                            .menu("Directory", run("NewDir"))
+                    menu.submenu("New", None, !editable, |menu, _, cx| {
+                        menu.item(
+                            MenuItem::run_action("NewFile", "File", cx)
+                                .icon(IconKey::from_name("fileTypes/text")),
+                        )
+                        .item(
+                            MenuItem::run_action("NewDir", "Directory", cx)
+                                .icon(IconKey::from_name("nodes/folder")),
+                        )
                     })
                 }
                 GroupItem::Own(PopupEntry::OpenIn) => {
-                    menu.submenu("Open In", window, cx, move |menu, _, _| {
-                        menu.menu("Files", run("RevealIn"))
-                            .menu("Terminal", run("Terminal.OpenInTerminal"))
+                    menu.submenu("Open In", None, !editable, |menu, _, cx| {
+                        menu.item(MenuItem::run_action("RevealIn", "Files", cx))
+                            .item(MenuItem::run_action(
+                                "Terminal.OpenInTerminal",
+                                "Terminal",
+                                cx,
+                            ))
                     })
                 }
                 GroupItem::Own(PopupEntry::Separator) => menu.separator(),
-                GroupItem::Own(PopupEntry::Action(id, text, disabled)) => {
-                    menu.menu_with_disabled(text, run(id), disabled)
-                }
+                GroupItem::Own(PopupEntry::Action(id, text, disabled)) => menu.item(
+                    MenuItem::run_action(id, text, cx)
+                        .icon(popup_icon(id))
+                        .disabled(disabled),
+                ),
                 GroupItem::Added(id) => {
                     let text = cx
                         .try_global::<ActionRegistry>()
                         .and_then(|registry| registry.spec(id.as_str()))
                         .map(|spec| spec.text().clone())
                         .unwrap_or_else(|| id.as_shared().clone());
-                    menu.menu(text, RunAction::new(id).boxed_clone())
+                    menu.item(MenuItem::run_action(id.as_str(), text, cx))
                 }
             };
         }
         menu
     }
+}
+
+/// The icon IntelliJ shows for a Project view context menu action.
+fn popup_icon(id: &str) -> Option<IconKey> {
+    IconKey::from_name(match id {
+        "Synchronize" => "general/refresh",
+        _ => return None,
+    })
 }
 
 impl Render for ProjectView {
@@ -710,11 +726,16 @@ impl Render for ProjectView {
                     .flex_1()
                     .min_h_0()
                     .child(LazyTree::new(&self.tree))
-                    .context_menu(move |menu, window, cx| {
+                    .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                         let editable = view
                             .upgrade()
                             .is_some_and(|view| !view.read(cx).selected_entries(cx).is_empty());
-                        Self::context_menu(menu, menu_focus.clone(), editable, window, cx)
+                        // The menu acts on the tree, focused as the click
+                        // selects a row.
+                        menu_focus.focus(window, cx);
+                        ij_ui::open_context_menu(event.position, window, cx, move |menu, _, cx| {
+                            Self::context_menu(menu, editable, cx)
+                        });
                     }),
             )
     }

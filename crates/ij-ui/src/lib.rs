@@ -17,6 +17,7 @@
 //! | [`ListRow`], [`TreeRow`], [`RowTextStyle`] | List and tree rows and their text styles. |
 //! | [`LazyTree`], [`TreeState`], [`TreeDelegate`] | A virtualized tree with lazily loaded children. |
 //! | [`JbPopup`], [`PopupList`], [`PopupListRow`] | Popup surfaces and their rows. |
+//! | [`IjMenu`], [`MenuItem`], [`open_context_menu`] | Swing popup menus: the main menu's and context menus. |
 //! | [`open_anchored_popup`] | A lightweight popup at a point of the window. |
 //! | [`SearchField`] | A search text field around a gpui-kit `Input`. |
 //! | [`Separator`] | A horizontal or vertical line. |
@@ -24,7 +25,7 @@
 //! | [`IjTooltip`] | A help tooltip with an optional shortcut. |
 //!
 //! Call [`init`] once after `gpui_kit::init`, `ij_theme::init` and
-//! `actions::init`: it binds the tree's keys.
+//! `actions::init`: it binds the tree's and the menus' keys.
 //!
 //! # Static states
 //!
@@ -41,6 +42,7 @@ mod link_label;
 mod menu;
 mod overlay;
 mod popup;
+mod popup_menu;
 mod row;
 mod search_field;
 mod separator;
@@ -60,6 +62,10 @@ pub use island::{Island, IslandKind, IslandsFrame, island_insets};
 pub use link_label::LinkLabel;
 pub use overlay::open_anchored_popup;
 pub use popup::{JbPopup, PopupList, PopupListRow};
+pub use popup_menu::{
+    IjMenu, MenuBarStep, MenuItem, MenuKind, MenuLayer, is_context_menu_open, open_context_menu,
+    open_context_menu_entity,
+};
 pub use row::{ListRow, RowTextStyle, TreeRow};
 pub use search_field::SearchField;
 pub use separator::Separator;
@@ -71,7 +77,9 @@ pub use toolbar_button::ToolbarButton;
 pub use tooltip::IjTooltip;
 pub use tree::{LazyTree, TreeDelegate, TreeEvent, TreeNode, TreeState};
 
-/// Binds the keys of [`LazyTree`].
+/// Binds the keys of [`LazyTree`] and [`IjMenu`] and installs the context
+/// menu layer for windows opened from now on.
 pub fn init(cx: &mut gpui_kit::App) {
     tree::init(cx);
+    popup_menu::init(cx);
 }

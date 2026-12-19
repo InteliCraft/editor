@@ -1681,6 +1681,8 @@ mod find;
 pub use find::FindTokens;
 mod plugins;
 pub use plugins::PluginsTokens;
+mod menu;
+pub use menu::MenuTokens;
 
 /// Every token group of one theme at one density.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1697,6 +1699,7 @@ pub struct IjTokens {
     list: RowTokens,
     tree: RowTokens,
     popup: PopupTokens,
+    menu: MenuTokens,
     button: ButtonTokens,
     component: ComponentTokens,
     text: TextTokens,
@@ -1755,6 +1758,9 @@ impl IjTokens {
         let tool_window = source.tool_window();
         let main_window = source.main_window();
         let main_toolbar = source.main_toolbar();
+        let popup = source.popup();
+        let list = source.list();
+        let menu = source.menu(&popup, &list);
         Self {
             density,
             dark: theme.is_dark(),
@@ -1765,9 +1771,10 @@ impl IjTokens {
             editor_tabs: source.editor_tabs(&main_toolbar),
             island: source.island(&main_window),
             status_bar: source.status_bar(),
-            list: source.list(),
+            list,
             tree: source.tree(),
-            popup: source.popup(),
+            popup,
+            menu,
             button: source.button(),
             component: source.component(),
             text: source.text(),
@@ -1829,6 +1836,8 @@ impl IjTokens {
         tree: RowTokens,
         /// Popups.
         popup: PopupTokens,
+        /// The main menu bar and popup menus.
+        menu: MenuTokens,
         /// Push buttons.
         button: ButtonTokens,
         /// Shared control geometry and focus colors.

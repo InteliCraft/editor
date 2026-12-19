@@ -17,8 +17,6 @@ use gpui_kit::base::input::{
     TextDecorationCollection, ToggleCodeActions, Undo,
 };
 use gpui_kit::component::Theme;
-use gpui_kit::component::input::default_context_menu;
-use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Bounds, Context, Edges, Entity, EventEmitter, FocusHandle, Focusable,
@@ -363,21 +361,17 @@ impl FileEditor {
                 // Plugin actions added to `EditorPopupMenu`: "first" ones
                 // above the built-in items, the rest below them.
                 let (first, rest) = plugin_menu_items(actions::EDITOR_POPUP_MENU, cx);
-                let mut menu = NativeMenu::new();
-                for (text, action) in first {
-                    menu = menu.menu(text, action);
-                }
-                if !menu.is_empty() {
+                ij_ui::open_context_menu(position, window, cx, move |mut menu, _, cx| {
+                    for (text, action) in first {
+                        menu = menu.item(ij_ui::MenuItem::new(text).action(action));
+                    }
+                    menu = editor_popup_menu(menu.separator(), capabilities, cx);
                     menu = menu.separator();
-                }
-                let mut menu = default_context_menu(menu, capabilities);
-                if !rest.is_empty() {
-                    menu = menu.separator();
-                }
-                for (text, action) in rest {
-                    menu = menu.menu(text, action);
-                }
-                menu.show(position, window, cx);
+                    for (text, action) in rest {
+                        menu = menu.item(ij_ui::MenuItem::new(text).action(action));
+                    }
+                    menu
+                });
             }));
             state
         });
@@ -1996,6 +1990,74 @@ impl Render for FileEditor {
                 this.child(self.render_inspection_widget(cx))
             })
     }
+}
+
+/// The editor's own context menu items (`EditorPopupMenu` with the
+/// groups the platform adds to it): Show Context Actions, the clipboard
+/// (Cut and Copy only over a selection, as IntelliJ hides them without
+/// one), navigation, refactoring.
+fn editor_popup_menu(
+    menu: ij_ui::IjMenu,
+    capabilities: gpui_kit::base::input::InputContextMenuCapabilities,
+    cx: &App,
+) -> ij_ui::IjMenu {
+    use ij_ui::MenuItem as Item;
+    let editable = capabilities.is_editable();
+    let copyable = capabilities.is_copyable() && capabilities.has_selection();
+    let icon = |name: &str| IconKey::from_name(name);
+    let mut menu = menu
+        .item(
+            Item::run_action("ShowIntentionActions", "Show Context Actions", cx)
+                .icon(icon("codeInsight/intentionBulbGrey"))
+                .disabled(!editable),
+        )
+        .separator();
+    if copyable {
+        menu = menu
+            .item(
+                Item::run_action("$Cut", "Cut", cx)
+                    .icon(icon("general/cut"))
+                    .disabled(!editable),
+            )
+            .item(Item::run_action("$Copy", "Copy", cx).icon(icon("general/copy")));
+    }
+    let menu = menu
+        .item(
+            Item::run_action("$Paste", "Paste", cx)
+                .icon(icon("general/paste"))
+                .disabled(!editable),
+        )
+        .separator();
+    let navigation = capabilities.has_definition();
+    menu.submenu("Go To", None, false, move |menu, _, cx| {
+        menu.item(
+            Item::run_action("GotoDeclaration", "Declaration or Usages", cx).disabled(!navigation),
+        )
+        .item(Item::run_action(
+            "GotoImplementation",
+            "Implementation(s)",
+            cx,
+        ))
+        .item(Item::run_action(
+            "GotoTypeDeclaration",
+            "Type Declaration",
+            cx,
+        ))
+        .item(Item::run_action("GotoSuperMethod", "Super Method", cx))
+    })
+    .item(Item::run_action("FindUsages", "Find Usages", cx))
+    .separator()
+    .item(Item::run_action("RenameElement", "Rename…", cx).disabled(!editable))
+    .submenu("Refactor", None, !editable, |menu, _, cx| {
+        menu.item(Item::run_action(
+            "Refactorings.QuickListPopupAction",
+            "Refactor This…",
+            cx,
+        ))
+        .separator()
+        .item(Item::run_action("RenameElement", "Rename…", cx))
+    })
+    .item(Item::run_action("ReformatCode", "Reformat Code", cx).disabled(!editable))
 }
 
 /// A menu item: its text and the action it dispatches.

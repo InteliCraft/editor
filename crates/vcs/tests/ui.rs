@@ -378,7 +378,11 @@ async fn vcs_branches_in_the_main_menu_opens_the_branch_popup(cx: &mut TestAppCo
     win(cx, opened.window, |window, cx| {
         window.render_frame(cx);
         window.click("main-menu", cx);
-        let group = window.find_by_label("VCS").bounds().center();
+        let group = window
+            .within("main-menu-bar")
+            .find_by_label("Git")
+            .bounds()
+            .center();
         window.pointer_move(group, None, cx);
     });
     cx.run_until_parked();

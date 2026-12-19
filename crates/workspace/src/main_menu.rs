@@ -1,12 +1,14 @@
 //! The main menu: IntelliJ's top-level groups with a default set of
-//! actions, registered as [`ActionSpec`]s and shown from the hamburger
-//! button as a popup menu.
+//! actions, registered as [`ActionSpec`]s. The hamburger button expands
+//! them into a menu bar in the main toolbar (`ExpandableMenu`), each group
+//! a popup menu under its name.
 
 use std::rc::Rc;
 
-use actions::{ActionId, ActionRegistry, ActionSpec, GroupItem, RunAction};
-use gpui_kit::component::menu::PopupMenu;
+use actions::{ActionId, ActionRegistry, ActionSpec, GroupItem};
 use gpui_kit::{App, Context, KeyContext, SharedString, Window};
+use ij_assets::IconKey;
+use ij_ui::{IjMenu, MenuItem};
 
 /// One entry of a main menu group.
 #[derive(Clone, Copy)]
@@ -58,12 +60,20 @@ const FIND_USAGES_MENU: &[Entry] = &[
     ),
 ];
 
+/// File › New (`NewGroup` in PlatformActions.xml).
+const NEW_MENU: &[Entry] = &[
+    Action("NewProject", "Project…"),
+    Separator,
+    Action("NewFile", "File"),
+    Action("NewDir", "Directory"),
+];
+
 /// The groups and their default actions, with IntelliJ's ids and texts.
 const GROUPS: &[(&str, &[Entry])] = &[
     (
         "File",
         &[
-            Action("NewProject", "New Project…"),
+            Submenu("New", NEW_MENU),
             Action("OpenFile", "Open…"),
             Action("CloseProject", "Close Project"),
             Separator,
@@ -195,7 +205,8 @@ const GROUPS: &[(&str, &[Entry])] = &[
         ],
     ),
     (
-        "VCS",
+        // IntelliJ names the group after the project's VCS.
+        "Git",
         &[
             Action("CheckinProject", "Commit…"),
             Action("Vcs.Push", "Push…"),
@@ -317,66 +328,96 @@ impl MenuTarget {
     }
 }
 
-/// Adds the item for `id`, greyed out and inert when it is not enabled, as
-/// IntelliJ shows actions whose `update` disables them.
-fn action_item(
-    menu: PopupMenu,
-    id: impl Into<ActionId>,
-    text: SharedString,
-    target: &MenuTarget,
-    cx: &App,
-) -> PopupMenu {
-    let id = id.into();
-    let disabled = !target.is_enabled(id.as_str(), cx);
-    menu.menu_with_disabled(text, Box::new(RunAction::new(id)), disabled)
+/// The icon IntelliJ shows for a main menu action (`AllIcons` in
+/// PlatformActions.xml), by the action's id.
+fn action_icon(id: &str) -> Option<IconKey> {
+    let name = match id {
+        "OpenFile" => "general/open",
+        "ShowSettings" => "general/settings",
+        "ShowProjectStructureSettings" => "general/projectStructure",
+        "SaveAll" => "general/save",
+        "Synchronize" => "general/refresh",
+        "NewFile" => "fileTypes/text",
+        "NewDir" => "nodes/folder",
+        "$Undo" => "general/undo",
+        "$Redo" => "general/redo",
+        "$Cut" => "general/cut",
+        "$Copy" => "general/copy",
+        "$Paste" => "general/paste",
+        "$Delete" => "general/delete",
+        "Find" | "FindInPath" => "actions/find",
+        "Replace" | "ReplaceInPath" => "general/replace",
+        "Back" => "general/chevronLeft",
+        "Forward" => "general/chevronRight",
+        "Run" => "run/run",
+        "Debug" => "run/debug",
+        "Stop" => "run/stop",
+        "Vcs.Push" => "vcs/push",
+        "Vcs.UpdateProject" => "vcs/update",
+        "Git.Fetch" => "vcs/fetch",
+        "Vcs.ShowTabbedFileHistory" => "general/history",
+        "ChangesView.Rollback" => "general/rollback",
+        "CheckinProject" => "actions/commit",
+        "SplitVertically" => "general/splitVertically",
+        "SplitHorizontally" => "general/splitHorizontally",
+        "Exit" => "general/exit",
+        "HelpTopics" => "general/help",
+        _ => return None,
+    };
+    IconKey::from_name(name)
 }
 
-/// Fills the hamburger popup: one submenu per group. Items dispatch
-/// [`RunAction`], so their shortcuts come from the active keymap; items no
-/// handler and no view on `target`'s focus path can run are disabled.
-/// `tool_windows` adds the tool window activations to the View group.
-pub(crate) fn build_menu(
-    menu: PopupMenu,
-    tool_windows: Vec<(ActionId, SharedString)>,
-    target: MenuTarget,
+/// The item for `id`, greyed out and inert when it is not enabled, as
+/// IntelliJ shows actions whose `update` disables them.
+fn action_item(id: &str, text: SharedString, target: &MenuTarget, cx: &App) -> MenuItem {
+    MenuItem::run_action(id, text, cx)
+        .icon(action_icon(id))
+        .disabled(!target.is_enabled(id, cx))
+}
+
+/// Fills the popup of the main menu group `group` (an index into
+/// [`main_menu_groups`]). Items dispatch [`actions::RunAction`], so their shortcuts
+/// come from the active keymap; items no handler and no view on
+/// `target`'s focus path can run are disabled. `tool_windows` adds the
+/// tool window activations to the View group.
+pub(crate) fn build_group(
+    group: usize,
+    menu: IjMenu,
+    tool_windows: &[(ActionId, SharedString)],
+    target: &MenuTarget,
     window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
+    cx: &mut Context<IjMenu>,
+) -> IjMenu {
+    let Some((name, entries)) = GROUPS.get(group) else {
+        return menu;
+    };
     let mut menu = menu;
-    for (name, entries) in GROUPS {
-        let tool_windows = tool_windows.clone();
-        let target = target.clone();
-        let entries: &'static [Entry] = entries;
-        let is_view = *name == "View";
-        let is_tools = *name == "Tools";
-        menu = menu.submenu(*name, window, cx, move |mut submenu, window, cx| {
-            if is_view && !tool_windows.is_empty() {
-                for (id, title) in &tool_windows {
-                    submenu = action_item(submenu, id.clone(), title.clone(), &target, cx);
-                }
-                submenu = submenu.separator();
+    if *name == "View" && !tool_windows.is_empty() {
+        for (id, title) in tool_windows {
+            menu = menu.item(action_item(id.as_str(), title.clone(), target, cx));
+        }
+        menu = menu.separator();
+    }
+    // Plugins add actions to Tools (`ToolsMenu`) at runtime.
+    let registry = cx
+        .try_global::<ActionRegistry>()
+        .filter(|_| *name == "Tools");
+    let items = if let Some(registry) = registry {
+        registry.arrange_group(actions::TOOLS_MENU, entries.to_vec(), |entry| match entry {
+            Action(id, _) => Some(*id),
+            Submenu(..) | Separator => None,
+        })
+    } else {
+        entries.iter().copied().map(GroupItem::Own).collect()
+    };
+    for item in items {
+        menu = match item {
+            GroupItem::Own(entry) => add_entry(menu, entry, target, window, cx),
+            GroupItem::Added(id) => {
+                let text = action_text(id.as_str(), cx);
+                menu.item(action_item(id.as_str(), text, target, cx))
             }
-            // Plugins add actions to Tools (`ToolsMenu`) at runtime.
-            let registry = cx.try_global::<ActionRegistry>().filter(|_| is_tools);
-            let items = if let Some(registry) = registry {
-                registry.arrange_group(actions::TOOLS_MENU, entries.to_vec(), |entry| match entry {
-                    Action(id, _) => Some(*id),
-                    Submenu(..) | Separator => None,
-                })
-            } else {
-                entries.iter().copied().map(GroupItem::Own).collect()
-            };
-            for item in items {
-                submenu = match item {
-                    GroupItem::Own(entry) => add_entry(submenu, entry, &target, window, cx),
-                    GroupItem::Added(id) => {
-                        let text = action_text(id.as_str(), cx);
-                        action_item(submenu, id, text, &target, cx)
-                    }
-                };
-            }
-            submenu
-        });
+        };
     }
     menu
 }
@@ -384,18 +425,18 @@ pub(crate) fn build_menu(
 /// Adds one of the menu's own entries to `menu`: an action item, a
 /// separator, or a nested submenu filled the same way.
 fn add_entry(
-    menu: PopupMenu,
+    menu: IjMenu,
     entry: Entry,
     target: &MenuTarget,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
+    _: &mut Window,
+    cx: &mut Context<IjMenu>,
+) -> IjMenu {
     match entry {
-        Action(id, _) => action_item(menu, id, action_text(id, cx), target, cx),
+        Action(id, text) => menu.item(action_item(id, text.into(), target, cx)),
         Separator => menu.separator(),
         Submenu(name, entries) => {
             let target = target.clone();
-            menu.submenu(name, window, cx, move |mut submenu, window, cx| {
+            menu.submenu(name, None, false, move |mut submenu, window, cx| {
                 for entry in entries {
                     submenu = add_entry(submenu, *entry, &target, window, cx);
                 }

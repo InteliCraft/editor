@@ -4,8 +4,9 @@
 //! - `recent-files`: Recent Files (Ctrl+E) with both files of the fixture;
 //! - `editor-context-menu`: the editor's context menu, right-clicked in
 //!   `store.rs`;
-//! - `project-context-menu`: the Project view's context menu on `src`;
-//! - `main-menu`: the hamburger's main menu with File open;
+//! - `project-context-menu`: the Project view's context menu on `store.rs`;
+//! - `main-menu`: the main menu bar expanded from the hamburger, File ›
+//!   New open;
 //! - `run-configurations`: the Run widget's configuration chooser;
 //! - `edit-configurations`: the Run/Debug Configurations dialog;
 //! - `breakpoints-dialog`: the Breakpoints dialog over three breakpoints;
@@ -126,15 +127,15 @@ pub fn after_editor_context_menu(window: &mut Window, cx: &mut App) {
 }
 
 pub fn after_project_context_menu(window: &mut Window, cx: &mut App) {
-    click(window, cx, point(px(122.), px(149.)), MouseButton::Right);
+    click(window, cx, point(px(150.), px(197.)), MouseButton::Right);
 }
 
-/// Opens the main menu, then rests the pointer on File so its submenu
-/// opens.
+/// Expands the main menu bar from the hamburger (File opens), then rests
+/// the pointer on File › New so its submenu opens.
 pub fn after_main_menu(window: &mut Window, cx: &mut App) {
     click(window, cx, point(px(60.), px(20.)), MouseButton::Left);
     window.draw(cx).clear(cx);
-    hover(window, cx, point(px(80.), px(52.)));
+    hover(window, cx, point(px(80.), px(60.)));
 }
 
 pub fn build_run_configurations(window: &mut Window, cx: &mut App) -> AnyView {

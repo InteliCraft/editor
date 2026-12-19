@@ -334,7 +334,7 @@ themes = ["dark", "light"]
 
 [[scene]]
 name = "project-context-menu"
-# The Project view's context menu on the src folder.
+# The Project view's context menu on store.rs.
 size = "1280x800"
 themes = ["dark", "light"]
 
