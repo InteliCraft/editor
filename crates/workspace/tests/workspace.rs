@@ -510,6 +510,56 @@ async fn a_main_menu_item_a_focused_view_handles_is_enabled(cx: &mut TestAppCont
     assert_ne!(item.disabled(), Some(true));
 }
 
+/// Opens the submenu labelled `label` of an open menu by hovering its row.
+fn open_submenu(cx: &mut TestAppContext, handle: AnyWindowHandle, label: &str) {
+    win(cx, handle, |window, cx| {
+        let row = window.find_by_label(label).bounds().center();
+        window.pointer_move(row, None, cx);
+    });
+    cx.run_until_parked();
+    win(cx, handle, |window, cx| window.render_frame(cx));
+}
+
+#[gpui_kit::test]
+async fn edit_menu_has_find_and_find_usages_submenus(cx: &mut TestAppContext) {
+    setup(cx);
+    let ran = Rc::new(RefCell::new(Vec::<String>::new()));
+    cx.update(|cx| {
+        // A focused editor handles the usages actions; the workspace root
+        // stands in for it here.
+        ActionRegistry::global_mut(cx).handle_in_view("Workspace", ["ShowUsages"]);
+        let ran = ran.clone();
+        cx.on_action(move |action: &actions::RunAction, _| {
+            ran.borrow_mut().push(action.id().to_string());
+        });
+    });
+    let (handle, _workspace) = open(cx, None).await;
+    open_menu_group(cx, handle, "Edit");
+
+    open_submenu(cx, handle, "Find");
+    let next = win(cx, handle, |window, _| {
+        window.find_by_label("Find Next / Move to Next Occurrence")
+    });
+    assert_eq!(next.disabled(), Some(true), "no handler: disabled");
+    win(cx, handle, |window, _| {
+        window.find_by_label("Replace in Files…")
+    });
+
+    open_submenu(cx, handle, "Find Usages");
+    let show = win(cx, handle, |window, _| window.find_by_label("Show Usages"));
+    assert_ne!(show.disabled(), Some(true));
+    let highlight = win(cx, handle, |window, _| {
+        window.find_by_label("Highlight Usages in File")
+    });
+    assert_eq!(highlight.disabled(), Some(true));
+    win(cx, handle, |window, _| {
+        window.find_by_label("Find Usages Settings…")
+    });
+
+    click_menu_item(cx, handle, "Show Usages");
+    assert_eq!(*ran.borrow(), ["ShowUsages"]);
+}
+
 fn win<R>(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,

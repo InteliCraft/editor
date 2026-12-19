@@ -12,10 +12,51 @@ use gpui_kit::{App, Context, KeyContext, SharedString, Window};
 #[derive(Clone, Copy)]
 enum Entry {
     Action(&'static str, &'static str),
+    /// A nested popup group (`popup="true"`), by its text and entries.
+    Submenu(&'static str, &'static [Entry]),
     Separator,
 }
 
-use Entry::{Action, Separator};
+use Entry::{Action, Separator, Submenu};
+
+/// Edit › Find (`FindMenuGroup` in PlatformActions.xml).
+const FIND_MENU: &[Entry] = &[
+    Action("Find", "Find…"),
+    Action("Replace", "Replace…"),
+    Action("FindNext", "Find Next / Move to Next Occurrence"),
+    Action(
+        "FindPrevious",
+        "Find Previous / Move to Previous Occurrence",
+    ),
+    Action("SelectAllOccurrences", "Select All Occurrences"),
+    Action("SelectNextOccurrence", "Add Selection for Next Occurrence"),
+    Action("UnselectPreviousOccurrence", "Unselect Occurrence"),
+    Separator,
+    Action("FindWordAtCaret", "Next Occurrence of the Word at Caret"),
+    Action(
+        "FindPrevWordAtCaret",
+        "Previous Occurrence of the Word at Caret",
+    ),
+    Separator,
+    Action("FindInPath", "Find in Files…"),
+    Action("ReplaceInPath", "Replace in Files…"),
+];
+
+/// Edit › Find Usages (`FindUsagesMenuGroup`, added after the Find group
+/// by LangActions.xml).
+const FIND_USAGES_MENU: &[Entry] = &[
+    Action("FindUsages", "Find Usages"),
+    Action("ShowSettingsAndFindUsages", "Find Usages Settings…"),
+    Action("ShowUsages", "Show Usages"),
+    Separator,
+    Action("FindUsagesInFile", "Find Usages in File"),
+    Action("HighlightUsagesInFile", "Highlight Usages in File"),
+    Action("GotoNextElementUnderCaretUsage", "Next Highlighted Usage"),
+    Action(
+        "GotoPrevElementUnderCaretUsage",
+        "Previous Highlighted Usage",
+    ),
+];
 
 /// The groups and their default actions, with IntelliJ's ids and texts.
 const GROUPS: &[(&str, &[Entry])] = &[
@@ -47,12 +88,12 @@ const GROUPS: &[(&str, &[Entry])] = &[
             Action("$Paste", "Paste"),
             Action("$Delete", "Delete"),
             Separator,
-            Action("Find", "Find…"),
-            Action("Replace", "Replace…"),
-            Action("FindInPath", "Find in Files…"),
-            Action("ReplaceInPath", "Replace in Files…"),
+            Submenu("Find", FIND_MENU),
+            Submenu("Find Usages", FIND_USAGES_MENU),
             Separator,
             Action("$SelectAll", "Select All"),
+            Separator,
+            Action("EditorJoinLines", "Join Lines"),
             Action("EditorDuplicate", "Duplicate Line or Selection"),
         ],
     ),
@@ -205,34 +246,41 @@ pub fn main_menu_groups() -> impl Iterator<Item = &'static str> {
     GROUPS.iter().map(|(name, _)| *name)
 }
 
-/// The action ids of a group, in menu order.
+/// The actions of `entries` and their submenus, in menu order, with their
+/// default texts.
+fn flatten(entries: &'static [Entry], out: &mut Vec<(&'static str, &'static str)>) {
+    for entry in entries {
+        match entry {
+            Action(id, text) => out.push((id, text)),
+            Submenu(_, entries) => flatten(entries, out),
+            Separator => {}
+        }
+    }
+}
+
+/// The action ids of a group and its submenus, in menu order.
 pub fn main_menu_actions(group: &str) -> Vec<ActionId> {
-    GROUPS
-        .iter()
-        .find(|(name, _)| *name == group)
-        .map(|(_, entries)| {
-            entries
-                .iter()
-                .filter_map(|entry| match entry {
-                    Action(id, _) => Some(ActionId::from(*id)),
-                    Separator => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    let mut actions = Vec::new();
+    if let Some((_, entries)) = GROUPS.iter().find(|(name, _)| *name == group) {
+        flatten(entries, &mut actions);
+    }
+    actions
+        .into_iter()
+        .map(|(id, _)| ActionId::from(id))
+        .collect()
 }
 
 /// Registers a spec for every main menu action that has none yet, so a
 /// feature that registered a richer spec keeps it.
 pub(crate) fn register_specs(cx: &mut App) {
     let registry = ActionRegistry::global_mut(cx);
+    let mut actions = Vec::new();
     for (_, entries) in GROUPS {
-        for entry in *entries {
-            if let Action(id, text) = entry
-                && registry.spec(id).is_none()
-            {
-                registry.register(ActionSpec::new(*id, *text));
-            }
+        flatten(entries, &mut actions);
+    }
+    for (id, text) in actions {
+        if registry.spec(id).is_none() {
+            registry.register(ActionSpec::new(id, text));
         }
     }
 }
@@ -301,7 +349,7 @@ pub(crate) fn build_menu(
         let entries: &'static [Entry] = entries;
         let is_view = *name == "View";
         let is_tools = *name == "Tools";
-        menu = menu.submenu(*name, window, cx, move |mut submenu, _, cx| {
+        menu = menu.submenu(*name, window, cx, move |mut submenu, window, cx| {
             if is_view && !tool_windows.is_empty() {
                 for (id, title) in &tool_windows {
                     submenu = action_item(submenu, id.clone(), title.clone(), &target, cx);
@@ -313,17 +361,14 @@ pub(crate) fn build_menu(
             let items = if let Some(registry) = registry {
                 registry.arrange_group(actions::TOOLS_MENU, entries.to_vec(), |entry| match entry {
                     Action(id, _) => Some(*id),
-                    Separator => None,
+                    Submenu(..) | Separator => None,
                 })
             } else {
                 entries.iter().copied().map(GroupItem::Own).collect()
             };
             for item in items {
                 submenu = match item {
-                    GroupItem::Own(Action(id, _)) => {
-                        action_item(submenu, id, action_text(id, cx), &target, cx)
-                    }
-                    GroupItem::Own(Separator) => submenu.separator(),
+                    GroupItem::Own(entry) => add_entry(submenu, entry, &target, window, cx),
                     GroupItem::Added(id) => {
                         let text = action_text(id.as_str(), cx);
                         action_item(submenu, id, text, &target, cx)
@@ -334,4 +379,28 @@ pub(crate) fn build_menu(
         });
     }
     menu
+}
+
+/// Adds one of the menu's own entries to `menu`: an action item, a
+/// separator, or a nested submenu filled the same way.
+fn add_entry(
+    menu: PopupMenu,
+    entry: Entry,
+    target: &MenuTarget,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    match entry {
+        Action(id, _) => action_item(menu, id, action_text(id, cx), target, cx),
+        Separator => menu.separator(),
+        Submenu(name, entries) => {
+            let target = target.clone();
+            menu.submenu(name, window, cx, move |mut submenu, window, cx| {
+                for entry in entries {
+                    submenu = add_entry(submenu, *entry, &target, window, cx);
+                }
+                submenu
+            })
+        }
+    }
 }
