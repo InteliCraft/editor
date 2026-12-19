@@ -9,7 +9,7 @@ use std::time::Duration;
 use actions::RunAction;
 use anyhow::{Context as _, Result, anyhow};
 use gpui_kit::base::input::{
-    Diagnostic, DiagnosticSeverity, Editor, EditorState, Escape, FoldPlaceholderRenderer,
+    Diagnostic, DiagnosticSeverity, Editor, EditorState, Enter, Escape, FoldPlaceholderRenderer,
     GutterColumn, GutterDecoration, GutterDecorationCollection, IndentInline, InputEditsEvent,
     InputEvent, InputHitArea, LineDecorationCollection, MoveHome, OverviewRulerDecoration,
     OverviewRulerDecorationCollection, OverviewRulerLane, RangeDecoration,
@@ -318,7 +318,7 @@ impl FileEditor {
         let syntax = SyntaxTree::default();
         let annotated = Rc::new(std::cell::Cell::new(false));
         let grammar = languages::grammar_for(language.as_ref()).to_owned();
-        let tab_size = cx.ij_tokens().code_editor().tab_size().max(1) as usize;
+        let tab_size = language_tab_size(language.as_ref(), cx);
         let options = crate::EditorOptions::get(cx);
         let soft_wrap = options.soft_wraps(path.as_deref());
         let state = cx.new(|cx| {
@@ -332,10 +332,7 @@ impl FileEditor {
                 .soft_wrap(soft_wrap)
                 .show_whitespaces(false)
                 .active_line_only_when_focused(false)
-                .tab_size(TabSize {
-                    tab_size,
-                    hard_tabs: false,
-                })
+                .tab_size(tab_size)
                 // From the text outward, as the New UI lays the gutter out
                 // (`EditorGutterLayout.createNewUILayout`): the VCS change
                 // markers in the last area before the text
@@ -537,6 +534,10 @@ impl FileEditor {
                 self.saved_text = self.state.read(cx).text().clone();
                 self.document = document;
                 self.load_state = LoadState::Loaded;
+                if self.language.is_none() && self.path.is_some() {
+                    // The first line may name the language.
+                    self.refresh_language(cx);
+                }
                 self.update_dirty(cx);
                 if let Some(position) = self.pending_position.take() {
                     self.navigate_to_position(position, cx);
@@ -591,12 +592,18 @@ impl FileEditor {
     /// after a plugin adds or removes a grammar: the text is highlighted
     /// with the grammar the file's language has now, or as plain text when
     /// it has none any more.
+    ///
+    /// A file no path pattern claims is matched by its first line too (a
+    /// language's first-line pattern, such as a shebang).
     pub fn refresh_language(&mut self, cx: &mut Context<Self>) {
-        let language = self
-            .path
-            .as_deref()
-            .and_then(|path| languages::language_for_path(path, cx));
+        let language = self.path.as_deref().and_then(|path| {
+            let state = self.state.read(cx);
+            let text = state.text();
+            let first_line = text.slice_line(0).to_string();
+            languages::language_for_file(path, &first_line, cx)
+        });
         let grammar = languages::grammar_for(language.as_ref()).to_owned();
+        let tab_size = language_tab_size(language.as_ref(), cx);
         self.language = language;
         // A plugin grammar registered again under the same name is a new
         // parser, so its files parse again too.
@@ -605,8 +612,22 @@ impl FileEditor {
             if reparse || state.language_name() != grammar.as_str() {
                 state.set_highlighter(grammar, cx);
             }
+            let current = state.indent_tab_size();
+            if (current.tab_size, current.hard_tabs) != (tab_size.tab_size, tab_size.hard_tabs) {
+                state.set_tab_size(tab_size, cx);
+            }
         });
         cx.notify();
+    }
+
+    /// The symbols of the file by its grammar's `outline.scm`, nested, as a
+    /// language server's document symbols: what Structure shows when no
+    /// language server gives symbols. `None` when the grammar has no
+    /// outline query.
+    pub fn outline_symbols(&self, cx: &App) -> Option<Vec<lsp_types::DocumentSymbol>> {
+        let items = self.syntax.outline()?;
+        let text = self.state.read(cx).text().clone();
+        Some(nest_outline(&items, &text))
     }
 
     /// Whether the file has finished loading.
@@ -648,6 +669,13 @@ impl FileEditor {
     /// The scopes around the caret, outermost first, for the breadcrumbs bar.
     pub fn breadcrumbs(&self, cx: &App) -> Vec<Breadcrumb> {
         self.syntax.breadcrumbs(self.state.read(cx).cursor())
+    }
+
+    /// The bracket at the caret and its partner, as the matched brace
+    /// highlight shows them: from the grammar's `brackets.scm`, else the
+    /// `()`, `[]` and `{}` of the tree.
+    pub fn matching_brackets(&self, cx: &App) -> Option<(Range<usize>, Range<usize>)> {
+        self.syntax.matching_brackets(self.state.read(cx).cursor())
     }
 
     /// The highlight capture names the file's grammar gives its text, by
@@ -1392,6 +1420,48 @@ impl FileEditor {
         cx.stop_propagation();
     }
 
+    /// Enter in a language whose grammar has an `indents.scm`: the new line
+    /// gets the indent the query gives, and Enter right before the closing
+    /// token of a block opened on the line puts that token on its own line.
+    /// Otherwise, and with a popup, a selection or several carets, the
+    /// engine handles Enter.
+    fn on_enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        // Enter in another input inside the editor (the find bar) is not
+        // the text's.
+        let busy = !state.focus_handle(cx).is_focused(window)
+            || state.completion_menu_state().open
+            || state.code_action_menu_state().open
+            || state.selections().len() > 1
+            || !state.selected_range().is_empty();
+        if busy {
+            cx.propagate();
+            return;
+        }
+        let offset = state.cursor();
+        let tab = state.indent_tab_size();
+        let unit = if tab.hard_tabs {
+            "\t".to_owned()
+        } else {
+            languages::indent_unit(self.language.as_ref(), tab.tab_size)
+        };
+        let Some((inserted, caret)) = self.syntax.newline_with_indent(offset, &unit) else {
+            cx.propagate();
+            return;
+        };
+        cx.stop_propagation();
+        let caret = offset + caret;
+        self.apply_text_edit(
+            TextEdit {
+                range: offset..offset,
+                text: inserted,
+                selection: caret..caret,
+            },
+            window,
+            cx,
+        );
+    }
+
     /// Escape also removes the highlights of Highlight Usages in File; it
     /// still reaches the engine.
     fn on_escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
@@ -2011,6 +2081,7 @@ impl Render for FileEditor {
             .map(|this| self.insight_key_handlers(this, cx))
             .capture_action(cx.listener(Self::on_escape))
             .capture_action(cx.listener(Self::on_home))
+            .capture_action(cx.listener(Self::on_enter))
             .on_action(cx.listener(Self::on_run_action))
             .child(Editor::new(&self.state).with_line_number_renderer(line_numbers))
             .children(self.render_indent_guides(metrics, cx))
@@ -2185,4 +2256,69 @@ fn modified_ranges(saved: &str, current: &str) -> Vec<Range<usize>> {
             offsets[lines.start.min(offsets.len() - 1)]..offsets[lines.end.min(offsets.len() - 1)]
         })
         .collect()
+}
+
+/// The engine's indent for `language`: its declared indent unit (a tab, or
+/// so many spaces), else the editor's tab size in spaces.
+fn language_tab_size(language: Option<&LanguageConfig>, cx: &App) -> TabSize {
+    let default = cx.ij_tokens().code_editor().tab_size().max(1) as usize;
+    match language.and_then(|language| language.indent_unit_text()) {
+        Some(unit) if unit.contains('\t') => TabSize {
+            tab_size: default,
+            hard_tabs: true,
+        },
+        Some(unit) if !unit.is_empty() => TabSize {
+            tab_size: unit.chars().count(),
+            hard_tabs: false,
+        },
+        _ => TabSize {
+            tab_size: default,
+            hard_tabs: false,
+        },
+    }
+}
+
+/// Nests outline items by their depth into document symbols.
+fn nest_outline(
+    items: &[crate::queries::OutlineItem],
+    text: &Rope,
+) -> Vec<lsp_types::DocumentSymbol> {
+    fn take(
+        items: &[crate::queries::OutlineItem],
+        index: &mut usize,
+        depth: usize,
+        text: &Rope,
+    ) -> Vec<lsp_types::DocumentSymbol> {
+        let mut out = Vec::new();
+        while let Some(item) = items.get(*index) {
+            if item.depth < depth {
+                break;
+            }
+            *index += 1;
+            let children = take(items, index, item.depth + 1, text);
+            let range = |range: &Range<usize>| {
+                lsp_types::Range::new(
+                    lang_lsp::bridge::offset_to_lsp_position(text, range.start),
+                    lang_lsp::bridge::offset_to_lsp_position(text, range.end),
+                )
+            };
+            #[allow(
+                deprecated,
+                reason = "`deprecated` is a required field of the LSP type"
+            )]
+            out.push(lsp_types::DocumentSymbol {
+                name: item.label.clone(),
+                detail: None,
+                kind: lsp_types::SymbolKind::OBJECT,
+                tags: None,
+                deprecated: None,
+                range: range(&item.range),
+                selection_range: range(&item.name_range),
+                children: (!children.is_empty()).then_some(children),
+            });
+        }
+        out
+    }
+    let mut index = 0;
+    take(items, &mut index, 0, text)
 }

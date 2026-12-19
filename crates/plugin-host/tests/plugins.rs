@@ -1197,3 +1197,51 @@ async fn lang_xml_registers_its_wasm_grammar(cx: &mut TestAppContext) {
             .starts_with(b"\0asm")
     );
 }
+
+#[gpui_kit::test]
+async fn lang_xml_registers_queries_for_its_grammar(cx: &mut TestAppContext) {
+    let Some(mut h) = Harness::new(&["lang-xml"], |config| config, cx) else {
+        return;
+    };
+    h.enable("lang-xml", cx).await;
+    let queries = h.language.queries();
+    assert_eq!(queries.len(), 1);
+    let package = h.plugins_dir.join("lang-xml");
+    let files = queries[0].files();
+    assert_eq!(queries[0].language_id(), "xml");
+    assert_eq!(
+        files.outline(),
+        Some(package.join("grammar/outline.scm").as_path())
+    );
+    assert!(files.brackets().is_some() && files.folds().is_some() && files.indents().is_some());
+    assert_eq!(files.highlights(), None);
+
+    h.manager
+        .update(cx, |manager, cx| manager.disable("lang-xml", cx))
+        .unwrap();
+    assert!(h.language.queries().is_empty());
+}
+
+#[gpui_kit::test]
+async fn register_queries_validates_its_arguments(cx: &mut TestAppContext) {
+    let Some(mut h) = Harness::new(&["test-probe"], |config| config, cx) else {
+        return;
+    };
+    h.enable("test-probe", cx).await;
+    let outcome = h.probe("probe.queries", cx).await;
+    let outcomes: Vec<&str> = outcome.split(" | ").collect();
+    assert_eq!(outcomes.len(), 5, "{outcome}");
+    assert!(outcomes[0].contains("language id"), "{outcome}");
+    assert!(outcomes[1].contains("names no query file"), "{outcome}");
+    assert!(
+        outcomes[2].contains("not a relative path inside the plugin package"),
+        "{outcome}"
+    );
+    // The paths are fine, but no grammar of these languages is registered.
+    assert!(
+        outcomes[3].contains("no grammar of the language `probe`"),
+        "{outcome}"
+    );
+    assert!(outcomes[4].contains("`nowhere`"), "{outcome}");
+    assert!(h.language.queries().is_empty());
+}

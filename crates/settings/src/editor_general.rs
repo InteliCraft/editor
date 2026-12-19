@@ -82,7 +82,7 @@ impl SettingsDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let names = ij_theme::editor_scheme_names();
+        let names = ij_theme::editor_scheme_names(cx);
         let current = match self.pending.color_scheme.scheme.as_str() {
             "" => cx
                 .ij_theme()

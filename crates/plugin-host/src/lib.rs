@@ -84,9 +84,10 @@ pub use manifest::{
     ProcessRule, RequestedCapabilities, is_api_supported,
 };
 pub use model::{
-    ColorSchemeFragment, EditorEvent, EditorEventKind, Grammar, HostError, LogLevel,
-    LspServerConfig, Notification, NotificationAction, NotificationKind, PluginMenu, SchemeMapping,
-    StatusWidget, TextEdit, TextPosition, TextRange, ToolWindow, ToolWindowAnchor,
+    AppearanceFile, ColorSchemeFragment, DeclaredLanguage, EditorEvent, EditorEventKind, Grammar,
+    HostError, LanguageGrammar, LanguageQueries, LogLevel, LspServerConfig, Notification,
+    NotificationAction, NotificationKind, PluginMenu, QueryFiles, SchemeMapping, StatusWidget,
+    TextEdit, TextPosition, TextRange, ToolWindow, ToolWindowAnchor,
 };
 pub use package::{
     ExpectedDigest, InstallError, STAGING_DIR_NAME, StagedPackage, file_digest, stage_dir,

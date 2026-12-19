@@ -746,11 +746,36 @@ impl api::language::Host for PluginState {
         Ok(())
     }
 
-    fn register_queries(&mut self, _queries: t::QuerySet) -> Result<(), t::HostError> {
-        // Milestone 5 item 5 fills this in.
-        Err(t::HostError::Failed(
-            "extra tree-sitter queries are not available yet".into(),
-        ))
+    fn register_queries(&mut self, queries: t::QuerySet) -> Result<(), t::HostError> {
+        to_wit((|| {
+            if queries.language_id.is_empty() {
+                return Err(HostError::InvalidArgument(
+                    "a query set needs a language id".into(),
+                ));
+            }
+            let mut files = model::QueryFiles::default();
+            for (name, path) in [
+                ("brackets.scm", queries.brackets_path),
+                ("indents.scm", queries.indents_path),
+                ("outline.scm", queries.outline_path),
+                ("injections.scm", queries.injections_path),
+                ("folds.scm", queries.folds_path),
+            ] {
+                if let Some(path) = path {
+                    files.set(name, self.package_file(&path)?);
+                }
+            }
+            if files.is_empty() {
+                return Err(HostError::InvalidArgument(
+                    "the query set names no query file".into(),
+                ));
+            }
+            let queries =
+                model::LanguageQueries::new(self.plugin_id.clone(), queries.language_id, files);
+            // The UI thread knows which grammars exist.
+            self.link
+                .request(|reply| Request::RegisterQueries { queries, reply })
+        })())
     }
 }
 

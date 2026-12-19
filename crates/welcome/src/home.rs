@@ -11,7 +11,7 @@ use gpui_kit::{
     SharedString, Window, div,
 };
 use ij_assets::{IconKey, IjIcon, icons};
-use ij_theme::{ActiveIjTheme as _, IjThemeKind, ij_px};
+use ij_theme::{ActiveIjTheme as _, ij_px};
 
 use crate::widgets::QuickAction;
 use crate::{KEYMAP_ACTION, PLUGINS_ACTION};
@@ -96,7 +96,7 @@ impl HomeActions {
 
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let welcome = *cx.ij_tokens().welcome();
-        let theme = cx.ij_theme().kind();
+        let theme = cx.ij_theme().id().to_owned();
         let theme_icon = if cx.ij_tokens().is_dark() {
             icons::meet_new_ui::DARK_THEME
         } else {
@@ -130,20 +130,22 @@ impl HomeActions {
             .child(
                 Self::footer_button(
                     "welcome-theme",
-                    Self::footer_content(
-                        theme_icon,
-                        format!("Theme: {}", theme.id()).into(),
-                        true,
-                        cx,
-                    ),
+                    Self::footer_content(theme_icon, format!("Theme: {theme}").into(), true, cx),
                 )
-                .dropdown_menu(move |menu, _, _| {
-                    IjThemeKind::ALL.into_iter().fold(menu, |menu, kind| {
-                        menu.item(
-                            PopupMenuItem::new(kind.id())
-                                .checked(kind == theme)
-                                .on_click(move |_, _, cx| ij_theme::set_active(kind, cx)),
-                        )
+                .dropdown_menu(move |menu, _, cx| {
+                    // The built-in themes, then the plugins'.
+                    let ids: Vec<SharedString> = ij_theme::themes(cx)
+                        .iter()
+                        .map(|theme| SharedString::from(theme.id().to_owned()))
+                        .collect();
+                    let active = cx.ij_theme().id().to_owned();
+                    ids.into_iter().fold(menu, |menu, id| {
+                        let checked = id.as_ref() == active;
+                        menu.item(PopupMenuItem::new(id.clone()).checked(checked).on_click(
+                            move |_, _, cx| {
+                                ij_theme::set_active_theme(&id, cx);
+                            },
+                        ))
                     })
                 }),
             )

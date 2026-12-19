@@ -1,10 +1,11 @@
 //! The active IntelliJ theme: built-in themes, the GPUI global, and the one
 //! sanctioned conversion from JBUI units to pixels.
 
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use gpui_kit::component::Theme;
 use gpui_kit::{App, Global, Pixels, px};
 
@@ -48,6 +49,11 @@ impl IjThemeKind {
 #[derive(Clone, Debug)]
 pub struct IjTheme {
     kind: IjThemeKind,
+    /// Whether a plugin added the theme rather than the IDE bundling it.
+    from_plugin: bool,
+    /// The editor scheme the theme uses when its `editorScheme` is a file
+    /// path rather than a scheme name.
+    scheme_name: Option<String>,
     resolved: ResolvedTheme,
     scheme: EditorColorScheme,
     tokens: IjTokens,
@@ -69,23 +75,85 @@ impl IjTheme {
         Ok(Self::from_parts(kind, resolved, scheme))
     }
 
+    /// Loads an IntelliJ `.theme.json` that is not bundled, such as a
+    /// plugin's, over its `parentTheme` (a bundled theme). Its editor
+    /// scheme is the one `editorScheme` names in `schemes`, else the scheme
+    /// the theme's base of the same brightness uses.
+    pub fn load_json(json: &str, schemes: &SchemeLoader) -> Result<Self> {
+        // The id is the theme's name, so read the name first.
+        let name = ThemeLoader::builtin()
+            .with_source(PROVISIONAL_ID, json)
+            .load(PROVISIONAL_ID)?
+            .name()
+            .to_owned();
+        if name.is_empty() || name == PROVISIONAL_ID {
+            bail!("the theme has no name");
+        }
+        if IjThemeKind::ALL.iter().any(|kind| kind.id() == name)
+            || ThemeLoader::builtin().ids().any(|id| id == name)
+        {
+            bail!("the theme name `{name}` is taken by a bundled theme");
+        }
+        let resolved = ThemeLoader::builtin()
+            .with_source(name.clone(), json)
+            .load(&name)
+            .with_context(|| format!("loading theme `{name}`"))?;
+        let kind = if resolved.is_dark() {
+            IjThemeKind::IslandsDark
+        } else {
+            IjThemeKind::IslandsLight
+        };
+        let scheme = resolved
+            .editor_scheme()
+            .and_then(|scheme| schemes.load(scheme).ok());
+        let (scheme, scheme_name) = match scheme {
+            Some(scheme) => (scheme, None),
+            None => {
+                let base = IjTheme::load(kind)?;
+                let name = base.default_scheme_name().map(str::to_owned);
+                (base.scheme, name)
+            }
+        };
+        let mut theme = Self::from_parts(kind, resolved, scheme);
+        theme.from_plugin = true;
+        theme.scheme_name = scheme_name;
+        Ok(theme)
+    }
+
     /// This theme with the editor color scheme `name` instead of its own
     /// (Settings › Editor › Color Scheme).
     pub fn with_scheme(&self, name: &str) -> Result<Self> {
-        let scheme = SchemeLoader::builtin()
-            .load(name)
-            .with_context(|| format!("loading the editor scheme `{name}`"))?;
-        Ok(Self::from_parts(self.kind, self.resolved.clone(), scheme))
+        self.with_scheme_from(&SchemeLoader::builtin(), name)
     }
 
-    /// The name of the editor color scheme the theme names.
+    /// [`with_scheme`](Self::with_scheme) with the scheme from `schemes`.
+    pub fn with_scheme_from(&self, schemes: &SchemeLoader, name: &str) -> Result<Self> {
+        let scheme = schemes
+            .load(name)
+            .with_context(|| format!("loading the editor scheme `{name}`"))?;
+        let mut theme = Self::from_parts(self.kind, self.resolved.clone(), scheme);
+        theme.from_plugin = self.from_plugin;
+        theme.scheme_name = self.scheme_name.clone();
+        Ok(theme)
+    }
+
+    /// The name of the editor color scheme the theme uses by default.
     pub fn default_scheme_name(&self) -> Option<&str> {
-        self.resolved.editor_scheme()
+        self.scheme_name
+            .as_deref()
+            .or_else(|| self.resolved.editor_scheme())
+    }
+
+    /// Whether a plugin added the theme.
+    pub fn is_from_plugin(&self) -> bool {
+        self.from_plugin
     }
 
     fn from_parts(kind: IjThemeKind, resolved: ResolvedTheme, scheme: EditorColorScheme) -> Self {
         Self {
             kind,
+            from_plugin: false,
+            scheme_name: None,
             tokens: IjTokens::resolve(&resolved, Some(&scheme), IjDensity::Default),
             compact_tokens: IjTokens::resolve(&resolved, Some(&scheme), IjDensity::Compact),
             resolved,
@@ -93,7 +161,8 @@ impl IjTheme {
         }
     }
 
-    /// Which built-in theme this is.
+    /// Which built-in theme this is; for a plugin's theme, the built-in
+    /// theme of the same brightness.
     pub fn kind(&self) -> IjThemeKind {
         self.kind
     }
@@ -148,19 +217,28 @@ impl IjThemes {
         Ok(Self { themes })
     }
 
-    /// The theme of `kind`.
+    /// The built-in theme of `kind`.
     pub fn get(&self, kind: IjThemeKind) -> &Arc<IjTheme> {
         self.themes
             .iter()
-            .find(|theme| theme.kind() == kind)
+            .find(|theme| theme.kind() == kind && !theme.is_from_plugin())
             .expect("every IjThemeKind is loaded by IjThemes::builtin")
     }
 
-    /// Every theme, in [`IjThemeKind::ALL`] order.
+    /// The theme with the id `id`, built-in or a plugin's.
+    pub fn by_id(&self, id: &str) -> Option<&Arc<IjTheme>> {
+        self.themes.iter().find(|theme| theme.id() == id)
+    }
+
+    /// Every theme: the built-in ones in [`IjThemeKind::ALL`] order, then
+    /// the plugins' in the order they were added.
     pub fn iter(&self) -> impl Iterator<Item = &Arc<IjTheme>> {
         self.themes.iter()
     }
 }
+
+/// The id a theme file is first read under, to learn its name.
+const PROVISIONAL_ID: &str = "intelicraft: theme being read";
 
 /// The app-wide active theme and density.
 struct ActiveState {
@@ -169,15 +247,28 @@ struct ActiveState {
     density: IjDensity,
     /// The editor color scheme chosen in Settings, over the theme's own.
     scheme: Option<String>,
+    /// The bundled schemes and the ones plugins added.
+    schemes: SchemeLoader,
+    /// The scheme documents plugins added, by owner, in order.
+    scheme_sources: Vec<(String, String)>,
 }
 
 impl ActiveState {
     /// The theme of `kind` with the chosen scheme.
     fn compose(&self, kind: IjThemeKind) -> Arc<IjTheme> {
-        let base = self.themes.get(kind);
+        self.compose_theme(self.themes.get(kind))
+    }
+
+    /// The id of the active theme's base (without the chosen scheme).
+    fn base_id(&self) -> String {
+        self.theme.id().to_owned()
+    }
+
+    /// `base` with the chosen scheme.
+    fn compose_theme(&self, base: &Arc<IjTheme>) -> Arc<IjTheme> {
         match self.scheme.as_deref() {
             Some(name) if base.default_scheme_name() != Some(name) => {
-                match base.with_scheme(name) {
+                match base.with_scheme_from(&self.schemes, name) {
                     Ok(theme) => Arc::new(theme),
                     Err(error) => {
                         eprintln!("intelicraft: {error:#}");
@@ -241,6 +332,8 @@ pub fn init(cx: &mut App) {
         theme,
         density: IjDensity::Default,
         scheme: None,
+        schemes: SchemeLoader::builtin(),
+        scheme_sources: Vec::new(),
     });
     project(cx, Zoom::Reset);
 }
@@ -253,22 +346,200 @@ pub fn set_active(kind: IjThemeKind, cx: &mut App) {
     project(cx, Zoom::Keep);
 }
 
-/// Uses the built-in editor color scheme `name` instead of the theme's own,
-/// or with `None` the theme's own again. Every window is refreshed.
+/// Activates the theme `id`, built-in or a plugin's. Returns `false`, and
+/// changes nothing, when no theme has that id.
+pub fn set_active_theme(id: &str, cx: &mut App) -> bool {
+    let state = cx.global_mut::<ActiveState>();
+    let Some(base) = state.themes.by_id(id).cloned() else {
+        return false;
+    };
+    state.theme = state.compose_theme(&base);
+    project(cx, Zoom::Keep);
+    true
+}
+
+/// Adds an IntelliJ `.theme.json`, such as a plugin's, to the themes that
+/// can be chosen, and returns its id (its name). A theme of that name added
+/// before is replaced. `editorScheme` may name a scheme or, as plugin
+/// themes do, a scheme file path, read relative to `dir`.
+pub fn register_theme(json: &str, dir: Option<&Path>, cx: &mut App) -> Result<String> {
+    let probe = ThemeLoader::builtin()
+        .with_source(PROVISIONAL_ID, json)
+        .load(PROVISIONAL_ID)?;
+    let owner = format!("theme:{}", probe.name());
+    // A scheme the theme names by file path comes with it.
+    let mut scheme_from_file = None;
+    if let (Some(path), Some(dir)) = (probe.editor_scheme(), dir)
+        && cx.global::<ActiveState>().schemes.load(path).is_err()
+    {
+        let file = dir.join(path.trim_start_matches('/'));
+        // Links included, the file must stay inside `dir`.
+        let inside = match (file.canonicalize(), dir.canonicalize()) {
+            (Ok(file), Ok(dir)) => file.starts_with(dir),
+            _ => false,
+        };
+        if inside && let Ok(xml) = std::fs::read_to_string(&file) {
+            let _ = unregister_editor_schemes(&owner, cx);
+            let names = register_editor_schemes(&owner, &xml, cx)
+                .with_context(|| format!("reading {}", file.display()))?;
+            scheme_from_file = names.into_iter().next();
+        }
+    }
+    let schemes = cx.global::<ActiveState>().schemes.clone();
+    let loaded = IjTheme::load_json(json, &schemes).and_then(|theme| match &scheme_from_file {
+        Some(name) => theme.with_scheme_from(&schemes, name).map(|mut theme| {
+            theme.scheme_name = Some(name.clone());
+            theme
+        }),
+        None => Ok(theme),
+    });
+    match loaded {
+        Ok(theme) => Ok(insert_theme(theme, cx)),
+        Err(error) => {
+            let _ = unregister_editor_schemes(&owner, cx);
+            Err(error)
+        }
+    }
+}
+
+fn insert_theme(theme: IjTheme, cx: &mut App) -> String {
+    let id = theme.id().to_owned();
+    let theme = Arc::new(theme);
+    let state = cx.global_mut::<ActiveState>();
+    state
+        .themes
+        .themes
+        .retain(|existing| !(existing.is_from_plugin() && existing.id() == id));
+    state.themes.themes.push(theme.clone());
+    // Replacing the active theme shows the new version.
+    if state.base_id() == id {
+        state.theme = state.compose_theme(&theme);
+        project(cx, Zoom::Keep);
+    }
+    id
+}
+
+/// Removes a theme [`register_theme`] added. When it is active, the
+/// default theme takes over. Returns whether it was registered.
+pub fn unregister_theme(id: &str, cx: &mut App) -> bool {
+    let state = cx.global_mut::<ActiveState>();
+    let before = state.themes.themes.len();
+    state
+        .themes
+        .themes
+        .retain(|theme| !(theme.is_from_plugin() && theme.id() == id));
+    if state.themes.themes.len() == before {
+        return false;
+    }
+    let active = state.base_id() == id;
+    let _ = unregister_editor_schemes(&format!("theme:{id}"), cx);
+    if active {
+        set_active(IjThemeKind::default(), cx);
+    }
+    true
+}
+
+/// Adds the `<scheme>`s of an IntelliJ color scheme document (an `.icls`
+/// or scheme `.xml`) to the schemes that can be chosen, under `owner` (a
+/// plugin id), and returns their names.
+pub fn register_editor_schemes(owner: &str, xml: &str, cx: &mut App) -> Result<Vec<String>> {
+    let os = crate::value::IjOs::current();
+    let names: Vec<String> = SchemeLoader::new(os)
+        .with_source(xml)?
+        .names()
+        .map(str::to_owned)
+        .collect();
+    let state = cx.global_mut::<ActiveState>();
+    // Check the whole chain resolves before taking the document.
+    let loader = state.schemes.clone().with_source(xml)?;
+    for name in &names {
+        loader.load(name)?;
+    }
+    state
+        .scheme_sources
+        .push((owner.to_owned(), xml.to_owned()));
+    state.schemes = loader;
+    // The chosen scheme may just have arrived.
+    if state
+        .scheme
+        .as_deref()
+        .is_some_and(|chosen| names.iter().any(|name| name == chosen))
+    {
+        recompose(cx);
+    }
+    Ok(names)
+}
+
+/// Removes the schemes [`register_editor_schemes`] added for `owner`. A
+/// chosen scheme among them gives way to the theme's own. Returns the
+/// removed names.
+pub fn unregister_editor_schemes(owner: &str, cx: &mut App) -> Vec<String> {
+    let os = crate::value::IjOs::current();
+    let state = cx.global_mut::<ActiveState>();
+    let mut removed = Vec::new();
+    state.scheme_sources.retain(|(source_owner, xml)| {
+        if source_owner != owner {
+            return true;
+        }
+        if let Ok(loader) = SchemeLoader::new(os).with_source(xml) {
+            removed.extend(loader.names().map(str::to_owned));
+        }
+        false
+    });
+    if removed.is_empty() {
+        return removed;
+    }
+    let mut loader = SchemeLoader::builtin();
+    for (_, xml) in &state.scheme_sources {
+        if let Ok(next) = loader.clone().with_source(xml) {
+            loader = next;
+        }
+    }
+    state.schemes = loader;
+    if state
+        .scheme
+        .as_deref()
+        .is_some_and(|chosen| removed.iter().any(|name| name == chosen))
+    {
+        state.scheme = None;
+        recompose(cx);
+    }
+    removed
+}
+
+/// Composes the active theme again with the chosen scheme.
+fn recompose(cx: &mut App) {
+    let state = cx.global_mut::<ActiveState>();
+    let id = state.base_id();
+    let base = state
+        .themes
+        .by_id(&id)
+        .cloned()
+        .unwrap_or_else(|| state.themes.get(IjThemeKind::default()).clone());
+    state.theme = state.compose_theme(&base);
+    project(cx, Zoom::Keep);
+}
+
+/// Uses the editor color scheme `name` (bundled or a plugin's) instead of
+/// the theme's own, or with `None` the theme's own again. Every window is
+/// refreshed.
 pub fn set_editor_scheme(name: Option<&str>, cx: &mut App) {
     let state = cx.global_mut::<ActiveState>();
     if state.scheme.as_deref() == name {
         return;
     }
     state.scheme = name.map(str::to_owned);
-    let kind = state.theme.kind();
-    state.theme = state.compose(kind);
-    project(cx, Zoom::Keep);
+    recompose(cx);
 }
 
-/// The editor color schemes that can be chosen, by name.
-pub fn editor_scheme_names() -> Vec<String> {
-    SchemeLoader::builtin().names().map(str::to_owned).collect()
+/// The editor color schemes that can be chosen, by name: the bundled ones,
+/// then the plugins'.
+pub fn editor_scheme_names(cx: &App) -> Vec<String> {
+    cx.global::<ActiveState>()
+        .schemes
+        .names()
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Switches the density and projects the theme again. Every window is
@@ -353,7 +624,7 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             init(cx);
-            let names = editor_scheme_names();
+            let names = editor_scheme_names(cx);
             assert!(names.iter().any(|name| name == "Darcula"), "{names:?}");
             let own = cx.ij_theme().scheme().default_background();
             set_editor_scheme(Some("Default"), cx);
@@ -365,6 +636,101 @@ mod tests {
             set_active(IjThemeKind::IslandsDark, cx);
             set_editor_scheme(None, cx);
             assert_eq!(cx.ij_theme().scheme().default_background(), own);
+        });
+    }
+
+    /// The sample `theme-dusk` plugin's files.
+    fn dusk(name: &str) -> String {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../plugins/theme-dusk/themes");
+        std::fs::read_to_string(dir.join(name)).unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn plugin_themes_and_schemes_come_and_go(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            let names = register_editor_schemes("theme-dusk", &dusk("Dusk.icls"), cx).unwrap();
+            assert_eq!(names, ["Dusk"]);
+            assert!(editor_scheme_names(cx).iter().any(|name| name == "Dusk"));
+
+            let id = register_theme(&dusk("dusk.theme.json"), None, cx).unwrap();
+            assert_eq!(id, "Dusk");
+            let ids: Vec<&str> = themes(cx).iter().map(|theme| theme.id()).collect();
+            assert_eq!(ids, ["Islands Dark", "Islands Light", "Dusk"]);
+            let dark_background = cx.ij_theme().scheme().default_background();
+
+            // Choosing it switches the UI and the editor to it.
+            assert!(set_active_theme("Dusk", cx));
+            let theme = cx.ij_theme().clone();
+            assert_eq!(theme.id(), "Dusk");
+            assert!(theme.is_from_plugin() && theme.is_dark());
+            assert_eq!(theme.default_scheme_name(), Some("Dusk"));
+            assert_eq!(theme.resolved().ancestry()[..2], ["Dusk", "Islands Dark"]);
+            assert_eq!(
+                theme.resolved().named_color("layer-0-bg"),
+                theme.resolved().named_color("dusk-10")
+            );
+            let background = theme.scheme().default_background();
+            assert_ne!(background, dark_background);
+            assert_eq!(background, Some(crate::IjColor::from_rgb_u32(0x16131F)));
+            assert_eq!(
+                cx.ij_tokens().tool_window().background(),
+                crate::IjColor::from_rgb_u32(0x16131F),
+                "the UI tokens come from the Dusk palette"
+            );
+
+            // Its scheme can be chosen over another theme too.
+            set_active(IjThemeKind::IslandsLight, cx);
+            set_editor_scheme(Some("Dusk"), cx);
+            assert_eq!(cx.ij_theme().scheme().default_background(), background);
+
+            // The plugin goes: the scheme gives way to the theme's own, and
+            // the default theme takes over from Dusk.
+            assert!(set_active_theme("Dusk", cx));
+            assert!(unregister_theme("Dusk", cx));
+            assert_eq!(cx.ij_theme().id(), IjThemeKind::default().id());
+            assert_eq!(unregister_editor_schemes("theme-dusk", cx), ["Dusk"]);
+            assert!(!editor_scheme_names(cx).iter().any(|name| name == "Dusk"));
+            assert_eq!(cx.ij_theme().scheme().default_background(), dark_background);
+            assert!(!set_active_theme("Dusk", cx));
+            assert!(!unregister_theme("Dusk", cx));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_plugin_theme_cannot_take_a_bundled_name(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            let error = register_theme(r#"{"name": "Islands Light", "dark": false}"#, None, cx)
+                .unwrap_err();
+            assert!(error.to_string().contains("taken"), "{error:#}");
+            assert!(register_editor_schemes("bad", "<notascheme/>", cx).is_err());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_theme_may_name_its_scheme_by_file(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            let dir =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/theme-dusk");
+            let json = dusk("dusk.theme.json").replace(
+                r#""editorScheme": "Dusk""#,
+                r#""editorScheme": "/themes/Dusk.icls""#,
+            );
+            let id = register_theme(&json, Some(&dir), cx).unwrap();
+            assert!(set_active_theme(&id, cx));
+            assert_eq!(cx.ij_theme().default_scheme_name(), Some("Dusk"));
+            assert_eq!(
+                cx.ij_theme().scheme().default_background(),
+                Some(crate::IjColor::from_rgb_u32(0x16131F))
+            );
+            assert!(unregister_theme(&id, cx));
+            assert!(!editor_scheme_names(cx).iter().any(|name| name == "Dusk"));
         });
     }
 }

@@ -32,6 +32,7 @@ ij-assets = { path = "../ij-assets" }
 ij-theme = { path = "../ij-theme" }
 ij-ui = { path = "../ij-ui" }
 lang-api = { path = "../lang-api" }
+regex = "1"
 lang-lsp = { path = "../lang-lsp" }
 plugin-host = { path = "../plugin-host" }
 plugin-ui = { path = "../plugin-ui" }

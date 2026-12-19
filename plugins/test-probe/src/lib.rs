@@ -57,6 +57,7 @@ impl Plugin for Probe {
                 "Probe: Add a Foreign Action to a Menu",
             ),
             ("probe.schema", "Probe: Read Schema Settings"),
+            ("probe.queries", "Probe: Register Queries"),
             ("probe.schema-bad", "Probe: Write a Bad Schema Setting"),
         ] {
             Action::new(id, text).register()?;
@@ -242,6 +243,21 @@ impl Plugin for Probe {
                     plugin_sdk::settings::keys().join(",")
                 ),
             ),
+            "probe.queries" => {
+                use plugin_sdk::language::Queries;
+                let outcome = |queries: Queries| describe(queries.register(), |()| String::new());
+                report(
+                    id,
+                    [
+                        outcome(Queries::new("")),
+                        outcome(Queries::new("probe")),
+                        outcome(Queries::new("probe").outline("../outside.scm")),
+                        outcome(Queries::new("probe").outline("plugin.toml")),
+                        outcome(Queries::new("nowhere").folds("plugin.toml")),
+                    ]
+                    .join(" | "),
+                )
+            }
             "probe.schema-bad" => report(
                 id,
                 describe(plugin_sdk::settings::set("limit", "99"), |()| String::new()),

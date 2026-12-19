@@ -19,7 +19,8 @@ use crate::sections::{
 #[serde(default)]
 #[non_exhaustive]
 pub struct AppearanceSettings {
-    /// The theme id: `"Islands Dark"` or `"Islands Light"`.
+    /// The theme id: `"Islands Dark"`, `"Islands Light"` or the name of a
+    /// plugin's theme.
     pub theme: String,
     /// "Use compact mode": the compact UI density.
     pub compact: bool,
@@ -293,9 +294,14 @@ pub fn apply_settings(settings: UserSettings, cx: &mut App) -> Result<()> {
 /// Applies `settings` to the running application without saving.
 pub(crate) fn apply_to_app(settings: &UserSettings, cx: &mut App) {
     let appearance = &settings.appearance;
-    let kind = appearance.theme_kind();
-    if cx.ij_theme().kind() != kind {
-        ij_theme::set_active(kind, cx);
+    // A plugin's theme applies once the plugin has added it; until then,
+    // and after it is gone, the built-in theme the id names (the default).
+    if cx.ij_theme().id() != appearance.theme && !ij_theme::set_active_theme(&appearance.theme, cx)
+    {
+        let kind = appearance.theme_kind();
+        if cx.ij_theme().id() != kind.id() {
+            ij_theme::set_active(kind, cx);
+        }
     }
     let density = if appearance.compact {
         IjDensity::Compact

@@ -119,6 +119,50 @@ pub fn language_for_path(path: &Path, cx: &App) -> Option<LanguageConfig> {
     LanguageRegistry::try_global(cx)?.for_path(path).cloned()
 }
 
+/// The language of a file by its path, else by its first line (a
+/// language's first-line pattern, such as a shebang).
+pub fn language_for_file(path: &Path, text: &str, cx: &App) -> Option<LanguageConfig> {
+    let first_line = text.lines().next();
+    LanguageRegistry::try_global(cx)?
+        .for_file(path, first_line)
+        .cloned()
+}
+
+/// Gives the editing engine a language's bracket pairs: they close
+/// automatically, and Enter between them indents. Languages that declare
+/// none keep the engine's defaults. Call it when a language is registered.
+pub fn apply_language_editing(language: &LanguageConfig, cx: &mut App) {
+    use gpui_kit::base::input::{AutoClosingPair, BracketPair, SyntaxContext};
+
+    let Some(grammar) = language.grammar_name() else {
+        return;
+    };
+    let pairs = language.bracket_pairs();
+    if pairs.is_empty() {
+        return;
+    }
+    let config = gpui_kit::base::input::language_config::LanguageConfig::default()
+        .brackets(
+            pairs
+                .iter()
+                .map(|(open, close)| BracketPair::new(open.clone(), close.clone())),
+        )
+        .auto_closing_pairs(pairs.iter().map(|(open, close)| {
+            AutoClosingPair::new(open.clone(), close.clone())
+                .not_in([SyntaxContext::String, SyntaxContext::Comment])
+        }));
+    gpui_kit::base::input::set_language_config(grammar, config, cx);
+}
+
+/// The indent of one level in `language`: its declared unit, else
+/// `tab_size` spaces.
+pub(crate) fn indent_unit(language: Option<&LanguageConfig>, tab_size: usize) -> String {
+    language
+        .and_then(|language| language.indent_unit_text())
+        .map(|unit| unit.to_string())
+        .unwrap_or_else(|| " ".repeat(tab_size))
+}
+
 /// The grammar the editor highlights `language` with: its grammar when
 /// gpui-component can parse it, else plain text.
 pub fn grammar_for(language: Option<&LanguageConfig>) -> &str {

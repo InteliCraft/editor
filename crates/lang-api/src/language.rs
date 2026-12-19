@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use gpui_kit::{App, Global, SharedString};
+use regex::Regex;
 
 /// A stable language identifier, matching the LSP `languageId` where one
 /// exists (`"rust"`, `"java"`, `"typescript"`, …).
@@ -45,6 +46,9 @@ pub struct LanguageConfig {
     block_comment: Option<(SharedString, SharedString)>,
     grammar: Option<SharedString>,
     lsp_servers: Vec<SharedString>,
+    first_line: Option<Regex>,
+    brackets: Vec<(SharedString, SharedString)>,
+    indent_unit: Option<SharedString>,
 }
 
 impl LanguageConfig {
@@ -59,7 +63,40 @@ impl LanguageConfig {
             block_comment: None,
             grammar: None,
             lsp_servers: Vec::new(),
+            first_line: None,
+            brackets: Vec::new(),
+            indent_unit: None,
         }
+    }
+
+    /// A pattern matched against the first line of a file no glob or
+    /// extension claims (`^#!.*\bpython`).
+    pub fn first_line(mut self, pattern: Regex) -> Self {
+        self.first_line = Some(pattern);
+        self
+    }
+
+    /// Bracket pairs (`("{", "}")`): auto-closing and the indent of Enter
+    /// between them. Empty means the editor's defaults.
+    pub fn brackets<I, O, C>(mut self, pairs: I) -> Self
+    where
+        I: IntoIterator<Item = (O, C)>,
+        O: Into<SharedString>,
+        C: Into<SharedString>,
+    {
+        self.brackets.extend(
+            pairs
+                .into_iter()
+                .map(|(open, close)| (open.into(), close.into())),
+        );
+        self
+    }
+
+    /// One indent level (`"  "`, `"\t"`). `None` means the editor's tab
+    /// size.
+    pub fn indent_unit(mut self, unit: impl Into<SharedString>) -> Self {
+        self.indent_unit = Some(unit.into());
+        self
     }
 
     /// File extensions without the dot (`"rs"`). Matching ignores ASCII case.
@@ -149,6 +186,21 @@ impl LanguageConfig {
 
     pub fn lsp_server_ids(&self) -> &[SharedString] {
         &self.lsp_servers
+    }
+
+    /// The first-line pattern, if any.
+    pub fn first_line_pattern(&self) -> Option<&Regex> {
+        self.first_line.as_ref()
+    }
+
+    /// The declared bracket pairs; empty for the editor's defaults.
+    pub fn bracket_pairs(&self) -> &[(SharedString, SharedString)] {
+        &self.brackets
+    }
+
+    /// One indent level, when the language sets it.
+    pub fn indent_unit_text(&self) -> Option<&SharedString> {
+        self.indent_unit.as_ref()
     }
 
     /// How well this language claims `path`: file-name globs beat extensions.
@@ -247,6 +299,28 @@ impl LanguageRegistry {
             .map(|(_, _, language)| language)
     }
 
+    /// The language of a file: by [`for_path`](Self::for_path), else the
+    /// last registered language whose first-line pattern matches
+    /// `first_line`.
+    pub fn for_file(&self, path: &Path, first_line: Option<&str>) -> Option<&LanguageConfig> {
+        self.for_path(path).or_else(|| {
+            let line = first_line?;
+            self.languages.iter().rev().find(|language| {
+                language
+                    .first_line
+                    .as_ref()
+                    .is_some_and(|pattern| pattern.is_match(line))
+            })
+        })
+    }
+
+    /// Removes the language `id`; returns whether it was registered.
+    pub fn unregister(&mut self, id: &LanguageId) -> bool {
+        let before = self.languages.len();
+        self.languages.retain(|language| &language.id != id);
+        self.languages.len() != before
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &LanguageConfig> {
         self.languages.iter()
     }
@@ -255,6 +329,31 @@ impl LanguageRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_line_patterns_claim_files_paths_miss() {
+        let mut registry = LanguageRegistry::new();
+        registry.register(LanguageConfig::new("toml", "TOML").extensions(["toml"]));
+        registry.register(
+            LanguageConfig::new("python", "Python")
+                .extensions(["py"])
+                .first_line(Regex::new(r"^#!.*\bpython").unwrap()),
+        );
+        let id = |language: Option<&LanguageConfig>| language.map(|l| l.id().as_str().to_owned());
+        let shebang = Some("#!/usr/bin/env python3");
+        assert_eq!(
+            id(registry.for_file(Path::new("run"), shebang)).as_deref(),
+            Some("python")
+        );
+        assert_eq!(id(registry.for_file(Path::new("run"), Some("echo"))), None);
+        // A path match wins over the first line.
+        assert_eq!(
+            id(registry.for_file(Path::new("a.toml"), shebang)).as_deref(),
+            Some("toml")
+        );
+        assert!(registry.unregister(&LanguageId::new("python")));
+        assert_eq!(id(registry.for_file(Path::new("run"), shebang)), None);
+    }
 
     #[test]
     fn globs() {

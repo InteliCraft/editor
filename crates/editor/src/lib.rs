@@ -31,6 +31,7 @@ mod languages;
 mod navigation;
 mod options;
 mod popup;
+mod queries;
 mod style;
 mod syntax;
 mod usages;
@@ -50,7 +51,10 @@ pub use find_settings::{FindSettings, TOGGLE_SCROLL_TO_RESULTS};
 pub use goto_line::{GOTO_LINE_TITLE, open_goto_line, parse_coordinates};
 pub use gutter::Breakpoints;
 pub use inspection::{InspectionWidget, ProblemCounts};
-pub use languages::{PLAIN_TEXT, builtin_languages, grammar_for, language_for_path};
+pub use languages::{
+    PLAIN_TEXT, apply_language_editing, builtin_languages, grammar_for, language_for_file,
+    language_for_path,
+};
 pub use navigation::{
     NavigationHistory, NavigationHost, Place, go_back, go_forward, go_to_last_edit, navigate,
     open_place, set_current_place_host, set_navigation_host,
@@ -60,10 +64,13 @@ pub use options::{
     set_editor_options, smart_home_target,
 };
 pub use popup::{TargetChooser, open_target_chooser};
+pub use queries::{LanguageQuerySources, register_language_queries, unregister_language_queries};
 pub use style::{EditorLook, EditorMetrics, LineNumbers, SeverityLook};
 pub use syntax::{Breadcrumb, BreadcrumbKind};
 pub use usages::{UsageQuery, UsagesHost, UsagesMode, set_usages_host, show_usages};
-pub use wasm_grammar::{is_wasm_grammar, register_wasm_grammar, unregister_wasm_grammar};
+pub use wasm_grammar::{
+    is_wasm_grammar, register_grammar_alias, register_wasm_grammar, unregister_wasm_grammar,
+};
 pub use workspace_edit::{
     OpenEditors, UndoJournal, apply_workspace_edit, open_editor, open_editors, track_open_editor,
 };

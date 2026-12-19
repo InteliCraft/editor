@@ -82,6 +82,44 @@ Popup behavior:
 The `editor-popups` snapshot scene shows the completion list and the
 documentation popup.
 
+## Tree-sitter queries of plugins (API 0.3)
+
+A language's `brackets.scm`, `indents.scm`, `outline.scm`, `folds.scm` and
+`injections.scm` (`queries.rs`) were checked against gpui-base 1.0.0 and
+gpui-component 1.0.0. None needs a fork: the editor owns the tree
+(`SyntaxTree`), so it runs four of the queries itself, and the highlighter
+takes the fifth.
+
+| Query | What the engine accepts | How it is wired |
+| --- | --- | --- |
+| `brackets.scm` | Nothing: the engine has no bracket query. Its `set_language_config` takes literal `BracketPair`s and `AutoClosingPair`s per grammar name. | The matched brace highlight already came from the editor's tree; with a query, the `@open`/`@close` pair at the caret replaces the built-in `()`, `[]`, `{}` walk. A language's declared `brackets` go to `set_language_config`, so they close automatically and are skipped over when typed. |
+| `indents.scm` | Nothing: `IndentationRules` are regular expressions over the line, and Enter otherwise copies the line's indent or indents after a `BracketPair` opener. | `FileEditor` captures the engine's `Enter` action before the engine sees it, asks the query on its own tree, and inserts the newline and indent as one edit (`apply_text_edit`, one undo step). With a completion or intention list open, several carets or a selection, the engine's Enter runs unchanged. |
+| `outline.scm` | Not an engine concern. | `FileEditor::outline_symbols` nests the `@item`s into `DocumentSymbol`s. Structure shows them when there is no language server, or it gives no symbols; the breadcrumbs use the items enclosing the caret. |
+| `folds.scm` | `InputHighlighter::fold_ranges` and `fold_ranges_for_edit` return the candidates; the editor's highlighter wrapper implements them. | With a query, the multi-row `@fold` nodes are the candidates instead of every multi-row named node. |
+| `injections.scm` | `GrammarConfig::injections`: gpui-component's `SyntaxHighlighter` parses injection layers from `@injection.content` with `@injection.language` or `#set! injection.language`, and `injection.combined`. | The query is put into the grammar's `GrammarConfig` by registering the grammar again. The injected language must be a grammar in the registry (bundled or a plugin's). |
+
+Limits of the engine, recorded so that nobody looks for them again:
+
+- **Indent is computed on Enter only.** The engine has no hook for the
+  indent of a pasted block or of a typed closing token, so `@end` does not
+  outdent a line as it is typed, and Reformat is the language server's.
+- **Injected text is highlighted, nothing more.** The editor's own tree is
+  the outer grammar's: outline, folds, brackets and indents do not see
+  inside an injection, and Comment with Line Comment uses the outer
+  language's tokens there. The highlighter keeps its injection layers
+  private (`injection_parse_data`).
+- **Captures of the injected grammar are named as that grammar names
+  them.** They resolve through the same `SchemeHighlightStyles`, so there
+  is no per-language override inside an injection.
+- **The registry cannot unregister.** Taking a grammar's injections or the
+  grammar itself away registers the name again (without injections, or as
+  plain text). `set_language_config` has no removal either: a removed
+  language's bracket pairs stay under its grammar name, which nothing
+  uses once the grammar is plain text.
+- **Auto-closing follows `auto_close_before`.** A declared pair closes
+  only before whitespace, the end of the text or one of `;:.,=}])>` (the
+  engine's default set); the manifest cannot change the set.
+
 ## Still open
 
 | IntelliJ behavior | Why | What would close it |

@@ -33,8 +33,9 @@ use state::{PluginState, wit, wit01, wit02};
 use crate::{
     manifest::EditorAccess,
     model::{
-        ColorSchemeFragment, EditorEventKind, Grammar, HostError, LogLevel, LspServerConfig,
-        Notification, PluginMenu, StatusWidget, TextEdit, TextPosition, TextRange, ToolWindow,
+        ColorSchemeFragment, EditorEventKind, Grammar, HostError, LanguageQueries, LogLevel,
+        LspServerConfig, Notification, PluginMenu, StatusWidget, TextEdit, TextPosition, TextRange,
+        ToolWindow,
     },
     schema::SettingsSchema,
     settings::SettingsStore,
@@ -205,6 +206,10 @@ pub(crate) enum Request {
     OpenFile {
         document: String,
         position: Option<TextPosition>,
+        reply: Reply<()>,
+    },
+    RegisterQueries {
+        queries: LanguageQueries,
         reply: Reply<()>,
     },
 }

@@ -48,3 +48,4 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 futures = "0.3"
 serde_json.workspace = true
 tempfile = "3"
+regex = "1"

@@ -19,8 +19,9 @@ use crate::{
         RequestedCapabilities,
     },
     model::{
-        ColorSchemeFragment, EditorEvent, EditorEventKind, Grammar, HostError, LogLevel,
-        LspServerConfig, Notification, PluginMenu, StatusWidget, ToolWindow,
+        AppearanceFile, ColorSchemeFragment, DeclaredLanguage, EditorEvent, EditorEventKind,
+        Grammar, HostError, LanguageGrammar, LanguageQueries, LogLevel, LspServerConfig,
+        Notification, PluginMenu, QueryFiles, StatusWidget, ToolWindow,
     },
     package::{InstallError, StagedPackage},
     runtime::{
@@ -433,7 +434,28 @@ pub enum PluginEvent {
         /// The fragment.
         fragment: ColorSchemeFragment,
     },
-    /// A plugin stopped; drop all its language contributions.
+    /// A plugin's manifest declares a language (`[[languages]]`).
+    LanguageDeclared {
+        /// The language.
+        language: DeclaredLanguage,
+    },
+    /// A plugin registered extra tree-sitter queries for a language.
+    QueriesRegistered {
+        /// The queries.
+        queries: LanguageQueries,
+    },
+    /// A plugin's manifest declares an IntelliJ theme (`[[themes]]`).
+    ThemeDeclared {
+        /// The `.theme.json`.
+        theme: AppearanceFile,
+    },
+    /// A plugin's manifest declares an editor color scheme
+    /// (`[[color-schemes]]`).
+    ColorSchemeFileDeclared {
+        /// The `.icls` or scheme `.xml`.
+        scheme: AppearanceFile,
+    },
+    /// A plugin stopped; drop all its language and appearance contributions.
     LanguageContributionsRemoved {
         /// The stopped plugin.
         plugin_id: SharedString,
@@ -476,6 +498,11 @@ struct PluginEntry {
     lsp_servers: Vec<LspServerConfig>,
     grammars: Vec<Grammar>,
     color_schemes: Vec<ColorSchemeFragment>,
+    /// What the manifest declares, applied while the plugin is enabled.
+    declared_languages: Vec<DeclaredLanguage>,
+    queries: Vec<LanguageQueries>,
+    themes: Vec<AppearanceFile>,
+    scheme_files: Vec<AppearanceFile>,
     /// The editor events the running plugin subscribed to.
     subscriptions: BTreeSet<EditorEventKind>,
     /// The menus the running plugin added its actions to.
@@ -683,6 +710,10 @@ impl PluginManager {
                 lsp_servers: Vec::new(),
                 grammars: Vec::new(),
                 color_schemes: Vec::new(),
+                declared_languages: Vec::new(),
+                queries: Vec::new(),
+                themes: Vec::new(),
+                scheme_files: Vec::new(),
                 subscriptions: BTreeSet::new(),
                 menu_entries: Vec::new(),
             },
@@ -703,30 +734,157 @@ impl PluginManager {
         }
         let generation = self.next_generation;
         self.next_generation += 1;
+        let has_component = entry.info.manifest.component().is_some();
 
-        let started = self.instance_spec(entry, generation).and_then(|spec| {
+        // The manifest's declarations come first, so a component's
+        // `activate` already finds its languages and themes.
+        let started = self.apply_declarations(plugin_id, cx).and_then(|()| {
+            if !has_component {
+                return Ok(None);
+            }
+            let entry = &self.plugins[plugin_id];
+            let spec = self.instance_spec(entry, generation)?;
             if self.engine.is_none() {
                 let engine = PluginEngine::new().map_err(|error| format!("{error:#}"))?;
                 self.engine = Some(engine);
             }
             let engine = self.engine.as_ref().expect("engine was just created");
-            spawn_instance(engine, spec, self.sink.clone()).map_err(|error| error.to_string())
+            spawn_instance(engine, spec, self.sink.clone())
+                .map(Some)
+                .map_err(|error| error.to_string())
         });
 
         let entry = self.plugins.get_mut(plugin_id).expect("looked up above");
         entry.generation = generation;
         let (status, result) = match started {
-            Ok(handle) => {
+            // A plugin without code is running once its declarations are.
+            Ok(None) => (PluginStatus::Active, Ok(())),
+            Ok(Some(handle)) => {
                 entry.handle = Some(handle);
                 (PluginStatus::Loading, Ok(()))
             }
-            Err(message) => (
-                PluginStatus::Failed(message.clone().into()),
-                Err(PluginError::Runtime(message)),
-            ),
+            Err(message) => {
+                // Take back the declarations applied before the failure,
+                // and whatever the host kept of the one that failed.
+                self.stop(plugin_id, PluginStatus::Disabled, cx);
+                self.language.clone().contributions_removed(plugin_id, cx);
+                (
+                    PluginStatus::Failed(message.clone().into()),
+                    Err(PluginError::Runtime(message)),
+                )
+            }
         };
         self.set_status(plugin_id, status, cx);
         result
+    }
+
+    /// Resolves the manifest's declarations against the package and hands
+    /// them to the [`LanguageHost`]. A declared grammar whose module is
+    /// missing, a file outside the package or a refusal of the host fails
+    /// the plugin with a message fit for the user.
+    fn apply_declarations(
+        &mut self,
+        plugin_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let entry = &self.plugins[plugin_id];
+        let manifest = entry.info.manifest.clone();
+        let contributions = manifest.contributions();
+        if contributions.is_empty() {
+            return Ok(());
+        }
+        let id = SharedString::from(manifest.id().to_owned());
+        let package = entry
+            .info
+            .dir
+            .canonicalize()
+            .map_err(|error| format!("cannot open {}: {error}", entry.info.dir.display()))?;
+
+        for grammar in contributions.grammars() {
+            let relative = grammar.wasm_path();
+            if !package.join(&relative).is_file() {
+                return Err(format!(
+                    "the grammar `{}` has no built module: {} is missing from the package \
+                     (the publish step or `cargo xtask plugin-pack` builds it)",
+                    grammar.name(),
+                    relative.display()
+                ));
+            }
+        }
+
+        let mut languages = Vec::new();
+        for decl in contributions.languages() {
+            let grammar = match decl.grammar() {
+                Some(name) => Some(
+                    match contributions.grammars().iter().find(|g| g.name() == name) {
+                        Some(source) => {
+                            LanguageGrammar::Wasm(package_file(&package, &source.wasm_path())?)
+                        }
+                        None => LanguageGrammar::Bundled(name.to_owned().into()),
+                    },
+                ),
+                None => None,
+            };
+            let mut queries = QueryFiles::default();
+            if let Some(dir) = decl.queries() {
+                let dir_path = package.join(dir);
+                if !dir_path.is_dir() {
+                    return Err(format!(
+                        "the queries directory {} of the language `{}` is missing",
+                        dir.display(),
+                        decl.id()
+                    ));
+                }
+                for name in QueryFiles::FILE_NAMES {
+                    let relative = dir.join(name);
+                    if package.join(&relative).exists() {
+                        queries.set(name, package_file(&package, &relative)?);
+                    }
+                }
+            }
+            languages.push(DeclaredLanguage::new(id.clone(), decl, grammar, queries));
+        }
+        let themes = contributions
+            .themes()
+            .iter()
+            .map(|path| {
+                package_file(&package, path)
+                    .map(|p| AppearanceFile::new(id.clone(), package.clone(), p))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let schemes = contributions
+            .color_schemes()
+            .iter()
+            .map(|path| {
+                package_file(&package, path)
+                    .map(|p| AppearanceFile::new(id.clone(), package.clone(), p))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let host = self.language.clone();
+        // Color schemes first: a theme may name one of them.
+        for scheme in schemes {
+            host.color_scheme_declared(&scheme, cx).map_err(|error| {
+                format!("the color scheme {}: {error}", scheme.path().display())
+            })?;
+            self.plugins[plugin_id].scheme_files.push(scheme.clone());
+            cx.emit(PluginEvent::ColorSchemeFileDeclared { scheme });
+        }
+        for theme in themes {
+            host.theme_declared(&theme, cx)
+                .map_err(|error| format!("the theme {}: {error}", theme.path().display()))?;
+            self.plugins[plugin_id].themes.push(theme.clone());
+            cx.emit(PluginEvent::ThemeDeclared { theme });
+        }
+        for language in languages {
+            host.language_declared(&language, cx)
+                .map_err(|error| format!("the language `{}`: {error}", language.id()))?;
+            self.plugins[plugin_id]
+                .declared_languages
+                .push(language.clone());
+            cx.emit(PluginEvent::LanguageDeclared { language });
+        }
+        Ok(())
     }
 
     /// Starts every plugin that is not running.
@@ -1041,6 +1199,18 @@ impl PluginManager {
         self.plugins.values().flat_map(|entry| &entry.grammars)
     }
 
+    /// Every language the manifests of enabled plugins declare.
+    pub fn declared_languages(&self) -> impl Iterator<Item = &DeclaredLanguage> {
+        self.plugins
+            .values()
+            .flat_map(|entry| &entry.declared_languages)
+    }
+
+    /// Every theme file the manifests of enabled plugins declare.
+    pub fn declared_themes(&self) -> impl Iterator<Item = &AppearanceFile> {
+        self.plugins.values().flat_map(|entry| &entry.themes)
+    }
+
     /// Every color scheme fragment contributed by running plugins.
     pub fn color_schemes(&self) -> impl Iterator<Item = &ColorSchemeFragment> {
         self.plugins.values().flat_map(|entry| &entry.color_schemes)
@@ -1198,12 +1368,10 @@ impl PluginManager {
             plugin_id: manifest.id().to_owned().into(),
             version: manifest.version().to_string(),
             generation,
-            // Plugins without code (API 0.3) are loaded by milestone 5
-            // item 2; until then they fail here.
             component_path: package_dir.join(
-                manifest.component().ok_or_else(|| {
-                    "plugins without a component are not supported yet".to_owned()
-                })?,
+                manifest
+                    .component()
+                    .ok_or_else(|| "the plugin has no component".to_owned())?,
             ),
             package_dir,
             roots,
@@ -1283,10 +1451,18 @@ impl PluginManager {
         };
         let had_language = !entry.lsp_servers.is_empty()
             || !entry.grammars.is_empty()
-            || !entry.color_schemes.is_empty();
+            || !entry.color_schemes.is_empty()
+            || !entry.declared_languages.is_empty()
+            || !entry.queries.is_empty()
+            || !entry.themes.is_empty()
+            || !entry.scheme_files.is_empty();
         entry.lsp_servers.clear();
         entry.grammars.clear();
         entry.color_schemes.clear();
+        entry.declared_languages.clear();
+        entry.queries.clear();
+        entry.themes.clear();
+        entry.scheme_files.clear();
         if had_language {
             self.language.clone().contributions_removed(&plugin_id, cx);
             cx.emit(PluginEvent::LanguageContributionsRemoved {
@@ -1609,6 +1785,16 @@ impl PluginManager {
             } => {
                 let _ = reply.send(editor.open_file(&document, position, cx));
             }
+            Request::RegisterQueries { queries, reply } => {
+                let result = self.language.clone().queries_registered(&queries, cx);
+                if result.is_ok() {
+                    if let Some(entry) = self.plugins.get_mut(&plugin_id) {
+                        entry.queries.push(queries.clone());
+                    }
+                    cx.emit(PluginEvent::QueriesRegistered { queries });
+                }
+                let _ = reply.send(result);
+            }
         }
     }
 
@@ -1645,5 +1831,22 @@ impl PluginManager {
             action_id,
         });
         Ok(())
+    }
+}
+
+/// `relative` inside the (canonical) package directory, following links:
+/// a file that resolves outside the package is refused.
+fn package_file(package: &Path, relative: &Path) -> Result<PathBuf, String> {
+    let full = package.join(relative);
+    match full.canonicalize() {
+        Ok(real) if real.is_file() && real.starts_with(package) => Ok(real),
+        Ok(_) => Err(format!(
+            "{} is not a file inside the plugin package",
+            relative.display()
+        )),
+        Err(_) => Err(format!(
+            "{} is missing from the package",
+            relative.display()
+        )),
     }
 }

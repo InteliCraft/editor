@@ -544,7 +544,12 @@ impl StructureView {
         let document = editor
             .path()
             .and_then(|path| DocumentId::from_path(path).ok());
-        let (Some(service), Some(document), Some(path)) = (service, document, editor.path()) else {
+        // Without a language server, or when it gives no symbols, the
+        // grammar's `outline.scm` does.
+        let outline = editor
+            .outline_symbols(cx)
+            .map(DocumentSymbolResponse::Nested);
+        let Some(path) = editor.path() else {
             self.fetch = Task::ready(());
             self.show(None, cx);
             return;
@@ -553,6 +558,28 @@ impl StructureView {
         let name = editor.title();
         let icon = project::file_icon(&name);
         let text = editor.editor_state().read(cx).text().clone();
+        let (Some(service), Some(document)) = (service, document) else {
+            self.fetch = Task::ready(());
+            let outline = outline.map(|response| {
+                let root = StructureNodeId::file(&key);
+                let mut symbols = HashMap::new();
+                let top = insert_symbols(
+                    raw_symbols(Some(response), &text),
+                    &root,
+                    None,
+                    &mut symbols,
+                );
+                Outline {
+                    root,
+                    name,
+                    icon,
+                    symbols,
+                    top,
+                }
+            });
+            self.show(outline, cx);
+            return;
+        };
         let request = service.document_symbols(&document);
         self.fetch = cx.spawn(async move |this, cx| {
             let response = request.await;
@@ -560,6 +587,16 @@ impl StructureView {
                 if this.revision != revision {
                     return;
                 }
+                let has_symbols = |response: &Option<DocumentSymbolResponse>| match response {
+                    Some(DocumentSymbolResponse::Nested(symbols)) => !symbols.is_empty(),
+                    Some(DocumentSymbolResponse::Flat(symbols)) => !symbols.is_empty(),
+                    None => false,
+                };
+                let response = match response {
+                    Ok(response) if !has_symbols(&response) && outline.is_some() => Ok(outline),
+                    Err(_) if outline.is_some() => Ok(outline),
+                    other => other,
+                };
                 match response {
                     Ok(response) => {
                         let root = StructureNodeId::file(&key);

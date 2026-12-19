@@ -1,7 +1,9 @@
 //! `cargo xtask install-plugins [--dest DIR] [NAME...]`: builds the sample
 //! plugins in `plugins/` for `wasm32-wasip2` and installs each as
 //! `<dest>/<id>/{plugin.toml, plugin.wasm}`, plus the package's other
-//! directories (such as `lang-xml/grammar/`).
+//! directories (such as `lang-xml/grammar/`). A plugin without code (a
+//! manifest without `component`, and no `Cargo.toml`) is not built: its
+//! manifest and directories are copied as they are.
 //!
 //! The default destination is the application's plugins directory,
 //! `<data dir>/intelicraft/plugins`. `test-probe` and `compat-v01` are test
@@ -23,6 +25,8 @@ const FIXTURES: &[&str] = &["test-probe", "compat-v01"];
 #[derive(Deserialize)]
 struct Manifest {
     id: String,
+    #[serde(default)]
+    component: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -52,18 +56,7 @@ pub fn run(root: &Path, args: Vec<String>) -> Result<()> {
     };
 
     let plugins = root.join("plugins");
-    let status = Command::new(env!("CARGO"))
-        .current_dir(&plugins)
-        .args(["build", "--release", "--target", TARGET])
-        .status()
-        .context("running cargo build for the plugins")?;
-    if !status.success() {
-        bail!(
-            "building the plugins failed (is the {TARGET} target installed? `rustup target add {TARGET}`)"
-        );
-    }
-
-    let mut installed = 0;
+    let mut wanted = Vec::new();
     for entry in fs::read_dir(&plugins)? {
         let dir = entry?.path();
         let manifest_path = dir.join("plugin.toml");
@@ -71,29 +64,56 @@ pub fn run(root: &Path, args: Vec<String>) -> Result<()> {
             continue;
         }
         let name = dir.file_name().unwrap().to_string_lossy().into_owned();
-        let wanted = if only.is_empty() {
+        let selected = if only.is_empty() {
             !FIXTURES.contains(&name.as_str())
         } else {
             only.contains(&name)
         };
-        if !wanted {
+        if !selected {
             continue;
         }
         let manifest: Manifest = toml::from_str(&fs::read_to_string(&manifest_path)?)
             .with_context(|| format!("parsing {}", manifest_path.display()))?;
-        let cargo: CargoManifest = toml::from_str(&fs::read_to_string(dir.join("Cargo.toml"))?)?;
-        let wasm = plugins
-            .join("target")
-            .join(TARGET)
-            .join("release")
-            .join(format!("{}.wasm", cargo.package.name.replace('-', "_")));
-        if !wasm.is_file() {
-            bail!("{} was not built", wasm.display());
+        wanted.push((dir, manifest));
+    }
+    if wanted.is_empty() {
+        bail!("no plugin matched");
+    }
+
+    // Only plugins with code need the wasm build.
+    if wanted
+        .iter()
+        .any(|(_, manifest)| manifest.component.is_some())
+    {
+        let status = Command::new(env!("CARGO"))
+            .current_dir(&plugins)
+            .args(["build", "--release", "--target", TARGET])
+            .status()
+            .context("running cargo build for the plugins")?;
+        if !status.success() {
+            bail!(
+                "building the plugins failed (is the {TARGET} target installed? `rustup target add {TARGET}`)"
+            );
         }
+    }
+
+    for (dir, manifest) in wanted {
         let package = dest.join(&manifest.id);
         fs::create_dir_all(&package)?;
-        fs::copy(&manifest_path, package.join("plugin.toml"))?;
-        fs::copy(&wasm, package.join("plugin.wasm"))?;
+        fs::copy(dir.join("plugin.toml"), package.join("plugin.toml"))?;
+        if let Some(component) = &manifest.component {
+            let cargo: CargoManifest =
+                toml::from_str(&fs::read_to_string(dir.join("Cargo.toml"))?)?;
+            let wasm = plugins
+                .join("target")
+                .join(TARGET)
+                .join("release")
+                .join(format!("{}.wasm", cargo.package.name.replace('-', "_")));
+            if !wasm.is_file() {
+                bail!("{} was not built", wasm.display());
+            }
+            fs::copy(&wasm, package.join(component))?;
+        }
         for entry in fs::read_dir(&dir)? {
             let path = entry?.path();
             if path.is_dir() && path.file_name().is_some_and(|name| name != "src") {
@@ -101,10 +121,6 @@ pub fn run(root: &Path, args: Vec<String>) -> Result<()> {
             }
         }
         println!("installed {} → {}", manifest.id, package.display());
-        installed += 1;
-    }
-    if installed == 0 {
-        bail!("no plugin matched");
     }
     Ok(())
 }

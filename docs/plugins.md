@@ -1,8 +1,10 @@
 # Plugins in the application
 
-Intelicraft loads WebAssembly component plugins at startup. A plugin package
-is a directory holding a `plugin.toml` manifest and the component it names
-(`component = "plugin.wasm"`).
+Intelicraft loads plugins at startup. A plugin package is a directory
+holding a `plugin.toml` manifest and, for a plugin with code, the
+WebAssembly component it names (`component = "plugin.wasm"`). A plugin
+without code (API 0.3) only declares languages, themes and color schemes in
+its manifest; it loads without Wasmtime.
 
 ## Where plugins are loaded from
 
@@ -76,14 +78,15 @@ the plugin's entry; its settings and data directory stay.
 
 ```sh
 rustup target add wasm32-wasip2   # once
-cargo xtask install-plugins       # builds and installs hello-toolwindow, lang-rust and lang-xml
+cargo xtask install-plugins       # builds and installs hello-toolwindow, lang-rust, lang-xml and theme-dusk
 ```
 
 | Sample | Shows |
 | --- | --- |
 | `hello-toolwindow` | An action in Tools, a notification, a tool window, a status bar widget and a settings page. |
 | `lang-rust` | A language server (rust-analyzer). |
-| `lang-xml` | XML highlighting from a tree-sitter grammar compiled to WebAssembly. |
+| `lang-xml` | XML highlighting from a tree-sitter grammar compiled to WebAssembly, with outline, bracket, fold and indent queries. |
+| `theme-dusk` | A plugin without code: one `.theme.json` and one `.icls`. `install-plugins` copies it without building anything. |
 
 `test-probe` and `compat-v01` are fixtures of the plugin-host tests.
 
@@ -306,6 +309,69 @@ usual tree-sitter ones (`keyword`, `string`, `tag`, `property`…). Files
 already open when the grammar loads are highlighted with it, and go back to
 plain text when the plugin is disabled or uninstalled.
 
+### Extra tree-sitter queries
+
+A plugin that registers a grammar can add the other queries Intelicraft
+reads (API 0.3), for its own language or another one with a grammar:
+
+```rust
+Queries::new("xml")
+    .outline("grammar/outline.scm")
+    .brackets("grammar/brackets.scm")
+    .folds("grammar/folds.scm")
+    .indents("grammar/indents.scm")
+    .register()?;
+```
+
+It fails with `not-found` when no grammar of the language is registered,
+and with `invalid-argument` for a path outside the package or a set with
+no file. The captures follow Zed and nvim-treesitter:
+
+| File | Captures | What it does |
+| --- | --- | --- |
+| `outline.scm` | `@item` on the symbol's node, `@name` on its label, optional `@context` | The Structure tool window when no language server gives symbols, and the breadcrumbs. |
+| `brackets.scm` | `@open`, `@close` in one pattern | The pair highlighted at the caret (`MATCHED_BRACE_ATTRIBUTES`). |
+| `folds.scm` | `@fold` | The folding regions, instead of every multi-line node. |
+| `indents.scm` | `@indent` (or `@indent.begin`), `@end` (or `@outdent`, `@indent.end`, `@indent.branch`) | Enter inside an `@indent` node opened on the line indents one level; Enter right before its `@end` token puts that token on its own line. |
+| `injections.scm` | `@injection.content`, `@injection.language` or `#set! injection.language` | Highlights an embedded language when its grammar is present. |
+
+## Plugins without code
+
+From API 0.3, `component` is optional. A manifest without it declares
+what it contributes; enabling the plugin applies the declarations at once
+(it is Active without a thread), and disabling, updating or uninstalling
+it takes them back. A plugin with a component may declare the same
+tables: they are applied before its `activate` runs.
+
+```toml
+id = "theme-dusk"
+name = "Dusk Theme"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+api = "0.3"
+
+[[themes]]
+path = "themes/dusk.theme.json"
+
+[[color-schemes]]
+path = "themes/Dusk.icls"
+```
+
+| Table | Contributes |
+| --- | --- |
+| `[grammars.<name>]` | A tree-sitter grammar by `repository`, `rev` (a full commit hash) and optional `path`. The publish step builds it into `grammars/<name>.wasm` in the package; a package without that file fails to load with a message naming it. |
+| `[[languages]]` | A language: `id`, `name`, `grammar` (a declared grammar or one the editor bundles, such as `json`), `files` globs, `first-line` (a regular expression for files the globs miss), `queries` (a directory holding any of `highlights.scm`, `brackets.scm`, `indents.scm`, `outline.scm`, `injections.scm`, `folds.scm`), `line-comment`, `block-comment` (Comment with Line/Block Comment), `brackets` (closed automatically, and Enter between them indents) and `indent` (one indent level, such as `"  "` or `"\t"`). |
+| `[[themes]]` | An IntelliJ `.theme.json`, read as IntelliJ reads one: `parentTheme` (a bundled theme such as `Islands Dark`), `dark`, named `colors` and `ui` keys. `editorScheme` names a scheme, or a scheme file path inside the package. It appears in Settings › Appearance › Theme and in the Home frame's theme switcher; its name must not be a bundled theme's. When the plugin goes, the default theme takes over. |
+| `[[color-schemes]]` | An IntelliJ editor color scheme (`.icls` or scheme `.xml`), with `parent_scheme`. It appears in Settings › Editor › Color Scheme. |
+| `[[keymaps]]`, `[[actions]]` | IntelliJ keymap files and default shortcuts (the keymap work of milestone 5). |
+
+Every path is relative to the package and must stay inside it, links
+included. A language on a bundled grammar gets a grammar of its own id, so
+its queries apply to its files only. A language id the editor knows
+without a grammar (like `xml`) takes the declaration; the editor's entry
+comes back when the plugin goes. A declared language cannot replace a
+language the editor highlights with a built-in grammar.
+
 ## Publishing to the marketplace
 
 The marketplace is the registry repository
@@ -356,7 +422,8 @@ has the details.
    does; after the merge, later releases appear in the index within the
    hour.
 
-The zip holds `plugin.toml` and the component at its root, and optionally
+The zip holds `plugin.toml` and the component (if the plugin has code) at
+its root, and optionally
 `README.md` (the marketplace page) and `icon.svg`. Intelicraft unpacks
 whatever else it holds as well, so a package that ships more files, such
 as a grammar, needs them in the zip.

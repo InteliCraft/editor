@@ -1,9 +1,13 @@
 //! Sample plugin: XML highlighting from a tree-sitter grammar compiled to
 //! WebAssembly (`grammar/tree-sitter-xml.wasm`, MIT, see `grammar/LICENSE`)
-//! and its highlight query. The grammar files ship in the plugin package
-//! next to `plugin.wasm`; `grammar/build.sh` rebuilds the grammar.
+//! and its highlight query, plus outline, bracket, fold and indent queries
+//! (API 0.3). The grammar files ship in the plugin package next to
+//! `plugin.wasm`; `grammar/build.sh` rebuilds the grammar.
 
-use plugin_sdk::{Plugin, PluginContext, language::Grammar};
+use plugin_sdk::{
+    Plugin, PluginContext,
+    language::{Grammar, Queries},
+};
 
 struct LangXml;
 
@@ -15,6 +19,12 @@ impl Plugin for LangXml {
             .file_glob("*.xsd")
             .file_glob("*.xsl")
             .file_glob("*.svg")
+            .register()?;
+        Queries::new("xml")
+            .outline("grammar/outline.scm")
+            .brackets("grammar/brackets.scm")
+            .folds("grammar/folds.scm")
+            .indents("grammar/indents.scm")
             .register()?;
         Ok(Self)
     }

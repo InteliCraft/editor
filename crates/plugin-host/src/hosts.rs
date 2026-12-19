@@ -12,7 +12,8 @@ use std::{cell::RefCell, collections::BTreeMap};
 use gpui_kit::App;
 
 use crate::model::{
-    ColorSchemeFragment, Grammar, HostError, LspServerConfig, TextEdit, TextPosition, TextRange,
+    AppearanceFile, ColorSchemeFragment, DeclaredLanguage, Grammar, HostError, LanguageQueries,
+    LspServerConfig, TextEdit, TextPosition, TextRange,
 };
 
 /// Gives plugins access to open documents. Calls arrive only from plugins
@@ -59,8 +60,14 @@ pub trait EditorHost {
     ) -> Result<(), HostError>;
 }
 
-/// Receives the language contributions of plugins. The same data is emitted
-/// as [`PluginEvent`](crate::PluginEvent)s; implement whichever fits.
+/// Receives the language and appearance contributions of plugins: what
+/// their components register and what their manifests declare (API 0.3).
+/// The same data is emitted as [`PluginEvent`](crate::PluginEvent)s;
+/// implement whichever fits.
+///
+/// The `*_declared` methods and [`queries_registered`](Self::queries_registered)
+/// may refuse a contribution: the error is shown as the plugin's failure
+/// (declarations) or returned to the plugin (queries).
 pub trait LanguageHost {
     /// A plugin registered a language server.
     fn lsp_server_registered(&self, config: &LspServerConfig, cx: &mut App) {
@@ -77,7 +84,42 @@ pub trait LanguageHost {
         let _ = (fragment, cx);
     }
 
-    /// A plugin stopped: drop every language contribution it made.
+    /// A plugin's manifest declares a language (`[[languages]]`).
+    fn language_declared(
+        &self,
+        language: &DeclaredLanguage,
+        cx: &mut App,
+    ) -> Result<(), HostError> {
+        let _ = (language, cx);
+        Ok(())
+    }
+
+    /// A plugin registered extra queries for a language. Refuse with
+    /// [`HostError::NotFound`] when no grammar of that language is known.
+    fn queries_registered(&self, queries: &LanguageQueries, cx: &mut App) -> Result<(), HostError> {
+        let _ = (queries, cx);
+        Ok(())
+    }
+
+    /// A plugin's manifest declares an IntelliJ `.theme.json` (`[[themes]]`).
+    fn theme_declared(&self, theme: &AppearanceFile, cx: &mut App) -> Result<(), HostError> {
+        let _ = (theme, cx);
+        Ok(())
+    }
+
+    /// A plugin's manifest declares an IntelliJ editor color scheme
+    /// (`[[color-schemes]]`).
+    fn color_scheme_declared(
+        &self,
+        scheme: &AppearanceFile,
+        cx: &mut App,
+    ) -> Result<(), HostError> {
+        let _ = (scheme, cx);
+        Ok(())
+    }
+
+    /// A plugin stopped: drop every language and appearance contribution it
+    /// made.
     fn contributions_removed(&self, plugin_id: &str, cx: &mut App) {
         let _ = (plugin_id, cx);
     }
@@ -271,6 +313,10 @@ pub struct RecordingLanguageHost {
     lsp_servers: RefCell<Vec<LspServerConfig>>,
     grammars: RefCell<Vec<Grammar>>,
     color_schemes: RefCell<Vec<ColorSchemeFragment>>,
+    languages: RefCell<Vec<DeclaredLanguage>>,
+    queries: RefCell<Vec<LanguageQueries>>,
+    themes: RefCell<Vec<AppearanceFile>>,
+    scheme_files: RefCell<Vec<AppearanceFile>>,
 }
 
 impl RecordingLanguageHost {
@@ -293,6 +339,26 @@ impl RecordingLanguageHost {
     pub fn color_schemes(&self) -> Vec<ColorSchemeFragment> {
         self.color_schemes.borrow().clone()
     }
+
+    /// Languages currently declared.
+    pub fn languages(&self) -> Vec<DeclaredLanguage> {
+        self.languages.borrow().clone()
+    }
+
+    /// Query sets currently registered.
+    pub fn queries(&self) -> Vec<LanguageQueries> {
+        self.queries.borrow().clone()
+    }
+
+    /// Theme files currently declared.
+    pub fn themes(&self) -> Vec<AppearanceFile> {
+        self.themes.borrow().clone()
+    }
+
+    /// Color scheme files currently declared.
+    pub fn scheme_files(&self) -> Vec<AppearanceFile> {
+        self.scheme_files.borrow().clone()
+    }
 }
 
 impl LanguageHost for RecordingLanguageHost {
@@ -308,7 +374,69 @@ impl LanguageHost for RecordingLanguageHost {
         self.color_schemes.borrow_mut().push(fragment.clone());
     }
 
+    fn language_declared(
+        &self,
+        language: &DeclaredLanguage,
+        _cx: &mut App,
+    ) -> Result<(), HostError> {
+        self.languages.borrow_mut().push(language.clone());
+        Ok(())
+    }
+
+    /// Accepts queries for a language some plugin registered a grammar for
+    /// or declared.
+    fn queries_registered(
+        &self,
+        queries: &LanguageQueries,
+        _cx: &mut App,
+    ) -> Result<(), HostError> {
+        let language = queries.language_id();
+        let known = self
+            .grammars
+            .borrow()
+            .iter()
+            .any(|grammar| grammar.language_id() == language)
+            || self
+                .languages
+                .borrow()
+                .iter()
+                .any(|declared| declared.id() == language);
+        if !known {
+            return Err(HostError::NotFound(format!(
+                "no grammar of the language `{language}` is registered"
+            )));
+        }
+        self.queries.borrow_mut().push(queries.clone());
+        Ok(())
+    }
+
+    fn theme_declared(&self, theme: &AppearanceFile, _cx: &mut App) -> Result<(), HostError> {
+        self.themes.borrow_mut().push(theme.clone());
+        Ok(())
+    }
+
+    fn color_scheme_declared(
+        &self,
+        scheme: &AppearanceFile,
+        _cx: &mut App,
+    ) -> Result<(), HostError> {
+        self.scheme_files.borrow_mut().push(scheme.clone());
+        Ok(())
+    }
+
     fn contributions_removed(&self, plugin_id: &str, _cx: &mut App) {
+        self.languages
+            .borrow_mut()
+            .retain(|l| l.plugin_id().as_ref() != plugin_id);
+        self.queries
+            .borrow_mut()
+            .retain(|q| q.plugin_id().as_ref() != plugin_id);
+        self.themes
+            .borrow_mut()
+            .retain(|t| t.plugin_id().as_ref() != plugin_id);
+        self.scheme_files
+            .borrow_mut()
+            .retain(|s| s.plugin_id().as_ref() != plugin_id);
         self.lsp_servers
             .borrow_mut()
             .retain(|c| c.plugin_id().as_ref() != plugin_id);

@@ -530,3 +530,48 @@ async fn problems_follow_the_editor_and_enter_navigates(cx: &mut TestAppContext)
         Some("No problems in main.rs")
     );
 }
+
+#[gpui_kit::test]
+async fn structure_falls_back_to_the_grammars_outline_query(cx: &mut TestAppContext) {
+    // A plugin grammar with an `outline.scm` and no language server: the
+    // sample `lang-xml` grammar and queries.
+    let grammar =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/lang-xml/grammar");
+    let read = |name: &str| std::fs::read_to_string(grammar.join(name)).unwrap();
+    let wasm = std::fs::read(grammar.join("tree-sitter-xml.wasm")).unwrap();
+    editor::register_wasm_grammar("xml-structure", "xml", &wasm, &read("highlights.scm")).unwrap();
+    editor::register_language_queries(
+        "xml-structure",
+        editor::LanguageQuerySources::new().outline(read("outline.scm")),
+    )
+    .unwrap();
+    let (host, cx) = open(cx);
+    cx.update(|_, cx| {
+        lang_api::LanguageRegistry::global_mut(cx).register(
+            lang_api::LanguageConfig::new("xml-structure", "XML")
+                .extensions(["xml-structure"])
+                .grammar("xml-structure"),
+        );
+    });
+    let (structure, xml) = host.update_in(cx, |host, window, cx| {
+        let text = "<project>\n  <name>demo</name>\n  <build/>\n</project>\n";
+        let xml = cx.new(|cx| {
+            FileEditor::from_text(Some("/ws/pom.xml-structure".into()), text, window, cx)
+        });
+        // Shown, so the engine parses it.
+        host.main = xml.clone();
+        cx.notify();
+        (host.structure.clone(), xml)
+    });
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    structure.update(cx, |view, cx| view.set_editor(Some(xml), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        structure_labels(&host, cx),
+        ["pom.xml-structure", "project", "name", "build"]
+    );
+}

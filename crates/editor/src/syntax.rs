@@ -20,6 +20,7 @@ use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::{Context, HighlightStyle, SharedString, Window};
 
 use crate::grammar;
+use crate::queries::{self, OutlineItem};
 
 /// A shared handle on the parser of one editor.
 #[derive(Clone, Default)]
@@ -61,10 +62,51 @@ impl SyntaxTree {
         Some(f(tree, highlighter.text()))
     }
 
-    /// The scopes around `offset`, outermost first.
+    /// The grammar the current tree was parsed with.
+    fn grammar(&self) -> Option<SharedString> {
+        let slot = self.slot.borrow();
+        Some(slot.as_ref()?.borrow().language().clone())
+    }
+
+    /// The extra queries of the current grammar.
+    fn queries(&self) -> Option<std::sync::Arc<queries::CompiledQueries>> {
+        queries::queries_for(&self.grammar()?)
+    }
+
+    /// The scopes around `offset`, outermost first: the `outline.scm`
+    /// symbols enclosing it when the grammar has that query, else the
+    /// scopes the editor knows for the bundled grammars.
     pub fn breadcrumbs(&self, offset: usize) -> Vec<Breadcrumb> {
+        if let Some(items) = self.outline() {
+            return items
+                .into_iter()
+                .filter(|item| item.range.start <= offset && offset < item.range.end)
+                .map(|item| Breadcrumb {
+                    kind: BreadcrumbKind::Symbol,
+                    label: item.label.into(),
+                    offset: item.range.start,
+                })
+                .collect();
+        }
         self.with_tree(|tree, text| breadcrumbs(tree, text, offset))
             .unwrap_or_default()
+    }
+
+    /// The symbols of the grammar's `outline.scm`, or `None` without one.
+    pub(crate) fn outline(&self) -> Option<Vec<OutlineItem>> {
+        let queries = self.queries().filter(|queries| queries.has_outline())?;
+        self.with_tree(|tree, text| queries::outline_items(&queries, tree, text))
+            .flatten()
+    }
+
+    /// What Enter inserts at `offset` by the grammar's `indents.scm`, and
+    /// where the caret goes in it; `None` without the query.
+    pub(crate) fn newline_with_indent(&self, offset: usize, unit: &str) -> Option<(String, usize)> {
+        let queries = self.queries().filter(|queries| queries.has_indents())?;
+        self.with_tree(|tree, text| {
+            queries::newline_with_indent(&queries, tree, text, offset, unit)
+        })
+        .flatten()
     }
 
     /// The highlight capture names the syntax highlighter gives the whole
@@ -93,8 +135,15 @@ impl SyntaxTree {
 
     /// The bracket at or just before `offset` and its partner.
     pub fn matching_brackets(&self, offset: usize) -> Option<(Range<usize>, Range<usize>)> {
-        self.with_tree(|tree, _| matching_brackets(tree, offset))
-            .flatten()
+        let queries = self.queries();
+        self.with_tree(|tree, text| {
+            // A `brackets.scm` decides alone; without one the bundled
+            // grammars' `()`, `[]` and `{}` pair up.
+            queries
+                .and_then(|queries| queries::bracket_pair(&queries, tree, text, offset))
+                .unwrap_or_else(|| matching_brackets(tree, offset))
+        })
+        .flatten()
     }
 }
 
@@ -165,20 +214,38 @@ impl InputHighlighter for TreeSitterHighlighter {
     }
 
     fn fold_ranges(&self, text: &Rope) -> Vec<FoldRange> {
-        self.inner
-            .borrow()
+        let inner = self.inner.borrow();
+        let queries = queries::queries_for(inner.language());
+        inner
             .tree()
-            .map(|tree| fold_ranges(tree, text, 0..=usize::MAX, Some(&self.closers)))
+            .map(|tree| {
+                fold_ranges(
+                    tree,
+                    text,
+                    0..=usize::MAX,
+                    Some(&self.closers),
+                    queries.as_deref(),
+                )
+            })
             .unwrap_or_default()
     }
 
     fn fold_ranges_for_edit(&self, range: Range<usize>, text: &Rope) -> Vec<FoldRange> {
         let start_row = text.offset_to_point(range.start).row;
         let end_row = text.offset_to_point(range.end.min(text.len())).row;
-        self.inner
-            .borrow()
+        let inner = self.inner.borrow();
+        let queries = queries::queries_for(inner.language());
+        inner
             .tree()
-            .map(|tree| fold_ranges(tree, text, start_row..=end_row, Some(&self.closers)))
+            .map(|tree| {
+                fold_ranges(
+                    tree,
+                    text,
+                    start_row..=end_row,
+                    Some(&self.closers),
+                    queries.as_deref(),
+                )
+            })
             .unwrap_or_default()
     }
 }
@@ -188,13 +255,15 @@ impl InputHighlighter for TreeSitterHighlighter {
 /// closing row and the placeholder shows its text.
 pub type FoldClosers = Rc<RefCell<std::collections::HashMap<usize, SharedString>>>;
 
-/// Fold candidates: every multi-row named node whose rows meet `rows`. The
-/// closing text of bracket blocks goes to `closers`.
+/// Fold candidates: the `@fold` nodes of the grammar's `folds.scm`, else
+/// every multi-row named node, whose rows meet `rows`. The closing text of
+/// bracket blocks goes to `closers`.
 fn fold_ranges(
     tree: &tree_sitter::Tree,
     text: &Rope,
     rows: std::ops::RangeInclusive<usize>,
     closers: Option<&FoldClosers>,
+    queries: Option<&queries::CompiledQueries>,
 ) -> Vec<FoldRange> {
     fn collect(
         node: tree_sitter::Node,
@@ -216,11 +285,21 @@ fn fold_ranges(
         }
     }
 
-    let root = tree.root_node();
     let mut ranges = Vec::new();
-    let mut cursor = root.walk();
-    for child in root.named_children(&mut cursor) {
-        collect(child, text, &rows, &mut ranges);
+    if let Some(queries) = queries.filter(|queries| queries.has_folds()) {
+        for node in queries::fold_nodes(queries, tree, text, rows.clone()) {
+            if node.end_position().row > node.start_position().row
+                && let Some(range) = fold_range(node, text)
+            {
+                ranges.push(range);
+            }
+        }
+    } else {
+        let root = tree.root_node();
+        let mut cursor = root.walk();
+        for child in root.named_children(&mut cursor) {
+            collect(child, text, &rows, &mut ranges);
+        }
     }
     ranges.sort_by_key(|(range, _)| range.start_line);
     ranges.dedup_by_key(|(range, _)| range.start_line);
@@ -286,6 +365,8 @@ pub enum BreadcrumbKind {
     Impl,
     /// A function or method.
     Function,
+    /// A symbol of the grammar's `outline.scm`.
+    Symbol,
 }
 
 /// One scope of the breadcrumbs bar: `impl Editor` › `fn render()`.
@@ -535,7 +616,7 @@ mod tests {
         highlighter.update(None, &text, None);
         let tree = highlighter.tree().unwrap();
 
-        let folds = fold_ranges(tree, &text, 0..=usize::MAX, None);
+        let folds = fold_ranges(tree, &text, 0..=usize::MAX, None, None);
         assert!(folds.iter().any(|fold| fold.start_line == 0));
         assert!(folds.iter().any(|fold| fold.start_line == 1));
 

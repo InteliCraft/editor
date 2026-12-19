@@ -60,13 +60,26 @@ pub fn register_wasm_grammar(
     Query::new(&language, highlights)
         .with_context(|| format!("the highlight query of `{name}` does not compile"))?;
 
+    // Injections registered for the name before the grammar loaded.
+    let injections = crate::queries::injections_source(name)
+        .filter(|source| Query::new(&language, source).is_ok())
+        .unwrap_or_default();
+
     let active = Arc::new(AtomicBool::new(true));
     if let Some(previous) = registered().insert(name.to_owned(), active.clone()) {
         previous.store(false, Ordering::SeqCst);
     }
+    crate::queries::invalidate(name);
     registry.register(
         name,
-        &GrammarConfig::new(name, language.clone(), Vec::new(), highlights, "", ""),
+        &GrammarConfig::new(
+            name,
+            language.clone(),
+            Vec::new(),
+            highlights,
+            &injections,
+            "",
+        ),
     );
     let grammar = name.to_owned();
     registry.register_parser_factory(
@@ -84,18 +97,70 @@ pub fn register_wasm_grammar(
     Ok(())
 }
 
-/// Takes a grammar registered with [`register_wasm_grammar`] away: its
-/// files open as plain text again. Returns whether it was registered.
+/// Registers `name` as a copy of the grammar the editor bundles as
+/// `bundled`, for a language a plugin declares on a bundled grammar
+/// (`grammar = "json"`): its own queries then apply to its files only.
+/// `highlights` replaces the bundled highlight query when given.
+///
+/// Refuses to replace a grammar built into the editor, and an unknown
+/// `bundled` grammar. Taken away with [`unregister_wasm_grammar`].
+pub fn register_grammar_alias(name: &str, bundled: &str, highlights: Option<&str>) -> Result<()> {
+    let registry = GrammarRegistry::singleton();
+    if !registered().contains_key(name)
+        && registry
+            .language(name)
+            .is_some_and(|config| config.has_grammar())
+    {
+        bail!("the editor already has a `{name}` grammar");
+    }
+    let base = registry
+        .language(bundled)
+        .filter(|config| config.has_grammar() && !registered().contains_key(bundled))
+        .ok_or_else(|| anyhow!("the editor bundles no `{bundled}` grammar"))?;
+    let language = base.language.clone().expect("has_grammar checked it");
+    let highlights = match highlights {
+        Some(query) => {
+            Query::new(&language, query)
+                .with_context(|| format!("the highlight query of `{name}` does not compile"))?;
+            query.to_owned().into()
+        }
+        None => base.highlights.clone(),
+    };
+    let injections = crate::queries::injections_source(name)
+        .filter(|source| Query::new(&language, source).is_ok())
+        .map(Into::into)
+        .unwrap_or_else(|| base.injections.clone());
+    if let Some(previous) = registered().insert(name.to_owned(), Arc::new(AtomicBool::new(true))) {
+        previous.store(false, Ordering::SeqCst);
+    }
+    crate::queries::invalidate(name);
+    registry.register(
+        name,
+        &GrammarConfig {
+            name: name.to_owned().into(),
+            highlights,
+            injections,
+            ..base
+        },
+    );
+    Ok(())
+}
+
+/// Takes a grammar registered with [`register_wasm_grammar`] or
+/// [`register_grammar_alias`] away: its files open as plain text again.
+/// Returns whether it was registered.
 pub fn unregister_wasm_grammar(name: &str) -> bool {
     let Some(active) = registered().remove(name) else {
         return false;
     };
     active.store(false, Ordering::SeqCst);
+    crate::queries::invalidate(name);
     GrammarRegistry::singleton().register(name, &GrammarConfig::plain(name));
     true
 }
 
-/// Whether `name` is a grammar registered with [`register_wasm_grammar`].
+/// Whether `name` is a grammar registered at runtime, with
+/// [`register_wasm_grammar`] or [`register_grammar_alias`].
 pub fn is_wasm_grammar(name: &str) -> bool {
     registered().contains_key(name)
 }

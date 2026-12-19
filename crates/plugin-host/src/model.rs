@@ -669,3 +669,272 @@ impl PluginMenu {
         }
     }
 }
+
+/// The tree-sitter query files of a language, absolute and checked to lie
+/// inside the plugin package. Each is optional.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QueryFiles {
+    highlights: Option<PathBuf>,
+    brackets: Option<PathBuf>,
+    indents: Option<PathBuf>,
+    outline: Option<PathBuf>,
+    injections: Option<PathBuf>,
+    folds: Option<PathBuf>,
+}
+
+impl QueryFiles {
+    /// The file names a `[[languages]]` `queries` directory may hold, in the
+    /// order [`QueryFiles::set`] takes them.
+    pub const FILE_NAMES: [&'static str; 6] = [
+        "highlights.scm",
+        "brackets.scm",
+        "indents.scm",
+        "outline.scm",
+        "injections.scm",
+        "folds.scm",
+    ];
+
+    /// Sets the file of one of [`FILE_NAMES`](Self::FILE_NAMES); other names
+    /// are ignored.
+    pub(crate) fn set(&mut self, file_name: &str, path: PathBuf) {
+        let slot = match file_name {
+            "highlights.scm" => &mut self.highlights,
+            "brackets.scm" => &mut self.brackets,
+            "indents.scm" => &mut self.indents,
+            "outline.scm" => &mut self.outline,
+            "injections.scm" => &mut self.injections,
+            "folds.scm" => &mut self.folds,
+            _ => return,
+        };
+        *slot = Some(path);
+    }
+
+    /// `highlights.scm`: capture names the color scheme maps.
+    pub fn highlights(&self) -> Option<&Path> {
+        self.highlights.as_deref()
+    }
+
+    /// `brackets.scm`: `@open` / `@close` pairs for brace matching.
+    pub fn brackets(&self) -> Option<&Path> {
+        self.brackets.as_deref()
+    }
+
+    /// `indents.scm`: `@indent` / `@end` for the indent after Enter.
+    pub fn indents(&self) -> Option<&Path> {
+        self.indents.as_deref()
+    }
+
+    /// `outline.scm`: `@item` / `@name` symbols for Structure and the
+    /// breadcrumbs.
+    pub fn outline(&self) -> Option<&Path> {
+        self.outline.as_deref()
+    }
+
+    /// `injections.scm`: embedded languages.
+    pub fn injections(&self) -> Option<&Path> {
+        self.injections.as_deref()
+    }
+
+    /// `folds.scm`: `@fold` regions.
+    pub fn folds(&self) -> Option<&Path> {
+        self.folds.as_deref()
+    }
+
+    /// Whether no file is set.
+    pub fn is_empty(&self) -> bool {
+        self.highlights.is_none()
+            && self.brackets.is_none()
+            && self.indents.is_none()
+            && self.outline.is_none()
+            && self.injections.is_none()
+            && self.folds.is_none()
+    }
+}
+
+/// The grammar a declared language parses with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LanguageGrammar {
+    /// A grammar the plugin ships: `grammars/<name>.wasm` in its package
+    /// (absolute path).
+    Wasm(PathBuf),
+    /// A grammar the IDE bundles, by name (for example `json`).
+    Bundled(SharedString),
+}
+
+/// A `[[languages]]` declaration of a plugin, with its files resolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeclaredLanguage {
+    plugin_id: SharedString,
+    id: SharedString,
+    name: SharedString,
+    grammar: Option<LanguageGrammar>,
+    files: Vec<SharedString>,
+    first_line: Option<SharedString>,
+    line_comment: Option<SharedString>,
+    block_comment: Option<(SharedString, SharedString)>,
+    brackets: Vec<(SharedString, SharedString)>,
+    indent: Option<SharedString>,
+    queries: QueryFiles,
+}
+
+impl DeclaredLanguage {
+    pub(crate) fn new(
+        plugin_id: SharedString,
+        decl: &crate::manifest::LanguageDecl,
+        grammar: Option<LanguageGrammar>,
+        queries: QueryFiles,
+    ) -> Self {
+        let shared = |text: &str| SharedString::from(text.to_owned());
+        Self {
+            plugin_id,
+            id: shared(decl.id()),
+            name: shared(decl.name()),
+            grammar,
+            files: decl.files().iter().map(|glob| shared(glob)).collect(),
+            first_line: decl.first_line().map(shared),
+            line_comment: decl.line_comment().map(shared),
+            block_comment: decl
+                .block_comment()
+                .map(|(open, close)| (shared(open), shared(close))),
+            brackets: decl
+                .brackets()
+                .iter()
+                .map(|(open, close)| (shared(open), shared(close)))
+                .collect(),
+            indent: decl.indent().map(shared),
+            queries,
+        }
+    }
+
+    /// The contributing plugin.
+    pub fn plugin_id(&self) -> &SharedString {
+        &self.plugin_id
+    }
+
+    /// Language id, for example `xml`.
+    pub fn id(&self) -> &SharedString {
+        &self.id
+    }
+
+    /// Display name, for example `XML`.
+    pub fn name(&self) -> &SharedString {
+        &self.name
+    }
+
+    /// The grammar, if the language has one.
+    pub fn grammar(&self) -> Option<&LanguageGrammar> {
+        self.grammar.as_ref()
+    }
+
+    /// File globs, for example `*.xml`.
+    pub fn files(&self) -> &[SharedString] {
+        &self.files
+    }
+
+    /// A regular expression matched against the first line of files the
+    /// globs miss.
+    pub fn first_line(&self) -> Option<&SharedString> {
+        self.first_line.as_ref()
+    }
+
+    /// The line comment prefix.
+    pub fn line_comment(&self) -> Option<&SharedString> {
+        self.line_comment.as_ref()
+    }
+
+    /// The block comment delimiters.
+    pub fn block_comment(&self) -> Option<(&SharedString, &SharedString)> {
+        self.block_comment
+            .as_ref()
+            .map(|(open, close)| (open, close))
+    }
+
+    /// Bracket pairs.
+    pub fn brackets(&self) -> &[(SharedString, SharedString)] {
+        &self.brackets
+    }
+
+    /// One indent level.
+    pub fn indent(&self) -> Option<&SharedString> {
+        self.indent.as_ref()
+    }
+
+    /// The query files found in the `queries` directory.
+    pub fn queries(&self) -> &QueryFiles {
+        &self.queries
+    }
+}
+
+/// Extra tree-sitter queries a plugin registered for a language
+/// (`language.register-queries`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LanguageQueries {
+    plugin_id: SharedString,
+    language_id: SharedString,
+    files: QueryFiles,
+}
+
+impl LanguageQueries {
+    /// Queries of `plugin_id` for `language_id`.
+    pub fn new(
+        plugin_id: impl Into<SharedString>,
+        language_id: impl Into<SharedString>,
+        files: QueryFiles,
+    ) -> Self {
+        Self {
+            plugin_id: plugin_id.into(),
+            language_id: language_id.into(),
+            files,
+        }
+    }
+
+    /// The contributing plugin.
+    pub fn plugin_id(&self) -> &SharedString {
+        &self.plugin_id
+    }
+
+    /// Language id.
+    pub fn language_id(&self) -> &SharedString {
+        &self.language_id
+    }
+
+    /// The query files; never highlights.
+    pub fn files(&self) -> &QueryFiles {
+        &self.files
+    }
+}
+
+/// An appearance file a plugin declares: a `[[themes]]` `.theme.json` or a
+/// `[[color-schemes]]` `.icls`. The path is absolute and inside the package.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppearanceFile {
+    plugin_id: SharedString,
+    package_dir: PathBuf,
+    path: PathBuf,
+}
+
+impl AppearanceFile {
+    pub(crate) fn new(plugin_id: SharedString, package_dir: PathBuf, path: PathBuf) -> Self {
+        Self {
+            plugin_id,
+            package_dir,
+            path,
+        }
+    }
+
+    /// The plugin's package directory, which paths inside the file (a
+    /// theme's `editorScheme` file) are relative to.
+    pub fn package_dir(&self) -> &Path {
+        &self.package_dir
+    }
+
+    /// The contributing plugin.
+    pub fn plugin_id(&self) -> &SharedString {
+        &self.plugin_id
+    }
+
+    /// The file.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}

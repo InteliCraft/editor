@@ -1,0 +1,13 @@
+id = "theme-dusk"
+name = "Dusk Theme"
+version = "0.1.0"
+description = "A dark violet UI theme and editor color scheme. A sample plugin without code."
+authors = ["Intelicraft contributors"]
+license = "MIT OR Apache-2.0"
+api = "0.3"
+
+[[themes]]
+path = "themes/dusk.theme.json"
+
+[[color-schemes]]
+path = "themes/Dusk.icls"

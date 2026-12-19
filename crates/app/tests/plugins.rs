@@ -273,6 +273,20 @@ async fn the_lang_xml_plugin_highlights_an_xml_file(cx: &mut TestAppContext) {
         assert_eq!(language, Some(LanguageId::new("xml")));
     });
 
+    // The queries its component registered: the outline that fills
+    // Structure, and the fold regions.
+    let outline: Vec<String> = cx.read(|cx| {
+        let symbols = editor.read(cx).outline_symbols(cx).unwrap_or_default();
+        let children = symbols.first().and_then(|root| root.children.clone());
+        symbols
+            .iter()
+            .chain(children.iter().flatten())
+            .map(|symbol| symbol.name.clone())
+            .collect()
+    });
+    assert_eq!(outline.first().map(String::as_str), Some("layout"));
+    assert!(outline.iter().any(|name| name == "button"), "{outline:?}");
+
     // Disabling the plugin takes its grammar away: the tab is plain text.
     manager
         .update(cx, |manager, cx| manager.disable("lang-xml", cx))
@@ -282,6 +296,7 @@ async fn the_lang_xml_plugin_highlights_an_xml_file(cx: &mut TestAppContext) {
     })
     .await;
     assert!(!editor::is_wasm_grammar("xml"));
+    assert!(cx.read(|cx| editor.read(cx).outline_symbols(cx).is_none()));
 }
 
 #[gpui_kit::test]
@@ -424,5 +439,184 @@ async fn installing_from_the_marketplace_adds_the_plugin_to_the_window(cx: &mut 
         "the plugin's notification",
         |window, cx| window.notifications(cx).len() > before,
     )
+    .await;
+}
+
+/// Copies the directory `from` into `to`, recursively.
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let target = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy_dir(&path, &target);
+        } else {
+            std::fs::copy(&path, &target).unwrap();
+        }
+    }
+}
+
+/// A plugin without code declaring a language on the sample XML grammar.
+const XMLISH_MANIFEST: &str = r#"
+id = "lang-xmlish"
+name = "XMLish"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+api = "0.3"
+
+[grammars.xml]
+repository = "https://github.com/tree-sitter-grammars/tree-sitter-xml"
+rev = "0123456789abcdef0123456789abcdef01234567"
+path = "xml"
+
+[[languages]]
+id = "xmlish"
+name = "XMLish"
+grammar = "xml"
+files = ["*.xmlish"]
+queries = "queries"
+block-comment = ["<!--", "-->"]
+indent = "  "
+"#;
+
+#[gpui_kit::test]
+async fn plugins_without_code_add_languages_themes_and_schemes(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let plugins = fixture.state.join("plugins");
+    copy_dir(
+        &plugins_workspace().join("theme-dusk"),
+        &plugins.join("theme-dusk"),
+    );
+    let xmlish = plugins.join("lang-xmlish");
+    let grammar = plugins_workspace().join("lang-xml/grammar");
+    std::fs::create_dir_all(xmlish.join("grammars")).unwrap();
+    std::fs::create_dir_all(xmlish.join("queries")).unwrap();
+    std::fs::write(xmlish.join("plugin.toml"), XMLISH_MANIFEST).unwrap();
+    std::fs::copy(
+        grammar.join("tree-sitter-xml.wasm"),
+        xmlish.join("grammars/xml.wasm"),
+    )
+    .unwrap();
+    for query in ["highlights.scm", "outline.scm"] {
+        std::fs::copy(grammar.join(query), xmlish.join("queries").join(query)).unwrap();
+    }
+    let source = "<layout>\n  <button text=\"OK\"/>\n</layout>\n";
+    std::fs::write(fixture.root.join("res/main.xmlish"), source).unwrap();
+
+    let options = AppOptions::in_memory()
+        .with_storage(Storage::Dir(fixture.state.clone()))
+        .with_plugins(plugin_config(&fixture));
+    let manager = start(cx, options);
+    let (window, workspace) = open(cx, &fixture.root).await;
+    wait_until(cx, &manager, window, "both plugins", |_, cx| {
+        let manager = manager.read(cx);
+        ["theme-dusk", "lang-xmlish"].iter().all(|id| {
+            manager
+                .plugin(id)
+                .is_some_and(|plugin| *plugin.status() == PluginStatus::Active)
+        })
+    })
+    .await;
+
+    // The language: its globs, comments, indent and grammar.
+    cx.read(|cx| {
+        let registry = LanguageRegistry::try_global(cx).unwrap();
+        let language = registry
+            .for_path(Path::new("main.xmlish"))
+            .expect("the declared glob claims the file");
+        assert_eq!(language.id(), &LanguageId::new("xmlish"));
+        assert_eq!(
+            language
+                .block_comment_tokens()
+                .map(|(open, close)| (open.to_string(), close.to_string())),
+            Some(("<!--".to_owned(), "-->".to_owned()))
+        );
+        assert_eq!(
+            language.indent_unit_text().map(|unit| unit.as_ref()),
+            Some("  ")
+        );
+    });
+    let path = fixture.root.join("res/main.xmlish");
+    let tab = win(cx, window, |window, cx| {
+        intelicraft::open_file(&workspace, &path, window, cx)
+    });
+    let editor = cx.read(|cx| tab.read(cx).editor().clone());
+    wait_until(cx, &manager, window, "the highlighted file", |_, cx| {
+        editor
+            .read(cx)
+            .highlight_captures()
+            .iter()
+            .any(|(range, name)| &source[range.clone()] == "button" && name == "tag")
+    })
+    .await;
+    // Its outline query gives the symbols.
+    let symbols = cx.read(|cx| editor.read(cx).outline_symbols(cx)).unwrap();
+    assert_eq!(symbols[0].name, "layout");
+
+    // The theme and its scheme can be chosen in Settings and apply.
+    cx.update(|cx| {
+        let ids: Vec<String> = ij_theme::themes(cx)
+            .iter()
+            .map(|theme| theme.id().to_owned())
+            .collect();
+        assert!(ids.iter().any(|id| id == "Dusk"), "{ids:?}");
+        assert!(
+            ij_theme::editor_scheme_names(cx)
+                .iter()
+                .any(|name| name == "Dusk")
+        );
+        let mut settings = settings::SettingsStore::global(cx).settings().clone();
+        settings.appearance.theme = "Dusk".into();
+        settings::apply_settings(settings, cx).unwrap();
+        let theme = ij_theme::ActiveIjTheme::ij_theme(cx);
+        assert_eq!(theme.id(), "Dusk");
+        assert_eq!(theme.scheme().name(), "Dusk");
+
+        let mut settings = settings::SettingsStore::global(cx).settings().clone();
+        settings.appearance.theme = "Islands Light".into();
+        settings.color_scheme.scheme = "Dusk".into();
+        settings::apply_settings(settings, cx).unwrap();
+        let theme = ij_theme::ActiveIjTheme::ij_theme(cx);
+        assert_eq!(theme.id(), "Islands Light");
+        assert_eq!(theme.scheme().name(), "Dusk", "the plugin's .icls applies");
+        settings::apply_settings(
+            {
+                let mut settings = settings::SettingsStore::global(cx).settings().clone();
+                settings.appearance.theme = "Dusk".into();
+                settings
+            },
+            cx,
+        )
+        .unwrap();
+    });
+
+    // Disabling the plugins takes everything back: the default theme and
+    // the theme's own scheme, and the file is plain text.
+    manager
+        .update(cx, |manager, cx| {
+            manager.disable("theme-dusk", cx)?;
+            manager.disable("lang-xmlish", cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let theme = ij_theme::ActiveIjTheme::ij_theme(cx);
+        assert_eq!(theme.id(), "Islands Dark");
+        assert_ne!(theme.scheme().name(), "Dusk");
+        assert!(
+            ij_theme::themes(cx)
+                .iter()
+                .all(|theme| theme.id() != "Dusk")
+        );
+        assert!(
+            LanguageRegistry::try_global(cx)
+                .unwrap()
+                .get(&LanguageId::new("xmlish"))
+                .is_none()
+        );
+    });
+    wait_until(cx, &manager, window, "the plain text", |_, cx| {
+        editor.read(cx).highlight_captures().is_empty()
+    })
     .await;
 }

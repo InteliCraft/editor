@@ -126,7 +126,7 @@ async fn keymap_page_lists_find_action(cx: &mut TestAppContext) {
     let handle = open_window(cx).await;
     let dialog = new_dialog(cx, handle, SettingsPage::Keymap);
     cx.update(|cx| {
-        let rows = dialog.read(cx).keymap_rows_shown();
+        let rows = dialog.read(cx).keymap_rows_shown(cx);
         let row = rows
             .iter()
             .find(|(text, _)| text == "Find Action…")
@@ -208,4 +208,68 @@ async fn restore_default_settings_backs_up_and_applies_the_defaults(cx: &mut Tes
     });
     let backup = std::fs::read_to_string(dir.path().join("settings.toml.bak")).unwrap();
     assert!(backup.contains("Islands Light"), "{backup}");
+}
+
+#[gpui_kit::test]
+async fn a_plugins_theme_and_color_scheme_are_chosen_in_settings(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    setup(cx, Some(path.clone()));
+    // What the sample `theme-dusk` plugin declares.
+    let themes =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/theme-dusk/themes");
+    let read = |name: &str| std::fs::read_to_string(themes.join(name)).unwrap();
+    cx.update(|cx| {
+        ij_theme::register_editor_schemes("theme-dusk", &read("Dusk.icls"), cx).unwrap();
+        ij_theme::register_theme(&read("dusk.theme.json"), None, cx).unwrap();
+        // Adding a theme does not switch to it.
+        assert_eq!(cx.ij_theme().id(), IjThemeKind::default().id());
+    });
+
+    // Editor › Color Scheme lists the plugin's scheme; choosing it applies.
+    let handle = open_window(cx).await;
+    let dialog = new_dialog(cx, handle, SettingsPage::ColorScheme);
+    let index = cx.update(|cx| {
+        ij_theme::editor_scheme_names(cx)
+            .iter()
+            .position(|name| name == "Dusk")
+            .expect("the plugin's scheme is listed")
+    });
+    dialog.update(cx, |dialog, cx| {
+        dialog.choose("settings-color-scheme", index, cx);
+        assert_eq!(dialog.pending().color_scheme.scheme, "Dusk");
+        dialog.apply(cx);
+    });
+    cx.update(|cx| {
+        assert_eq!(cx.ij_theme().id(), IjThemeKind::default().id());
+        assert_eq!(cx.ij_theme().scheme().name(), "Dusk");
+    });
+
+    // Appearance › Theme: the plugin's theme is one of the themes, and
+    // applying it switches the UI.
+    cx.update(|cx| {
+        let ids: Vec<String> = ij_theme::themes(cx)
+            .iter()
+            .map(|theme| theme.id().to_owned())
+            .collect();
+        assert_eq!(ids, ["Islands Dark", "Islands Light", "Dusk"]);
+        let mut changed = SettingsStore::global(cx).settings().clone();
+        changed.appearance.theme = "Dusk".into();
+        settings::apply_settings(changed, cx).unwrap();
+        assert_eq!(cx.ij_theme().id(), "Dusk");
+        assert!(cx.ij_tokens().is_dark());
+    });
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("theme = \"Dusk\""), "{text}");
+    // A dialog opened now shows nothing pending.
+    let dialog = new_dialog(cx, handle, SettingsPage::Appearance);
+    cx.update(|cx| assert!(!dialog.read(cx).is_modified(cx)));
+
+    // The plugin goes: the default theme and its own scheme take over.
+    cx.update(|cx| {
+        assert!(ij_theme::unregister_theme("Dusk", cx));
+        ij_theme::unregister_editor_schemes("theme-dusk", cx);
+        assert_eq!(cx.ij_theme().id(), IjThemeKind::default().id());
+        assert_ne!(cx.ij_theme().scheme().name(), "Dusk");
+    });
 }

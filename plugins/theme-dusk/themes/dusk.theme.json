@@ -1,0 +1,41 @@
+{
+  "name": "Dusk",
+  "dark": true,
+  "author": "Intelicraft contributors",
+  "parentTheme": "Islands Dark",
+  "editorScheme": "Dusk",
+
+  "colors": {
+    "dusk-10": "#16131F",
+    "dusk-20": "#1C1828",
+    "dusk-30": "#252033",
+    "dusk-40": "#2F2940",
+    "dusk-50": "#3B3450",
+    "dusk-60": "#4A4263",
+    "dusk-100": "#9C93B8",
+    "dusk-130": "#D6D0E8",
+    "dusk-accent": "#B07CE8",
+    "dusk-accent-dim": "#5B3F86",
+
+    "text-default": "dusk-130",
+    "text-muted": "dusk-100",
+    "text-link": "dusk-accent",
+
+    "layer-0-bg": "dusk-10",
+    "layer-0-border": "dusk-30",
+    "layer-0-bg-inline": "dusk-20",
+    "layer-0-border-inline": "dusk-30",
+    "layer-1-bg": "dusk-30",
+    "layer-1-border": "dusk-40",
+    "layer-1-bg-inline": "dusk-40",
+    "layer-1-border-inline": "dusk-50",
+    "layer-2-bg": "dusk-40",
+    "layer-2-bg-inline": "dusk-50",
+    "layer-2-border": "dusk-50",
+    "layer-2-border-inline": "dusk-60",
+
+    "accent-brand-bg": "dusk-accent-dim",
+    "accent-brand-border": "dusk-accent-dim",
+    "selection-bg-active": "dusk-accent-dim"
+  }
+}
