@@ -56,6 +56,49 @@ impl InstallReport {
 /// install the new keymap. Call this before `cx.set_menus`, which copies
 /// shortcuts from the bindings present at that moment.
 pub fn install_keymap(keymap: &ResolvedKeymap, cx: &mut App) -> InstallReport {
+    let (bindings, report) = keymap_bindings(keymap, cx);
+    cx.bind_keys(bindings);
+    cx.set_global(ActiveKeymap(keymap.clone()));
+    report
+}
+
+/// Swaps the keymap bound by an earlier [`install_keymap`] or
+/// `replace_keymap` for `keymap`, keeping every other binding of the
+/// application where it was, and makes it the [`ActiveKeymap`].
+///
+/// The keymap's bindings are the context-free [`RunAction`] ones; they go
+/// back where the first of the old ones was, so their precedence against
+/// the application's own bindings does not change.
+pub fn replace_keymap(keymap: &ResolvedKeymap, cx: &mut App) -> InstallReport {
+    let (new_bindings, report) = keymap_bindings(keymap, cx);
+    let current = cx.key_bindings();
+    let is_keymap_binding = |binding: &KeyBinding| {
+        binding.predicate().is_none() && binding.action().as_any().is::<RunAction>()
+    };
+    let (before, after) = {
+        let current = current.borrow();
+        let all: Vec<&KeyBinding> = current.bindings().collect();
+        let split = all
+            .iter()
+            .position(|binding| is_keymap_binding(binding))
+            .unwrap_or(all.len());
+        let keep = |bindings: &[&KeyBinding]| -> Vec<KeyBinding> {
+            bindings
+                .iter()
+                .filter(|binding| !is_keymap_binding(binding))
+                .map(|binding| (*binding).clone())
+                .collect()
+        };
+        (keep(&all[..split]), keep(&all[split..]))
+    };
+    cx.clear_key_bindings();
+    cx.bind_keys(before.into_iter().chain(new_bindings).chain(after));
+    cx.set_global(ActiveKeymap(keymap.clone()));
+    report
+}
+
+/// The GPUI bindings of `keymap`, highest precedence last.
+fn keymap_bindings(keymap: &ResolvedKeymap, cx: &App) -> (Vec<KeyBinding>, InstallReport) {
     let mut report = InstallReport::default();
     let mut bindings = Vec::new();
     for (id, shortcuts) in keymap.entries() {
@@ -93,7 +136,5 @@ pub fn install_keymap(keymap: &ResolvedKeymap, cx: &mut App) -> InstallReport {
     report.binding_count = bindings.len();
     // GPUI gives later bindings precedence; reverse so keymap order wins.
     bindings.reverse();
-    cx.bind_keys(bindings);
-    cx.set_global(ActiveKeymap(keymap.clone()));
-    report
+    (bindings, report)
 }

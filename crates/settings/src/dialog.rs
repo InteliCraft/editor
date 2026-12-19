@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
-use actions::{ActionId, ActionRegistry, ActiveKeymap, RunAction, display_shortcut};
+use actions::RunAction;
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -12,15 +12,16 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{IndexPath, Theme, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action as _, AnyElement, App, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight,
-    HighlightStyle, IntoElement, ScrollStrategy, SharedString, StyledText, Subscription,
-    TestSupportExt as _, UniformListScrollHandle, Window, div, uniform_list,
+    Action as _, AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight,
+    HighlightStyle, IntoElement, SharedString, StyledText, Subscription, TestSupportExt as _,
+    Window, div,
 };
 use ij_assets::{IconSize, IjIcon, icons};
 use ij_theme::tokens::UI_FONT_SIZE;
-use ij_theme::{ActiveIjTheme as _, IjThemeKind, ij_px, ij_px_f, ij_radius};
+use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f, ij_radius};
 use ij_ui::{ActionButton, SearchField};
 
+use crate::keymap::KeymapPanel;
 use crate::page::{ROOTS, SettingsPage};
 use crate::plugin_settings::PluginSettingsState;
 use crate::plugins_page::{PluginsHeader, PluginsPage, counter};
@@ -44,14 +45,6 @@ type ChoiceApply = Rc<dyn Fn(&mut UserSettings, usize)>;
 pub(crate) struct Choice {
     pub(crate) select: Entity<TextSelect>,
     apply: ChoiceApply,
-}
-
-/// One row of the Keymap page.
-struct KeymapRow {
-    text: SharedString,
-    shortcuts: SharedString,
-    id: ActionId,
-    haystack: String,
 }
 
 /// One visible row of the settings tree.
@@ -82,10 +75,7 @@ pub struct SettingsDialog {
     font_select: Entity<TextSelect>,
     font_size: Entity<InputState>,
     line_height: Entity<InputState>,
-    keymap_search: Entity<InputState>,
-    keymap_rows: Rc<Vec<KeymapRow>>,
-    keymap_visible: Rc<Vec<usize>>,
-    keymap_scroll: UniformListScrollHandle,
+    keymap_panel: Entity<KeymapPanel>,
     plugins_page: Option<Entity<PluginsPage>>,
     /// Tools > <plugin name> pages.
     pub(crate) plugin_settings: PluginSettingsState,
@@ -133,9 +123,10 @@ impl SettingsDialog {
             .unwrap_or_default();
 
         let search = cx.new(|cx| InputState::new(window, cx));
-        let themes: Vec<SharedString> = IjThemeKind::ALL
+        // The built-in themes, then the plugins'.
+        let themes: Vec<SharedString> = ij_theme::themes(cx)
             .iter()
-            .map(|kind| SharedString::from(kind.id()))
+            .map(|theme| SharedString::from(theme.id().to_owned()))
             .collect();
         let theme_index = index_of(&themes, &pending.appearance.theme);
         let theme_select = cx.new(|cx| SelectState::new(themes, theme_index, window, cx));
@@ -178,7 +169,7 @@ impl SettingsDialog {
             input.set_value(number_text(pending.editor.line_height), window, cx);
             input
         });
-        let keymap_search = cx.new(|cx| InputState::new(window, cx));
+        let keymap_panel = cx.new(|cx| KeymapPanel::new(window, cx));
 
         let subscriptions = vec![
             cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
@@ -236,11 +227,7 @@ impl SettingsDialog {
                     cx.notify();
                 }
             }),
-            cx.subscribe(&keymap_search, |this, _, event: &InputEvent, cx| {
-                if let InputEvent::Change = event {
-                    this.filter_keymap(cx);
-                }
-            }),
+            cx.observe(&keymap_panel, |_, _, cx| cx.notify()),
         ];
 
         let mut this = Self {
@@ -256,10 +243,7 @@ impl SettingsDialog {
             font_select,
             font_size,
             line_height,
-            keymap_search,
-            keymap_rows: Rc::new(Vec::new()),
-            keymap_visible: Rc::new(Vec::new()),
-            keymap_scroll: UniformListScrollHandle::new(),
+            keymap_panel,
             plugins_page: None,
             plugin_settings: PluginSettingsState::default(),
             inputs: HashMap::new(),
@@ -269,8 +253,6 @@ impl SettingsDialog {
             dialog: None,
             _subscriptions: subscriptions,
         };
-        this.keymap_rows = Rc::new(keymap_rows(cx));
-        this.filter_keymap(cx);
         if crate::plugins::slot(cx).is_some() {
             let page = cx.new(|cx| PluginsPage::new(window, cx).expect("a plugin manager is set"));
             this._subscriptions
@@ -434,21 +416,22 @@ impl SettingsDialog {
     pub fn is_modified(&self, cx: &App) -> bool {
         self.plugin_settings.is_modified()
             || self.index_url_modified(cx)
+            || self.keymap_panel.read(cx).is_modified(cx)
             || cx
                 .try_global::<SettingsStore>()
                 .map(|store| store.settings() != &self.pending)
                 .unwrap_or(true)
     }
 
-    /// The Keymap page's rows under its search: `(action text, shortcuts)`.
-    pub fn keymap_rows_shown(&self) -> Vec<(SharedString, SharedString)> {
-        self.keymap_visible
-            .iter()
-            .map(|index| {
-                let row = &self.keymap_rows[*index];
-                (row.text.clone(), row.shortcuts.clone())
-            })
-            .collect()
+    /// The Keymap page's actions under its search and shortcut filter:
+    /// `(action text, shortcuts)`, whether their groups are open or not.
+    pub fn keymap_rows_shown(&self, cx: &App) -> Vec<(SharedString, SharedString)> {
+        self.keymap_panel.read(cx).matching_actions(cx)
+    }
+
+    /// Settings › Keymap.
+    pub fn keymap_panel(&self) -> &Entity<KeymapPanel> {
+        &self.keymap_panel
     }
 
     /// Applies the pending settings: the theme, density and UI font size
@@ -459,6 +442,7 @@ impl SettingsDialog {
         }
         self.apply_plugin_settings(cx);
         self.apply_index_url(cx);
+        self.keymap_panel.update(cx, |panel, cx| panel.apply(cx));
         cx.notify();
     }
 
@@ -480,20 +464,6 @@ impl SettingsDialog {
                 self.page = line.page;
             }
         }
-        cx.notify();
-    }
-
-    fn filter_keymap(&mut self, cx: &mut Context<Self>) {
-        let query = self.keymap_search.read(cx).value().trim().to_lowercase();
-        let visible: Vec<usize> = self
-            .keymap_rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| query.is_empty() || row.haystack.contains(&query))
-            .map(|(index, _)| index)
-            .collect();
-        self.keymap_visible = Rc::new(visible);
-        self.keymap_scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
 
@@ -556,61 +526,6 @@ fn page_match(page: SettingsPage, query: &str) -> Option<Vec<Range<usize>>> {
     title
         .find(query)
         .map(|start| std::iter::once(start..start + query.len()).collect())
-}
-
-fn keymap_rows(cx: &App) -> Vec<KeymapRow> {
-    let keymap = ActiveKeymap::get(cx);
-    let registry = cx.try_global::<ActionRegistry>();
-    let mut ids: Vec<ActionId> = Vec::new();
-    let mut seen = HashSet::new();
-    if let Some(registry) = registry {
-        for spec in registry.specs() {
-            if seen.insert(spec.id().clone()) {
-                ids.push(spec.id().clone());
-            }
-        }
-    }
-    if let Some(keymap) = keymap {
-        for (id, _) in keymap.entries() {
-            if seen.insert(id.clone()) {
-                ids.push(id.clone());
-            }
-        }
-    }
-    let mut rows: Vec<KeymapRow> = ids
-        .into_iter()
-        .map(|id| {
-            let text: SharedString = registry
-                .and_then(|registry| registry.spec(id.as_str()))
-                .map(|spec| spec.text().clone())
-                .unwrap_or_else(|| id.as_shared().clone());
-            let shortcuts: SharedString = keymap
-                .map(|keymap| {
-                    keymap
-                        .shortcuts(id.as_str())
-                        .iter()
-                        .map(display_shortcut)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                })
-                .unwrap_or_default()
-                .into();
-            let haystack = format!("{text}\n{id}\n{shortcuts}").to_lowercase();
-            KeymapRow {
-                text,
-                shortcuts,
-                id,
-                haystack,
-            }
-        })
-        .collect();
-    rows.sort_by(|a, b| {
-        a.text
-            .to_lowercase()
-            .cmp(&b.text.to_lowercase())
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    rows
 }
 
 /// `text` with the search matches highlighted (`SpeedSearchUtil`).
@@ -867,85 +782,6 @@ impl SettingsDialog {
             .into_any_element()
     }
 
-    fn render_keymap(&self, cx: &mut Context<Self>) -> AnyElement {
-        let tokens = *cx.ij_tokens().settings();
-        let list = *cx.ij_tokens().list();
-        let text = *cx.ij_tokens().text();
-        let name: SharedString = ActiveKeymap::get(cx)
-            .map(|keymap| keymap.name().clone())
-            .unwrap_or_else(|| "None".into());
-        let count = self.keymap_visible.len();
-        let rows = self.keymap_rows.clone();
-        let visible = self.keymap_visible.clone();
-        let row_height = ij_px(list.row_height(), cx);
-        let grid = tokens.grid_color();
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .gap(ij_px(tokens.row_gap(), cx))
-            .child(form_row(
-                "Keymap:",
-                div()
-                    .text_color(text.foreground())
-                    .child(name)
-                    .into_any_element(),
-                cx,
-            ))
-            .child(
-                div()
-                    .w(ij_px(tokens.combo_width(), cx) * 1.5)
-                    .child(SearchField::new(&self.keymap_search)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .border_1()
-                    .border_color(cx.ij_tokens().separator().color())
-                    .child(
-                        uniform_list("keymap-rows", count, move |range, _, cx| {
-                            range
-                                .map(|ix| {
-                                    let row = &rows[visible[ix]];
-                                    div()
-                                        .id(ElementId::from(SharedString::from(format!(
-                                            "keymap-{}",
-                                            row.id
-                                        ))))
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .h(row_height)
-                                        .px(ij_px(tokens.label_gap(), cx))
-                                        .border_b_1()
-                                        .border_color(grid)
-                                        .hover(|style| style.bg(list.hover_background()))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .text_ellipsis()
-                                                .whitespace_nowrap()
-                                                .child(row.text.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .text_color(text.info_foreground())
-                                                .child(row.shortcuts.clone()),
-                                        )
-                                })
-                                .collect()
-                        })
-                        .track_scroll(&self.keymap_scroll)
-                        .size_full(),
-                    ),
-            )
-            .into_any_element()
-    }
-
     /// The Plugins page's view, when plugins are registered.
     pub fn plugins_page(&self) -> Option<&Entity<PluginsPage>> {
         self.plugins_page.as_ref()
@@ -983,7 +819,7 @@ impl SettingsDialog {
         match self.page {
             SettingsPage::Appearance => self.render_appearance(cx),
             SettingsPage::EditorFont => self.render_font(cx),
-            SettingsPage::Keymap => self.render_keymap(cx),
+            SettingsPage::Keymap => self.keymap_panel.clone().into_any_element(),
             SettingsPage::Plugins => match &self.plugins_page {
                 Some(page) => page.clone().into_any_element(),
                 None => empty_state("No plugins installed", cx),

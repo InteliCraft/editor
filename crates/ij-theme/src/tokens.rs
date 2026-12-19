@@ -1694,6 +1694,8 @@ mod menu;
 pub use menu::MenuTokens;
 mod switcher;
 pub use switcher::SwitcherTokens;
+mod keymap;
+pub use keymap::KeymapTokens;
 
 /// Every token group of one theme at one density.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1739,6 +1741,7 @@ pub struct IjTokens {
     find: FindTokens,
     plugins: PluginsTokens,
     switcher: SwitcherTokens,
+    keymap: KeymapTokens,
 }
 
 macro_rules! group_readers {
@@ -1815,6 +1818,7 @@ impl IjTokens {
             find: source.find(),
             plugins: source.plugins(),
             switcher: source.switcher(),
+            keymap: source.keymap(),
         }
     }
 
@@ -1908,6 +1912,8 @@ impl IjTokens {
         plugins: PluginsTokens,
         /// Recent Files (`Switcher`).
         switcher: SwitcherTokens,
+        /// Settings › Keymap and the Keyboard Shortcut dialog.
+        keymap: KeymapTokens,
     }
 }
 

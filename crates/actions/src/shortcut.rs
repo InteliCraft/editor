@@ -247,6 +247,148 @@ impl KeyStroke {
         out.push_str(&key_text(&self.key));
         out
     }
+
+    /// The keystroke in Swing's syntax as IntelliJ writes it into keymap
+    /// files (`KeyStrokeAdapter.toString`): modifiers in the order shift,
+    /// ctrl, meta, alt, altGraph, then the key's virtual-key name,
+    /// `"shift ctrl A"`.
+    pub fn to_swing(&self) -> String {
+        let mut out = swing_modifiers(self.modifiers);
+        out.push_str(&self.key.to_ascii_uppercase());
+        out
+    }
+
+    /// The keystroke of a GPUI key press, as IntelliJ's `ShortcutTextField`
+    /// records it. `None` for a lone modifier key or a key without a Java
+    /// virtual-key name.
+    ///
+    /// GPUI's Linux backend reports Shift with a digit or punctuation key as
+    /// the shifted character (`&` for Shift+7); that is read back with the US
+    /// layout, the inverse of [`to_gpui`](Self::to_gpui).
+    pub fn from_gpui(keystroke: &gpui_kit::Keystroke) -> Option<Self> {
+        let source = keystroke.modifiers;
+        let mut modifiers = ModifierSet::none();
+        for (held, modifier) in [
+            (source.control, ModifierKey::Control),
+            (source.alt, ModifierKey::Alt),
+            (source.shift, ModifierKey::Shift),
+            (source.platform, ModifierKey::Meta),
+        ] {
+            if held {
+                modifiers = modifiers.with(modifier);
+            }
+        }
+        let raw = keystroke.key.as_str();
+        let mut chars = raw.chars();
+        let key = match (chars.next(), chars.next()) {
+            (Some(c), None) if c.is_ascii_uppercase() => {
+                modifiers = modifiers.with(ModifierKey::Shift);
+                c.to_ascii_lowercase().to_string()
+            }
+            (Some(c), None) if c.is_ascii_alphanumeric() => c.to_string(),
+            (Some(c), None) => {
+                let (base, shifted) = match us_unshifted(c) {
+                    Some(base) => (base, true),
+                    None => (c, false),
+                };
+                if shifted {
+                    modifiers = modifiers.with(ModifierKey::Shift);
+                }
+                if base.is_ascii_alphanumeric() {
+                    base.to_string()
+                } else {
+                    java_punctuation(base)?.to_string()
+                }
+            }
+            _ => java_named_key(raw)?.to_string(),
+        };
+        Some(Self::new(modifiers, key))
+    }
+}
+
+/// Swing's modifier prefix for `modifiers`, each followed by a space.
+fn swing_modifiers(modifiers: ModifierSet) -> String {
+    let mut out = String::new();
+    for (modifier, name) in [
+        (ModifierKey::Shift, "shift"),
+        (ModifierKey::Control, "ctrl"),
+        (ModifierKey::Meta, "meta"),
+        (ModifierKey::Alt, "alt"),
+        (ModifierKey::AltGraph, "altGraph"),
+    ] {
+        if modifiers.has(modifier) {
+            out.push_str(name);
+            out.push(' ');
+        }
+    }
+    out
+}
+
+/// The Java virtual-key name of a GPUI named key: the inverse of
+/// [`gpui_key`] for keys that are not single characters.
+fn java_named_key(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "enter" => "enter",
+        "backspace" => "back_space",
+        "tab" => "tab",
+        "escape" => "escape",
+        "space" => "space",
+        "delete" => "delete",
+        "insert" => "insert",
+        "home" => "home",
+        "end" => "end",
+        "pageup" => "page_up",
+        "pagedown" => "page_down",
+        "left" => "left",
+        "up" => "up",
+        "right" => "right",
+        "down" => "down",
+        "multiply" => "multiply",
+        "add" => "add",
+        "subtract" => "subtract",
+        "divide" => "divide",
+        "decimal" => "decimal",
+        "separator" => "separator",
+        "menu" => "context_menu",
+        other => {
+            let n = other.strip_prefix('f')?.parse::<u8>().ok()?;
+            if !(1..=24).contains(&n) {
+                return None;
+            }
+            return FUNCTION_KEYS.get(usize::from(n) - 1).copied();
+        }
+    })
+}
+
+const FUNCTION_KEYS: [&str; 24] = [
+    "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15",
+    "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24",
+];
+
+/// The Java virtual-key name of an unshifted punctuation character.
+fn java_punctuation(c: char) -> Option<&'static str> {
+    Some(match c {
+        '-' => "minus",
+        '=' => "equals",
+        '[' => "open_bracket",
+        ']' => "close_bracket",
+        '\\' => "back_slash",
+        ';' => "semicolon",
+        '\'' => "quote",
+        '`' => "back_quote",
+        ',' => "comma",
+        '.' => "period",
+        '/' => "slash",
+        _ => return None,
+    })
+}
+
+/// The unshifted key of a character Shift produces on a US layout: the
+/// inverse of [`us_shifted`].
+fn us_unshifted(c: char) -> Option<char> {
+    "1234567890-=[]\\;'`,./"
+        .chars()
+        .find(|base| us_shifted(&base.to_string()) == Some(c))
 }
 
 /// Maps a Java virtual-key name to the key name GPUI's Linux backend reports.
@@ -420,6 +562,38 @@ impl KeyboardShortcut {
         }
         Ok(out)
     }
+
+    /// Parses the keystroke syntax of a plugin manifest: one Swing keystroke,
+    /// or two separated by a comma (`"ctrl alt H"`, `"ctrl K, ctrl C"`).
+    pub fn parse(source: &str) -> Result<Self, ShortcutError> {
+        let mut strokes = source.split(',').map(str::trim);
+        let first = KeyStroke::parse(strokes.next().unwrap_or_default())?;
+        let second = strokes.next().map(KeyStroke::parse).transpose()?;
+        if strokes.next().is_some() {
+            return Err(ShortcutError::new(format!(
+                "a shortcut has at most two keystrokes: {source:?}"
+            )));
+        }
+        Ok(Self::new(first, second))
+    }
+
+    /// Whether this shortcut begins with `prefix`: the same first keystroke,
+    /// and the same second one unless `prefix` has none
+    /// (`KeyboardShortcut.startsWith`).
+    pub fn starts_with(&self, prefix: &KeyboardShortcut) -> bool {
+        self.first == prefix.first && (prefix.second.is_none() || self.second == prefix.second)
+    }
+
+    /// Whether IntelliJ reports the two shortcuts as conflicting
+    /// (`KeymapImpl.getConflicts`): the same first keystroke, and the same
+    /// second one when both have one.
+    pub fn conflicts_with(&self, other: &KeyboardShortcut) -> bool {
+        self.first == other.first
+            && match (&self.second, &other.second) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            }
+    }
 }
 
 /// A mouse shortcut such as Alt+Button1 Click.
@@ -532,6 +706,54 @@ impl Shortcut {
     pub fn mouse(keystroke: &str) -> Result<Self, ShortcutError> {
         MouseShortcut::parse(keystroke).map(Shortcut::Mouse)
     }
+
+    /// Whether this shortcut begins with `prefix`, as Find Actions by
+    /// Shortcut matches (`Shortcut.startsWith`): a keyboard prefix matches
+    /// by [`KeyboardShortcut::starts_with`], other shortcuts by equality.
+    pub fn starts_with(&self, prefix: &Shortcut) -> bool {
+        match (self, prefix) {
+            (Shortcut::Keyboard(own), Shortcut::Keyboard(prefix)) => own.starts_with(prefix),
+            _ => self == prefix,
+        }
+    }
+
+    /// The XML element IntelliJ writes for this shortcut in a keymap file
+    /// (`KeymapImpl.writeOwnActionIds`), as `(element, attributes)`.
+    pub(crate) fn xml_element(&self) -> (&'static str, Vec<(&'static str, String)>) {
+        match self {
+            Shortcut::Keyboard(keyboard) => {
+                let mut attributes = vec![("first-keystroke", keyboard.first().to_swing())];
+                if let Some(second) = keyboard.second() {
+                    attributes.push(("second-keystroke", second.to_swing()));
+                }
+                ("keyboard-shortcut", attributes)
+            }
+            Shortcut::DoubleModifier(key) => {
+                let (token, code) = match key {
+                    ModifierKey::Shift => ("shift", "SHIFT"),
+                    ModifierKey::Control => ("ctrl", "CONTROL"),
+                    ModifierKey::Alt => ("alt", "ALT"),
+                    ModifierKey::Meta => ("meta", "META"),
+                    ModifierKey::AltGraph => ("altGraph", "ALT_GRAPH"),
+                };
+                (
+                    "keyboard-gesture-shortcut",
+                    vec![
+                        ("keystroke", format!("{token} {code}")),
+                        ("modifier", "dblClick".to_string()),
+                    ],
+                )
+            }
+            Shortcut::Mouse(mouse) => {
+                let mut keystroke = swing_modifiers(mouse.modifiers());
+                keystroke.push_str(&format!("button{}", mouse.button()));
+                if mouse.click_count() > 1 {
+                    keystroke.push_str(" doubleClick");
+                }
+                ("mouse-shortcut", vec![("keystroke", keystroke)])
+            }
+        }
+    }
 }
 
 /// Formats a shortcut the way IntelliJ shows it in Linux menus and tooltips:
@@ -619,6 +841,49 @@ mod tests {
         }
         assert_eq!(gpui("control MULTIPLY", Some("1")), "ctrl-multiply 1");
         assert_eq!(gpui("ctrl K", Some("ctrl C")), "ctrl-k ctrl-c");
+    }
+
+    #[test]
+    fn writes_swing_keystrokes_as_intellij_does() {
+        let stroke = KeyStroke::parse("control shift alt BACK_SPACE").unwrap();
+        assert_eq!(stroke.to_swing(), "shift ctrl alt BACK_SPACE");
+        assert_eq!(KeyStroke::parse(&stroke.to_swing()).unwrap(), stroke);
+        assert_eq!(KeyStroke::parse("meta A").unwrap().to_swing(), "meta A");
+    }
+
+    #[test]
+    fn reads_gpui_key_presses() {
+        let read = |source: &'static str| {
+            KeyStroke::from_gpui(&gpui_kit::Keystroke::parse(source).ok().unwrap())
+                .map(|k| k.to_swing())
+        };
+        assert_eq!(read("ctrl-shift-a").as_deref(), Some("shift ctrl A"));
+        assert_eq!(read("ctrl-&").as_deref(), Some("shift ctrl 7"));
+        assert_eq!(read("alt-backspace").as_deref(), Some("alt BACK_SPACE"));
+        assert_eq!(read("ctrl-[").as_deref(), Some("ctrl OPEN_BRACKET"));
+        assert_eq!(read("f12").as_deref(), Some("F12"));
+        assert_eq!(read("super-space").as_deref(), Some("meta SPACE"));
+        assert_eq!(read("shift"), None);
+        // Every converted keystroke reads back to itself.
+        for source in ["control shift 7", "alt ENTER", "ctrl alt L", "shift F10"] {
+            let stroke = KeyStroke::parse(source).unwrap();
+            let text: &'static str = Box::leak(stroke.to_gpui().unwrap().into_boxed_str());
+            let gpui = gpui_kit::Keystroke::parse(text).ok().unwrap();
+            assert_eq!(KeyStroke::from_gpui(&gpui), Some(stroke), "{source}");
+        }
+    }
+
+    #[test]
+    fn plugin_shortcuts_and_prefixes() {
+        let two = KeyboardShortcut::parse("ctrl K, ctrl C").unwrap();
+        assert_eq!(two.second(), Some(&KeyStroke::parse("ctrl C").unwrap()));
+        assert!(KeyboardShortcut::parse("ctrl K, ctrl C, ctrl D").is_err());
+        let first = KeyboardShortcut::parse("ctrl K").unwrap();
+        assert!(two.starts_with(&first));
+        assert!(!first.starts_with(&two));
+        assert!(first.conflicts_with(&two) && two.conflicts_with(&first));
+        let other = KeyboardShortcut::parse("ctrl K, ctrl D").unwrap();
+        assert!(!two.conflicts_with(&other));
     }
 
     #[test]

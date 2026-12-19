@@ -272,6 +272,7 @@ pub fn init(options: AppOptions, cx: &mut App) {
 fn init_search_and_settings(cx: &mut App) {
     let storage = Intelicraft::storage(cx);
     settings::init_with_path(storage.settings_file(), cx);
+    keymap::install_manager(&storage, cx);
     register_notification_groups(cx);
     // The feature pages of Settings drive their features.
     settings_sync::install(cx);

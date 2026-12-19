@@ -132,6 +132,20 @@ pub const SCENES: &[Scene] = &[
         after_draw: None,
     },
     Scene {
+        name: "settings-keymap",
+        about: "the Settings dialog's content on Keymap, Main Menu > Navigate open",
+        size: (900, 700),
+        build: crate::settings_scene::build_keymap,
+        after_draw: None,
+    },
+    Scene {
+        name: "keyboard-shortcut-dialog",
+        about: "the Keyboard Shortcut dialog over Settings > Keymap, with a conflict",
+        size: (900, 700),
+        build: crate::settings_scene::build_keymap,
+        after_draw: Some(crate::settings_scene::after_keyboard_shortcut),
+    },
+    Scene {
         name: "app",
         about: "the composed IDE over a fixture Rust project: Project view, two file tabs, status bar",
         size: (1280, 800),

@@ -1,0 +1,81 @@
+<!--
+  A sample keymap in IntelliJ's keymap format: everything comes from the
+  parent keymap, and the actions below get Visual Studio Code's shortcuts
+  on Linux. An action without shortcuts loses the ones it inherits.
+
+  SPDX-License-Identifier: MIT OR Apache-2.0
+-->
+<keymap version="1" name="VSCode-ish" parent="Default for XWin">
+  <!-- Go to File, Command Palette, Settings -->
+  <action id="GotoFile">
+    <keyboard-shortcut first-keystroke="control P"/>
+  </action>
+  <action id="GotoAction">
+    <keyboard-shortcut first-keystroke="control shift P"/>
+    <keyboard-shortcut first-keystroke="F1"/>
+  </action>
+  <action id="ShowSettings">
+    <keyboard-shortcut first-keystroke="control COMMA"/>
+  </action>
+
+  <!-- Lines -->
+  <action id="EditorDeleteLine">
+    <keyboard-shortcut first-keystroke="control shift K"/>
+  </action>
+  <action id="EditorDuplicate">
+    <keyboard-shortcut first-keystroke="control shift alt DOWN"/>
+  </action>
+  <action id="MoveLineUp">
+    <keyboard-shortcut first-keystroke="alt UP"/>
+  </action>
+  <action id="MoveLineDown">
+    <keyboard-shortcut first-keystroke="alt DOWN"/>
+  </action>
+
+  <!-- Comments: Ctrl+/ and the two-stroke Ctrl+K, Ctrl+C -->
+  <action id="CommentByLineComment">
+    <keyboard-shortcut first-keystroke="control SLASH"/>
+    <keyboard-shortcut first-keystroke="control K" second-keystroke="control C"/>
+  </action>
+  <action id="CommentByBlockComment">
+    <keyboard-shortcut first-keystroke="control shift A"/>
+  </action>
+
+  <!-- Selection and navigation -->
+  <action id="SelectNextOccurrence">
+    <keyboard-shortcut first-keystroke="control D"/>
+  </action>
+  <action id="GotoDeclaration">
+    <keyboard-shortcut first-keystroke="F12"/>
+    <mouse-shortcut keystroke="ctrl button1"/>
+  </action>
+  <action id="ParameterInfo">
+    <keyboard-shortcut first-keystroke="control shift SPACE"/>
+  </action>
+
+  <!-- Tool windows -->
+  <action id="ActivateProjectToolWindow">
+    <keyboard-shortcut first-keystroke="control shift E"/>
+  </action>
+  <action id="ActivateTerminalToolWindow">
+    <keyboard-shortcut first-keystroke="control BACK_QUOTE"/>
+  </action>
+
+  <!-- The parent's users of the keystrokes taken above -->
+  <action id="CheckinProject"/>
+  <action id="CompareTwoFiles"/>
+  <action id="ContextHelp"/>
+  <action id="ExpressionTypeInfo"/>
+  <action id="HelpTopics"/>
+  <action id="JumpToLastWindow"/>
+  <action id="MethodDown"/>
+  <action id="MethodUp"/>
+  <action id="QuickChangeScheme"/>
+  <action id="RecentLocations"/>
+  <action id="ResizeToolWindowDown"/>
+  <action id="ShowContent"/>
+  <action id="ShowSearchHistory"/>
+  <action id="SmartTypeCompletion"/>
+  <action id="Vcs.Push"/>
+  <action id="VcsShowNextChangeMarker"/>
+</keymap>

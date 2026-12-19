@@ -169,10 +169,12 @@ dependencies = [
  "anyhow",
  "gpui-kit",
  "indexmap",
+ "log",
  "quick-xml",
  "schemars",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2138,6 +2140,7 @@ dependencies = [
  "log",
  "lsp-types",
  "project",
+ "regex",
  "serde_json",
  "similar",
  "tempfile",
@@ -5443,6 +5446,7 @@ dependencies = [
  "plugin-host",
  "plugin-ui",
  "project",
+ "regex",
  "run",
  "search",
  "serde",
@@ -5755,6 +5759,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "lsp-types",
+ "regex",
  "serde_json",
  "url",
 ]

@@ -347,6 +347,20 @@ name = "settings-commit"
 size = "900x700"
 themes = ["dark", "light"]
 
+# Settings › Keymap (milestone 5): the keymap selector and the actions tree
+# with Main Menu › Navigate open, and the Keyboard Shortcut dialog over it
+# on Go to File with Ctrl+Shift+A typed, which Find Action has. No IntelliJ
+# references yet.
+[[scene]]
+name = "settings-keymap"
+size = "900x700"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "keyboard-shortcut-dialog"
+size = "900x700"
+themes = ["dark", "light"]
+
 # Popups, menus and dialogs (milestone 4). No IntelliJ references: they
 # are checked by eye. Menus and popups open in the scene's `after_draw`,
 # once the frame is laid out.

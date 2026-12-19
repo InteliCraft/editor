@@ -26,18 +26,29 @@
 //! ```
 
 mod action;
+mod desktop;
 mod double_modifier;
 mod group;
 mod install;
 mod keymap;
+mod manager;
 mod registry;
 mod shortcut;
 
 pub use action::{ActionId, ActionSpec};
+pub use desktop::{
+    DesktopShortcuts, gnome_defaults, kde_defaults, parse_gsettings, parse_kglobalshortcutsrc,
+};
 pub use double_modifier::DoubleModifierDetector;
 pub use group::{EDITOR_POPUP_MENU, GroupAnchor, GroupItem, PROJECT_VIEW_POPUP_MENU, TOOLS_MENU};
-pub use install::{ActiveKeymap, InstallReport, install_keymap};
-pub use keymap::{Keymap, KeymapLibrary, LINUX_DEFAULT_KEYMAP, ResolvedKeymap, ShortcutWarning};
+pub use install::{ActiveKeymap, InstallReport, install_keymap, replace_keymap};
+pub use keymap::{
+    DefaultShortcuts, Keymap, KeymapLibrary, LINUX_DEFAULT_KEYMAP, ResolvedKeymap, ShortcutWarning,
+    keymap_presentable_name,
+};
+pub use manager::{
+    KeymapInfo, KeymapKind, KeymapManager, install_active_keymap, is_registered, keymap_file_name,
+};
 pub use registry::{
     ActionHandler, ActionRegistry, ActionState, RunAction, action_text, handle_run_action,
     is_action_enabled, run_action, toggle_state,

@@ -2,7 +2,7 @@
 //! bridge, and the seams plugins reach the editor and the languages through.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -10,7 +10,10 @@ use actions::{ActionRegistry, ActionSpec};
 use gpui_kit::{App, AppContext as _, Entity, SharedString, WeakEntity};
 use lang_api::{LanguageConfig, LanguageId, LanguageRegistry};
 use plugin_host::marketplace::{Marketplace, MarketplaceConfig, MarketplaceEvent};
-use plugin_host::{Grammar, LanguageHost, PluginHostConfig, PluginManager};
+use plugin_host::{
+    AppearanceFile, DeclaredLanguage, Grammar, HostError, LanguageGrammar, LanguageHost,
+    LanguageQueries, PluginHostConfig, PluginManager, QueryFiles,
+};
 use plugin_ui::{PluginUiBridge, WorkspaceEditorHost};
 
 use crate::file_tab::FileTab;
@@ -55,11 +58,14 @@ impl Plugins {
         let language_host = AppLanguageHost {
             languages: languages.map(Entity::downgrade),
             grammars: Rc::default(),
+            pending_grammars: Rc::default(),
+            declared: Rc::default(),
         };
         manager.update(cx, |manager, _| {
             manager.set_editor_host(Rc::new(editor_host));
             manager.set_language_host(Rc::new(language_host));
         });
+        crate::keymap::watch_plugins(&manager, cx);
         let starting = manager.downgrade();
         cx.spawn(async move |cx| {
             let _ = starting.update(cx, |manager, cx| manager.start(cx));
@@ -169,6 +175,100 @@ struct AppLanguageHost {
     languages: Option<WeakEntity<LanguageServers>>,
     /// The WebAssembly grammars each plugin registered, by plugin id.
     grammars: Rc<RefCell<HashMap<SharedString, Vec<SharedString>>>>,
+    /// The WebAssembly grammars plugins registered that are still loading.
+    pending_grammars: Rc<RefCell<HashSet<SharedString>>>,
+    /// What each plugin's manifest declared and its queries, by plugin id.
+    declared: Rc<RefCell<HashMap<SharedString, Declared>>>,
+}
+
+/// The declarations of one plugin, to take back when it stops.
+#[derive(Default)]
+struct Declared {
+    /// Languages put in the registry.
+    languages: Vec<LanguageId>,
+    /// Grammars registered for declared languages.
+    grammars: Vec<SharedString>,
+    /// Grammars given extra queries.
+    queries: Vec<SharedString>,
+    /// Grammars whose WebAssembly module is still loading.
+    loading: Vec<SharedString>,
+    /// Theme ids.
+    themes: Vec<String>,
+    /// Whether the plugin added editor color schemes.
+    schemes: bool,
+}
+
+impl AppLanguageHost {
+    fn declared(&self, plugin_id: &SharedString) -> std::cell::RefMut<'_, Declared> {
+        std::cell::RefMut::map(self.declared.borrow_mut(), |declared| {
+            declared.entry(plugin_id.clone()).or_default()
+        })
+    }
+
+    /// Whether some plugin is loading a grammar named `grammar`.
+    fn is_loading(&self, grammar: &str) -> bool {
+        self.declared
+            .borrow()
+            .values()
+            .any(|declared| declared.loading.iter().any(|name| name == grammar))
+    }
+}
+
+/// Reads the query files other than `highlights.scm`.
+fn query_sources(files: &QueryFiles) -> Result<editor::LanguageQuerySources, HostError> {
+    let read = |path: &Path| {
+        std::fs::read_to_string(path)
+            .map_err(|error| HostError::Failed(format!("cannot read {}: {error}", path.display())))
+    };
+    let mut sources = editor::LanguageQuerySources::new();
+    if let Some(path) = files.brackets() {
+        sources = sources.brackets(read(path)?);
+    }
+    if let Some(path) = files.indents() {
+        sources = sources.indents(read(path)?);
+    }
+    if let Some(path) = files.outline() {
+        sources = sources.outline(read(path)?);
+    }
+    if let Some(path) = files.injections() {
+        sources = sources.injections(read(path)?);
+    }
+    if let Some(path) = files.folds() {
+        sources = sources.folds(read(path)?);
+    }
+    Ok(sources)
+}
+
+/// The registry entry of a declared language.
+fn language_config(
+    language: &DeclaredLanguage,
+    grammar: Option<&SharedString>,
+) -> Result<LanguageConfig, HostError> {
+    let mut config = LanguageConfig::new(
+        LanguageId::new(language.id().clone()),
+        language.name().clone(),
+    )
+    .file_names(language.files().iter().cloned())
+    .brackets(language.brackets().iter().cloned());
+    if let Some(token) = language.line_comment() {
+        config = config.line_comment(token.clone());
+    }
+    if let Some((open, close)) = language.block_comment() {
+        config = config.block_comment(open.clone(), close.clone());
+    }
+    if let Some(unit) = language.indent() {
+        config = config.indent_unit(unit.clone());
+    }
+    if let Some(pattern) = language.first_line() {
+        let pattern = regex::Regex::new(pattern).map_err(|error| {
+            HostError::InvalidArgument(format!("the first-line pattern does not compile: {error}"))
+        })?;
+        config = config.first_line(pattern);
+    }
+    if let Some(grammar) = grammar {
+        config = config.grammar(grammar.clone());
+    }
+    Ok(config)
 }
 
 impl LanguageHost for AppLanguageHost {
@@ -209,6 +309,8 @@ impl LanguageHost for AppLanguageHost {
         let wasm_path = grammar.grammar_path().to_path_buf();
         let highlights_path = grammar.highlights_path().map(Path::to_path_buf);
         let grammars = self.grammars.clone();
+        let pending = self.pending_grammars.clone();
+        pending.borrow_mut().insert(language_id.clone());
         // Reading and compiling the module stays off the UI thread.
         let loading = cx.background_spawn({
             let language_id = language_id.clone();
@@ -216,6 +318,7 @@ impl LanguageHost for AppLanguageHost {
         });
         cx.spawn(async move |cx| {
             let loaded = loading.await;
+            pending.borrow_mut().remove(&language_id);
             cx.update(|cx| match loaded {
                 Ok(()) => {
                     grammars
@@ -235,7 +338,194 @@ impl LanguageHost for AppLanguageHost {
         .detach();
     }
 
+    fn language_declared(
+        &self,
+        language: &DeclaredLanguage,
+        cx: &mut App,
+    ) -> Result<(), HostError> {
+        let plugin_id = language.plugin_id().clone();
+        let id = language.id().clone();
+        let queries = query_sources(language.queries())?;
+        let highlights = language
+            .queries()
+            .highlights()
+            .map(|path| {
+                std::fs::read_to_string(path).map_err(|error| {
+                    HostError::Failed(format!("cannot read {}: {error}", path.display()))
+                })
+            })
+            .transpose()?;
+        // The editor's grammar for the language: its own name, so its
+        // queries apply to its files alone; a bundled grammar of the same
+        // name is used as it is.
+        let grammar = match language.grammar() {
+            None => None,
+            Some(LanguageGrammar::Bundled(bundled)) if *bundled == id => Some(id.clone()),
+            Some(LanguageGrammar::Bundled(bundled)) => {
+                editor::register_grammar_alias(&id, bundled, highlights.as_deref())
+                    .map_err(|error| HostError::Failed(format!("{error:#}")))?;
+                self.declared(&plugin_id).grammars.push(id.clone());
+                Some(id.clone())
+            }
+            Some(LanguageGrammar::Wasm(wasm_path)) => {
+                if LanguageRegistry::try_global(cx)
+                    .and_then(|registry| registry.get(&LanguageId::new(id.clone())))
+                    .and_then(|config| config.grammar_name().cloned())
+                    .is_some_and(|name| !editor::is_wasm_grammar(&name))
+                {
+                    return Err(HostError::Failed(format!(
+                        "the editor already highlights `{id}` with its own grammar"
+                    )));
+                }
+                let wasm_path = wasm_path.clone();
+                let highlights_path = language.queries().highlights().map(Path::to_path_buf);
+                let loading = cx.background_spawn({
+                    let id = id.clone();
+                    async move { load_wasm_grammar(&id, &wasm_path, highlights_path.as_deref()) }
+                });
+                self.declared(&plugin_id).loading.push(id.clone());
+                let declared = self.declared.clone();
+                let (plugin, name) = (plugin_id.clone(), id.clone());
+                cx.spawn(async move |cx| {
+                    let loaded = loading.await;
+                    cx.update(|cx| {
+                        let mut all = declared.borrow_mut();
+                        // The plugin stopped meanwhile: drop the grammar.
+                        let Some(entry) = all.get_mut(&plugin) else {
+                            editor::unregister_wasm_grammar(&name);
+                            return;
+                        };
+                        entry.loading.retain(|loading| *loading != name);
+                        match loaded {
+                            Ok(()) => entry.grammars.push(name.clone()),
+                            Err(error) => {
+                                log::warn!(
+                                    "plugin {plugin}: cannot load the `{name}` grammar: {error:#}"
+                                )
+                            }
+                        }
+                        drop(all);
+                        refresh_open_editors(cx);
+                    })
+                })
+                .detach();
+                Some(id.clone())
+            }
+        };
+        if let Some(grammar) = &grammar
+            && !queries.is_empty()
+        {
+            editor::register_language_queries(grammar, queries)
+                .map_err(|error| HostError::Failed(format!("{error:#}")))?;
+            self.declared(&plugin_id).queries.push(grammar.clone());
+        }
+        let config = language_config(language, grammar.as_ref())?;
+        editor::apply_language_editing(&config, cx);
+        LanguageRegistry::global_mut(cx).register(config);
+        self.declared(&plugin_id)
+            .languages
+            .push(LanguageId::new(id));
+        refresh_open_editors(cx);
+        Ok(())
+    }
+
+    fn queries_registered(&self, queries: &LanguageQueries, cx: &mut App) -> Result<(), HostError> {
+        let language_id = queries.language_id();
+        // The grammar of the language: a registered language's, else a
+        // plugin grammar of that name still loading.
+        let grammar = LanguageRegistry::try_global(cx)
+            .and_then(|registry| registry.get(&LanguageId::new(language_id.clone())))
+            .and_then(|config| config.grammar_name().cloned())
+            .or_else(|| {
+                let loading = self.is_loading(language_id)
+                    || self.pending_grammars.borrow().contains(language_id)
+                    || editor::is_wasm_grammar(language_id);
+                loading.then(|| language_id.clone())
+            });
+        let Some(grammar) = grammar else {
+            return Err(HostError::NotFound(format!(
+                "no grammar of the language `{language_id}` is registered"
+            )));
+        };
+        let sources = query_sources(queries.files())?;
+        editor::register_language_queries(&grammar, sources)
+            .map_err(|error| HostError::InvalidArgument(format!("{error:#}")))?;
+        self.declared(queries.plugin_id()).queries.push(grammar);
+        refresh_open_editors(cx);
+        Ok(())
+    }
+
+    fn theme_declared(&self, theme: &AppearanceFile, cx: &mut App) -> Result<(), HostError> {
+        let json = std::fs::read_to_string(theme.path())
+            .map_err(|error| HostError::Failed(format!("cannot read the file: {error}")))?;
+        let id = ij_theme::register_theme(&json, Some(theme.package_dir()), cx)
+            .map_err(|error| HostError::InvalidArgument(format!("{error:#}")))?;
+        self.declared(theme.plugin_id()).themes.push(id.clone());
+        // The user chose it in an earlier session: it applies now.
+        let chosen = cx
+            .try_global::<settings::SettingsStore>()
+            .is_some_and(|store| store.settings().appearance.theme == id);
+        if chosen {
+            ij_theme::set_active_theme(&id, cx);
+            cx.refresh_windows();
+        }
+        Ok(())
+    }
+
+    fn color_scheme_declared(
+        &self,
+        scheme: &AppearanceFile,
+        cx: &mut App,
+    ) -> Result<(), HostError> {
+        let xml = std::fs::read_to_string(scheme.path())
+            .map_err(|error| HostError::Failed(format!("cannot read the file: {error}")))?;
+        let names = ij_theme::register_editor_schemes(scheme.plugin_id(), &xml, cx)
+            .map_err(|error| HostError::InvalidArgument(format!("{error:#}")))?;
+        self.declared(scheme.plugin_id()).schemes = true;
+        let chosen = cx
+            .try_global::<settings::SettingsStore>()
+            .map(|store| store.settings().color_scheme.scheme.clone())
+            .filter(|chosen| names.contains(chosen));
+        if let Some(chosen) = chosen {
+            ij_theme::set_editor_scheme(Some(&chosen), cx);
+            cx.refresh_windows();
+        }
+        Ok(())
+    }
+
     fn contributions_removed(&self, plugin_id: &str, cx: &mut App) {
+        let declared = self.declared.borrow_mut().remove(plugin_id);
+        if let Some(declared) = declared {
+            for name in declared.queries {
+                editor::unregister_language_queries(&name);
+            }
+            for name in declared.grammars.iter().chain(&declared.loading) {
+                editor::unregister_wasm_grammar(name);
+            }
+            let registry = LanguageRegistry::global_mut(cx);
+            for id in &declared.languages {
+                // A language the editor knows goes back to its own entry.
+                match editor::builtin_languages()
+                    .into_iter()
+                    .find(|builtin| builtin.id() == id)
+                {
+                    Some(builtin) => registry.register(builtin),
+                    None => {
+                        registry.unregister(id);
+                    }
+                }
+            }
+            for id in &declared.themes {
+                ij_theme::unregister_theme(id, cx);
+            }
+            if declared.schemes {
+                ij_theme::unregister_editor_schemes(plugin_id, cx);
+            }
+            if !declared.themes.is_empty() || declared.schemes {
+                cx.refresh_windows();
+            }
+            refresh_open_editors(cx);
+        }
         let names = self.grammars.borrow_mut().remove(plugin_id);
         if let Some(names) = names {
             for name in names {

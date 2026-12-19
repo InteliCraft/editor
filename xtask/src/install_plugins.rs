@@ -6,7 +6,7 @@
 //! manifest and directories are copied as they are.
 //!
 //! The default destination is the application's plugins directory,
-//! `<data dir>/intelicraft/plugins`. `test-probe` and `compat-v01` are test
+//! `<data dir>/intelicraft/plugins`. `test-probe`, `compat-v01` and `compat-v02` are test
 //! fixtures and are only installed when named.
 
 use std::{
@@ -20,7 +20,7 @@ use serde::Deserialize;
 
 const TARGET: &str = "wasm32-wasip2";
 /// Packages that exist for tests and are skipped unless asked for by name.
-const FIXTURES: &[&str] = &["test-probe", "compat-v01"];
+const FIXTURES: &[&str] = &["test-probe", "compat-v01", "compat-v02"];
 
 #[derive(Deserialize)]
 struct Manifest {

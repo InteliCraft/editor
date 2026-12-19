@@ -52,10 +52,12 @@ async fn editor_general_controls_write_their_settings(cx: &mut TestAppContext) {
 async fn the_color_scheme_page_switches_the_editor_scheme(cx: &mut TestAppContext) {
     setup(cx, None);
     let (window, dialog) = open(cx, SettingsPage::ColorScheme).await;
-    let darcula = ij_theme::editor_scheme_names()
-        .iter()
-        .position(|name| name == "Darcula")
-        .unwrap();
+    let darcula = cx.update(|cx| {
+        ij_theme::editor_scheme_names(cx)
+            .iter()
+            .position(|name| name == "Darcula")
+            .unwrap()
+    });
     dialog.update(cx, |dialog, cx| {
         dialog.choose("settings-color-scheme", darcula, cx)
     });

@@ -1,0 +1,10 @@
+id = "keymap-vscodeish"
+name = "VSCode-ish Keymap"
+version = "0.1.0"
+description = "A small keymap with Visual Studio Code's shortcuts for common actions. A sample plugin without code."
+authors = ["Intelicraft contributors"]
+license = "MIT OR Apache-2.0"
+api = "0.3"
+
+[[keymaps]]
+path = "keymaps/VSCode-ish.xml"

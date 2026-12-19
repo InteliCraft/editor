@@ -42,6 +42,14 @@ impl fmt::Display for ActionId {
     }
 }
 
+impl std::ops::Deref for ActionId {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
 impl AsRef<str> for ActionId {
     fn as_ref(&self) -> &str {
         self.as_str()

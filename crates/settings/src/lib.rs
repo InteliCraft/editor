@@ -33,6 +33,7 @@ mod debugger;
 mod dialog;
 mod editor_general;
 mod file_colors;
+mod keymap;
 mod language_servers;
 mod nodejs;
 mod notifications;
@@ -60,6 +61,10 @@ use ij_ui::ActionButton;
 
 pub use dialog::{KEY_CONTEXT, SettingsDialog};
 pub use file_colors::rule_color_id;
+pub use keymap::{
+    ConflictLine, KEYBOARD_SHORTCUT_TITLE, KeyboardShortcutDialog, KeymapPanel,
+    ShortcutFilterPopup, keyboard_shortcut,
+};
 pub use language_servers::{
     LanguageServerInfo, server_enabled_id, server_path_input_id, set_language_server_catalog,
 };
@@ -104,6 +109,7 @@ pub fn init(cx: &mut App) {
 /// in memory (tests, previews).
 pub fn init_with_path(path: Option<PathBuf>, cx: &mut App) {
     actions::init(cx);
+    keymap::init(cx);
     let store = SettingsStore::load_or_current(path, cx);
     store::apply_to_app(store.settings(), cx);
     cx.set_global(store);

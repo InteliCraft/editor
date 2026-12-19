@@ -43,6 +43,9 @@ pub enum RowTextStyle {
     Added,
     /// An unversioned file: `FILESTATUS_UNKNOWN`.
     Unversioned,
+    /// A setting changed from its default, such as an action whose
+    /// shortcuts differ from the parent keymap: `Tree.modifiedItemForeground`.
+    ModifiedItem,
 }
 
 impl RowTextStyle {
@@ -56,6 +59,7 @@ impl RowTextStyle {
             Self::Modified => Some(status.modified()),
             Self::Added => Some(status.added()),
             Self::Unversioned => Some(status.unknown()),
+            Self::ModifiedItem => Some(tokens.keymap().modified_foreground()),
         }
     }
 
