@@ -505,3 +505,72 @@ async fn breakpoints_survive_reopening_the_project(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// Opens the Debug tool window, which IntelliJ keeps off the stripe until
+/// something was debugged.
+fn show_debug_window(cx: &mut TestAppContext, opened: &Opened) {
+    win(cx, opened.window, |window, cx| {
+        let manager = opened.workspace.read(cx).tool_windows().clone();
+        manager.update(cx, |manager, cx| {
+            manager.show(DEBUG_TOOL_WINDOW, window, cx)
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+async fn the_empty_debug_window_debugs_the_selected_configuration(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let opened = open(cx, &fixture).await;
+    set_breakpoint(cx, &opened);
+
+    // The fake adapter debugs the configuration called "Fake tiny".
+    let source = fixture.root.join("src/main.rs");
+    cx.update(|cx| {
+        let debuggee = FakeDebuggee::new(source.clone(), 5);
+        let target = debugger::testing::fake_target(debuggee, cx);
+        debugger::register_debuggable(cx, |config| config.name == "Fake tiny");
+        debugger::register_launcher(cx, move |config, _, _| {
+            (config.name == "Fake tiny").then(|| Task::ready(Ok(target.clone())))
+        });
+    });
+    let runs = cx.read(|cx| opened.debugger.read(cx).run_controller().clone());
+
+    // Without sessions the window shows IntelliJ's empty text; the
+    // "Debug 'X'" line waits for a debuggable selected configuration.
+    show_debug_window(cx, &opened);
+    win(cx, opened.window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("debug-empty-state").is_some());
+        assert!(window.try_find("debug-empty-configurations").is_some());
+    });
+    runs.update(cx, |runs, cx| {
+        runs.add_configuration(
+            run::RunConfiguration::cargo(
+                "Fake tiny",
+                run::CargoSettings::new(run::CargoCommand::Run).package("tiny"),
+            ),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    // Its link debugs that configuration.
+    win(cx, opened.window, |window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("debug-empty-selected").label(),
+            Some("Debug 'Fake tiny'")
+        );
+        window.click("debug-empty-selected", cx);
+    });
+    wait_for_stop(cx, &opened, BREAKPOINT_ROW as u32 + 1, "the linked session").await;
+    cx.read(|cx| {
+        let session = opened.debugger.read(cx).selected_session(cx).unwrap();
+        assert_eq!(session.read(cx).name().as_ref(), "Fake tiny");
+    });
+    win(cx, opened.window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("debug-empty-state").is_none());
+    });
+}

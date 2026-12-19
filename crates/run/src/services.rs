@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 use ij_assets::{IconKey, icons};
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f};
-use ij_ui::{ActionButton, TreeRow};
+use ij_ui::{ActionButton, EmptyState, EmptyStateLine, LinkLabel, TreeRow};
 use workspace::{ToolWindowAnchor, ToolWindowDescriptor};
 
 use crate::controller::{RunController, RunId, RunStatus};
@@ -437,7 +437,7 @@ impl ServicesView {
                 .min_h_0()
                 .child(console)
                 .into_any_element(),
-            None => empty_text("Select service to view details", None, cx),
+            None => empty_text("Select service to view details", None),
         };
         div()
             .flex()
@@ -452,42 +452,17 @@ impl ServicesView {
 }
 
 /// `StatusText` centered in its panel, with an optional link line under it.
-fn empty_text(
-    text: &'static str,
-    link: Option<(&'static str, &'static str)>,
-    cx: &App,
-) -> AnyElement {
-    let tokens = cx.ij_tokens().text();
-    div()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .text_color(tokens.info_foreground())
-        .child(
-            div()
-                .id("services-empty-text")
-                .test_support()
-                .aria_label(text)
-                .child(text),
-        )
-        .when_some(link, |this, (label, action)| {
-            this.child(
-                div()
-                    .id("services-empty-link")
-                    .test_support()
-                    .aria_label(label)
-                    .text_color(tokens.link_foreground())
-                    .cursor_pointer()
-                    .on_click(move |_, window, cx| {
-                        window.dispatch_action(actions::RunAction::new(action).boxed_clone(), cx);
-                    })
-                    .child(label),
-            )
-        })
-        .into_any_element()
+fn empty_text(text: &'static str, link: Option<(&'static str, &'static str)>) -> AnyElement {
+    let state = EmptyState::new("services-empty-text").line(text);
+    let state = match link {
+        Some((label, action)) => state.line_with(EmptyStateLine::new().link(
+            LinkLabel::new("services-empty-link", label).on_click(move |_, window, cx| {
+                window.dispatch_action(actions::RunAction::new(action).boxed_clone(), cx);
+            }),
+        )),
+        None => state,
+    };
+    div().flex_1().min_h_0().child(state).into_any_element()
 }
 
 impl Render for ServicesView {
@@ -498,7 +473,6 @@ impl Render for ServicesView {
             empty_text(
                 "No services configured.",
                 Some(("Add service", "editRunConfigurations")),
-                cx,
             )
         } else {
             div()

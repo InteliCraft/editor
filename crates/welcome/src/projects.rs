@@ -15,7 +15,7 @@ use gpui_kit::{
 use ij_assets::{IjIcon, icons};
 use ij_theme::tokens::UI_FONT_SIZE;
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f};
-use ij_ui::{ActionButton, ToolWindowHeader};
+use ij_ui::{ActionButton, EmptyState, ToolWindowHeader};
 use project::{RecentProject, RecentProjects, location_text};
 
 use crate::WelcomeEvent;
@@ -298,13 +298,20 @@ impl ProjectsPanel {
 impl Render for ProjectsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let welcome = *cx.ij_tokens().welcome();
-        let text = *cx.ij_tokens().text();
         let projects = self.visible_projects(cx);
         let nothing_recent = RecentProjects::global(cx).projects().is_empty();
-        let empty_text = if nothing_recent {
-            Some("No recent projects")
+        // No recent projects: IntelliJ's empty Projects tab
+        // (`EmptyStateProjectsPanel`); a search without matches: "Nothing
+        // to show".
+        let empty_state = if nothing_recent {
+            Some(
+                EmptyState::new("welcome-empty-state")
+                    .title("No recent projects")
+                    .line("Create a new project to start from scratch.")
+                    .line("Open existing project from disk or version control."),
+            )
         } else if projects.is_empty() {
-            Some("Nothing to show")
+            Some(EmptyState::new("welcome-empty-state").line("Nothing to show"))
         } else {
             None
         };
@@ -332,11 +339,7 @@ impl Render for ProjectsPanel {
                     .overflow_y_scroll()
                     .pt(ij_px(welcome.home_list_top_gap(), cx))
                     .gap(ij_px(welcome.home_project_gap(), cx))
-                    .when_some(empty_text, |this, message| {
-                        this.items_center()
-                            .text_color(text.info_foreground())
-                            .child(message)
-                    })
+                    .when_some(empty_state, |this, state| this.child(state))
                     .children(
                         projects
                             .into_iter()

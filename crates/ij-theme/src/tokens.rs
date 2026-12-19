@@ -909,6 +909,9 @@ token_group! {
         /// (`SpeedSearchUtil.applySpeedSearchHighlighting` uses
         /// `JBColor.BLACK`).
         search_match_foreground: IjColor,
+        /// `StatusText.DEFAULT_Y_GAP`, 2: the gap under each line of an
+        /// empty state.
+        status_text_line_gap: i32,
     }
 }
 
@@ -2457,6 +2460,7 @@ impl Source<'_> {
                 IjColor::from_rgb_u32(0xFFEAA2).with_alpha(0xB3),
             ),
             search_match_foreground: IjColor::from_rgb_u32(0x000000),
+            status_text_line_gap: 2,
         }
     }
 

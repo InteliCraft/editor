@@ -22,8 +22,7 @@ mod problems;
 mod structure;
 
 use gpui_kit::prelude::*;
-use gpui_kit::{App, IntoElement, SharedString, div};
-use ij_theme::ActiveIjTheme as _;
+use gpui_kit::{ElementId, IntoElement, SharedString, div};
 
 pub use hierarchy::{
     CALLEE_HIERARCHY, CALLER_HIERARCHY, HierarchyKind, HierarchyNodeId, HierarchyTree,
@@ -55,15 +54,12 @@ pub const PROBLEMS_TOOL_WINDOW: &str = "Problems View";
 
 /// The text a tree shows when it has no rows (`StatusText`): centered over
 /// the tree in the inactive text color.
-fn empty_text(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
+fn empty_text(text: impl Into<SharedString>) -> impl IntoElement {
+    let text = text.into();
     div()
         .absolute()
         .top_0()
         .left_0()
         .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(cx.ij_tokens().text().info_foreground())
-        .child(text.into())
+        .child(ij_ui::EmptyState::new(ElementId::Name(text.clone())).line(text))
 }

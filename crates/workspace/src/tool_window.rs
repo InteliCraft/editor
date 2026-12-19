@@ -8,10 +8,8 @@ use actions::ActionId;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyView, App, Context, EventEmitter, FocusHandle, IntoElement, Render, SharedString, Window,
-    div,
 };
 use ij_assets::IconKey;
-use ij_theme::ActiveIjTheme as _;
 use serde::{Deserialize, Serialize};
 
 /// Where a tool window docks.
@@ -559,14 +557,8 @@ impl PlaceholderToolWindow {
 }
 
 impl Render for PlaceholderToolWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(cx.ij_tokens().text().info_foreground())
-            .child(self.text.clone())
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        ij_ui::EmptyState::new("placeholder-tool-window").line(self.text.clone())
     }
 }
 

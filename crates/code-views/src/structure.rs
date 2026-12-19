@@ -899,7 +899,7 @@ impl Render for StructureView {
                     .min_h_0()
                     .capture_action(cx.listener(Self::on_confirm))
                     .child(LazyTree::new(&self.tree))
-                    .when(empty, |this| this.child(empty_text("Nothing to show", cx))),
+                    .when(empty, |this| this.child(empty_text("Nothing to show"))),
             )
     }
 }

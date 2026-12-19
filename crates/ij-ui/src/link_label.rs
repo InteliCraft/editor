@@ -67,6 +67,7 @@ impl RenderOnce for LinkLabel {
             .id(self.id)
             .test_support()
             .role(Role::Link)
+            .aria_label(self.label.clone())
             .flex_none()
             .cursor_pointer()
             .whitespace_nowrap()

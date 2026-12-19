@@ -10,7 +10,9 @@ use gpui_kit::{
 use ij_assets::{IconSize, icons};
 use ij_theme::tokens::UI_FONT_SIZE;
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f, ij_radius};
-use ij_ui::{ActionButton, EditorTab, Separator, TOOL_WINDOW_GROUP};
+use ij_ui::{
+    ActionButton, EditorTab, EmptyState, EmptyStateLine, LinkLabel, Separator, TOOL_WINDOW_GROUP,
+};
 
 use crate::controller::{RunController, RunId, TabSnapshot};
 
@@ -415,11 +417,8 @@ impl Render for RunToolWindow {
             }
             None => div()
                 .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(cx.ij_tokens().text().info_foreground())
-                .child("Nothing to show")
+                .min_h_0()
+                .child(empty_state(cx))
                 .into_any_element(),
         };
         div()
@@ -434,4 +433,31 @@ impl Render for RunToolWindow {
             .child(body)
             .into_any_element()
     }
+}
+
+/// The Run tool window without runs (`ActivateRunToolWindowAction`): how
+/// to start one, with a link to Edit Configurations.
+fn empty_state(cx: &App) -> EmptyState {
+    EmptyState::new("run-empty-state")
+        .left_aligned()
+        .line("To run your code, do one of the following:")
+        .line("\u{2014} Click the Run icon in the editor gutter")
+        .line("\u{2014} Select \"Run\u{2026}\" in the editor context menu")
+        .line_with(
+            EmptyStateLine::new()
+                .text("\u{2014} Launch a ")
+                .link(
+                    LinkLabel::new("run-empty-configurations", "run configuration").on_click(
+                        |_, window, cx| {
+                            window.dispatch_action(
+                                gpui_kit::Action::boxed_clone(&actions::RunAction::new(
+                                    "editRunConfigurations",
+                                )),
+                                cx,
+                            );
+                        },
+                    ),
+                )
+                .shortcut("ChooseRunConfiguration", cx),
+        )
 }

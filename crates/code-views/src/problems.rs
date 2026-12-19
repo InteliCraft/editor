@@ -582,7 +582,7 @@ impl Render for ProblemsView {
                             .min_w_0()
                             .h_full()
                             .child(LazyTree::new(&self.tree))
-                            .when_some(empty, |this, text| this.child(empty_text(text, cx))),
+                            .when_some(empty, |this, text| this.child(empty_text(text))),
                     ),
             )
     }

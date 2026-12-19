@@ -204,6 +204,18 @@ impl DebuggerController {
         })
     }
 
+    /// The Run controller whose configurations this debugger debugs.
+    pub fn run_controller(&self) -> &Entity<RunController> {
+        &self.runs
+    }
+
+    /// `Debug` (Shift+F9): debugs the selected run configuration, as the
+    /// Debug tool window's empty state offers. False when there is none or
+    /// it cannot be debugged.
+    pub fn debug_selected(&mut self, cx: &mut Context<Self>) -> bool {
+        self.runs.update(cx, |runs, cx| runs.debug_selected(cx))
+    }
+
     /// The project root.
     pub fn root(&self) -> &Path {
         &self.root

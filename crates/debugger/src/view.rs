@@ -17,7 +17,10 @@ use gpui_kit::{
 use ij_assets::{IconKey, IconSize, IjIcon, icons};
 use ij_theme::tokens::UI_FONT_SIZE;
 use ij_theme::{ActiveIjTheme as _, IjColor, ij_px, ij_px_f, ij_radius};
-use ij_ui::{ActionButton, EditorTab, ListRow, Separator, TOOL_WINDOW_GROUP};
+use ij_ui::{
+    ActionButton, EditorTab, EmptyState, EmptyStateLine, LinkLabel, ListRow, Separator,
+    TOOL_WINDOW_GROUP,
+};
 
 use crate::controller::DebuggerController;
 use crate::session::{DebugSession, NodeKind, NodePath, SessionId, SessionState, VariableNode};
@@ -105,8 +108,12 @@ impl DebugToolWindow {
         let weak = controller.clone();
         cx.defer_in(window, move |this, _, cx| {
             if let Some(controller) = weak.upgrade() {
+                // The empty state names the selected run configuration.
+                let runs = controller.read(cx).run_controller().clone();
                 this._subscriptions
                     .push(cx.observe(&controller, |_, _, cx| cx.notify()));
+                this._subscriptions
+                    .push(cx.observe(&runs, |_, _, cx| cx.notify()));
             }
         });
         Self {
@@ -797,14 +804,11 @@ impl DebugToolWindow {
                     .min_h_0()
                     .overflow_y_scroll()
                     .when(empty, |this| {
-                        this.child(empty_text(
-                            if stopped {
-                                "Collecting data…"
-                            } else {
-                                "Frames are not available"
-                            },
-                            cx,
-                        ))
+                        this.child(empty_text(if stopped {
+                            "Collecting data…"
+                        } else {
+                            "Frames are not available"
+                        }))
                     })
                     .children(frames),
             )
@@ -1042,7 +1046,7 @@ impl DebugToolWindow {
                     .children(evaluation)
                     .children(rows)
                     .when_some(status.filter(|_| empty), |this, status| {
-                        this.child(empty_text(status, cx))
+                        this.child(empty_text(status))
                     }),
             )
             .into_any_element()
@@ -1413,16 +1417,64 @@ fn tree_row(
 }
 
 /// The gray text of an empty list (`StatusText`).
-fn empty_text(text: impl Into<SharedString>, cx: &App) -> AnyElement {
+fn empty_text(text: impl Into<SharedString>) -> AnyElement {
+    let text = text.into();
     div()
         .flex()
         .flex_1()
-        .items_center()
-        .justify_center()
-        .text_size(ij_px(UI_FONT_SIZE, cx))
-        .text_color(cx.ij_tokens().text().info_foreground())
-        .child(text.into())
+        .child(EmptyState::new(gpui_kit::ElementId::Name(text.clone())).line(text))
         .into_any_element()
+}
+
+/// The Debug tool window without sessions (`ActivateDebugToolWindowAction`):
+/// how to start one, with "Debug 'X'" for the selected run configuration
+/// when it can be debugged.
+fn empty_state(controller: &Entity<DebuggerController>, cx: &App) -> EmptyState {
+    let runs = controller.read(cx).run_controller().read(cx);
+    let selected = runs
+        .configurations()
+        .selected()
+        .filter(|config| runs.is_debuggable(config))
+        .map(|config| SharedString::from(config.name.clone()));
+    let weak = controller.downgrade();
+    EmptyState::new("debug-empty-state")
+        .left_aligned()
+        .line("To debug your code, do one of the following:")
+        .line("\u{2014} Click the Run icon in the editor gutter")
+        .line("\u{2014} Select \"Debug...\" in the editor context menu")
+        .line_with(
+            EmptyStateLine::new()
+                .text("\u{2014} Launch a ")
+                .link(
+                    LinkLabel::new("debug-empty-configurations", "run configuration").on_click(
+                        |_, window, cx| {
+                            window.dispatch_action(
+                                actions::RunAction::new("editRunConfigurations").boxed_clone(),
+                                cx,
+                            );
+                        },
+                    ),
+                )
+                .shortcut("ChooseDebugConfiguration", cx),
+        )
+        .when_some(selected, |this, name| {
+            this.line_with(
+                EmptyStateLine::new()
+                    .text("\u{2014} ")
+                    .link(
+                        LinkLabel::new("debug-empty-selected", format!("Debug '{name}'")).on_click(
+                            move |_, _, cx| {
+                                if let Some(controller) = weak.upgrade() {
+                                    controller.update(cx, |controller, cx| {
+                                        controller.debug_selected(cx);
+                                    });
+                                }
+                            },
+                        ),
+                    )
+                    .shortcut("Debug", cx),
+            )
+        })
 }
 
 /// A toolbar button with the toolbar's button insets around it
@@ -1507,11 +1559,8 @@ impl Render for DebugToolWindow {
             }
             None => div()
                 .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(cx.ij_tokens().text().info_foreground())
-                .child("Nothing to show")
+                .min_h_0()
+                .child(empty_state(&controller, cx))
                 .into_any_element(),
         };
         div()

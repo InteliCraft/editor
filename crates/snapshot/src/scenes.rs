@@ -166,6 +166,12 @@ pub const SCENES: &[Scene] = &[
         build: crate::debug_scene::build,
     },
     Scene {
+        name: "debug-empty",
+        about: "the IDE frame with the Debug tool window before anything was debugged: its empty text",
+        size: (1280, 800),
+        build: crate::debug_scene::build_empty,
+    },
+    Scene {
         name: "notifications",
         about: "the IDE frame with the Notifications tool window: the balloon history, two unread",
         size: (1280, 800),

@@ -12,6 +12,7 @@
 //! | [`StripeButton`] | A tool window button on the left or right stripe. |
 //! | [`ToolWindowHeader`] | The title bar of a tool window. |
 //! | [`EditorTab`], [`EditorTabStrip`] | Editor tabs and their scrolling strip. |
+//! | [`EmptyState`], [`EmptyStateLine`] | The text of an empty tool window, list or tree. |
 //! | [`Island`], [`IslandsFrame`] | The rounded areas of the Islands layout. |
 //! | [`ListRow`], [`TreeRow`], [`RowTextStyle`] | List and tree rows and their text styles. |
 //! | [`LazyTree`], [`TreeState`], [`TreeDelegate`] | A virtualized tree with lazily loaded children. |
@@ -34,6 +35,7 @@
 mod action_button;
 mod controls;
 mod editor_tab;
+mod empty_state;
 mod island;
 mod link_label;
 mod menu;
@@ -53,6 +55,7 @@ mod tree;
 pub use action_button::ActionButton;
 pub use controls::{CheckBox, PushButton};
 pub use editor_tab::{EditorTab, EditorTabStrip};
+pub use empty_state::{EmptyState, EmptyStateLine, shortcut_text};
 pub use island::{Island, IslandKind, IslandsFrame, island_insets};
 pub use link_label::LinkLabel;
 pub use overlay::open_anchored_popup;

@@ -120,3 +120,32 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
     .detach();
     workspace.into()
 }
+
+/// The `debug-empty` scene: the Debug tool window before anything was
+/// debugged, with "Debug 'Run inventory'" for the selected configuration.
+pub fn build_empty(window: &mut Window, cx: &mut App) -> AnyView {
+    let root = write_fixture().expect("write the project fixture");
+    intelicraft::init(AppOptions::in_memory(), cx);
+    let workspace = intelicraft::project_workspace(&root, window, cx);
+    workspace.update(cx, |workspace, cx| {
+        workspace.set_project_color_index(6, cx);
+        workspace.set_frame_buttons(FrameButtons::Fixed(vec![WindowButton::Close]), cx);
+    });
+    intelicraft::open_file(&workspace, &root.join("src/main.rs"), window, cx);
+    let session = Intelicraft::session(window.window_handle(), cx).expect("a project session");
+    let runs = session.read(cx).run_controller().clone();
+    runs.update(cx, |runs, cx| {
+        runs.add_configuration(
+            RunConfiguration::cargo(
+                "Run inventory",
+                CargoSettings::new(CargoCommand::Run).package("inventory"),
+            ),
+            cx,
+        );
+    });
+    let manager = workspace.read(cx).tool_windows().clone();
+    manager.update(cx, |manager, cx| {
+        manager.show(debugger::DEBUG_TOOL_WINDOW, window, cx)
+    });
+    workspace.into()
+}

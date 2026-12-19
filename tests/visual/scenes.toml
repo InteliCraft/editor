@@ -217,6 +217,14 @@ size = "1280x800"
 themes = ["dark", "light"]
 
 [[scene]]
+name = "debug-empty"
+# No reference: the Debug tool window before anything was debugged, with
+# "Debug 'Run inventory'" for the selected configuration under IntelliJ's
+# empty text (`ActivateDebugToolWindowAction`).
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
 name = "notifications"
 # No pixel reference: the Notifications tool window over the commit fixture,
 # with five balloons recorded, the two newest unread (highlighted).
