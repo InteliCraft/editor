@@ -170,6 +170,9 @@ pub struct PopupListRow {
     id: ElementId,
     text: SharedString,
     icon: Option<IconKey>,
+    /// An icon's room without the icon, lining the text up with rows that
+    /// have one (`EmptyIcon` of the list's largest icon).
+    icon_space: Option<IconKey>,
     shortcut: Option<SharedString>,
     selected: bool,
     disabled: bool,
@@ -182,10 +185,17 @@ impl PopupListRow {
             id: id.into(),
             text: text.into(),
             icon: None,
+            icon_space: None,
             shortcut: None,
             selected: false,
             disabled: false,
         }
+    }
+
+    /// Room for an icon the size of `like` before the text, left empty.
+    pub fn icon_space(mut self, like: IconKey) -> Self {
+        self.icon_space = Some(like);
+        self
     }
 
     /// An icon before the text.
@@ -246,6 +256,11 @@ impl RenderOnce for PopupListRow {
                 .text_color(foreground)
                 .when(self.selected, |this| this.bg(list.selection_background()))
                 .when_some(self.icon, |this, icon| this.child(IjIcon::new(icon)))
+                .when(self.icon.is_none(), |this| {
+                    this.when_some(self.icon_space, |this, like| {
+                        this.child(div().invisible().child(IjIcon::new(like)))
+                    })
+                })
                 .child(div().flex_1().min_w_0().overflow_hidden().child(self.text))
                 .when_some(self.shortcut, |this, shortcut| {
                     this.child(div().flex_none().text_color(shortcut_color).child(shortcut))

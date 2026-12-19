@@ -105,7 +105,8 @@ pub(crate) fn bulb_icon<'a>(actions: impl IntoIterator<Item = &'a CodeAction>) -
 /// The intentions popup.
 #[derive(IntoElement)]
 pub(crate) struct IntentionsView {
-    rows: Vec<(SharedString, IconKey)>,
+    /// Each action's title, and the red bulb for quick fixes.
+    rows: Vec<(SharedString, Option<IconKey>)>,
     selected: usize,
     popups: WeakEntity<EditorPopups>,
     state: WeakEntity<EditorState>,
@@ -121,7 +122,9 @@ impl IntentionsView {
             .items
             .iter()
             .map(|item| {
-                let icon = bulb_icon([&item.action]).unwrap_or(icons::code_insight::INTENTION_BULB);
+                // The New UI shows the bulb only on fixes for errors
+                // (`CachedIntentions.getIcon`): plain intentions get none.
+                let icon = is_quick_fix(&item.action).then_some(icons::code_insight::QUICKFIX_BULB);
                 (SharedString::from(item.action.title.clone()), icon)
             })
             .collect();
@@ -136,6 +139,8 @@ impl IntentionsView {
 
 impl RenderOnce for IntentionsView {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        // Rows line up with the iconed ones once any row has an icon.
+        let any_icon = self.rows.iter().find_map(|(_, icon)| *icon);
         let rows = self
             .rows
             .into_iter()
@@ -155,11 +160,16 @@ impl RenderOnce for IntentionsView {
                             popups.confirm_intention(Some(ix), state, window, cx);
                         });
                     })
-                    .child(
-                        PopupListRow::new(ElementId::NamedInteger(title.clone(), 0), title)
-                            .icon(icon)
-                            .selected(ix == self.selected),
-                    )
+                    .child({
+                        let row =
+                            PopupListRow::new(ElementId::NamedInteger(title.clone(), 0), title);
+                        let row = match (icon, any_icon) {
+                            (Some(icon), _) => row.icon(icon),
+                            (None, Some(like)) => row.icon_space(like),
+                            (None, None) => row,
+                        };
+                        row.selected(ix == self.selected)
+                    })
             });
         div().occlude().child(
             JbPopup::new()
