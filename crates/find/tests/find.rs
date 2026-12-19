@@ -297,18 +297,18 @@ async fn alt_f7_fills_the_find_window_and_enter_opens_a_usage(cx: &mut TestAppCo
             view.preview_path().map(Path::to_path_buf),
         )
     });
-    assert_eq!(title.as_ref(), "Usages of answer");
+    assert_eq!(title.as_ref(), "answer in Project Files");
     assert_eq!(usages, 3);
     assert_eq!(
         rows,
         [
             "answer",
-            "Usages in Project Files (3 usages)",
-            "sample (3 usages)",
-            "src (3 usages)",
-            "lib.rs (1 usage)",
+            "Usages in Project Files (3 results)",
+            "sample (3 results)",
+            "src (3 results)",
+            "lib.rs (1 result)",
             "pub fn answer() -> u32 {",
-            "main.rs (2 usages)",
+            "main.rs (2 results)",
             "let a = answer();",
             "let b = answer();",
         ]
@@ -340,7 +340,7 @@ async fn alt_f7_fills_the_find_window_and_enter_opens_a_usage(cx: &mut TestAppCo
     press(cx, handle, "ctrl-alt-down");
     assert_eq!(place(&fixture, cx).position, Position::new(2, 12));
     let export = cx.read(|cx| tab.read(cx).export_text(cx));
-    assert!(export.contains("main.rs  (2 usages)"), "{export}");
+    assert!(export.contains("main.rs  (2 results)"), "{export}");
     let _ = UsageNode::Usages;
 }
 

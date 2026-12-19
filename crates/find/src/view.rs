@@ -87,10 +87,10 @@ impl UsageView {
             UsageSource::References(query) => {
                 let symbol = query.symbol().clone();
                 (
-                    SharedString::from(format!("Usages of {symbol}")),
+                    SharedString::from(format!("{symbol} in Project Files")),
                     Some(symbol),
                     SharedString::from("Usages in Project Files"),
-                    "usage",
+                    "result",
                 )
             }
             UsageSource::Text(model) => (
@@ -107,7 +107,7 @@ impl UsageView {
                 SharedString::from("Usages"),
                 None,
                 SharedString::from("Usages in Project Files"),
-                "usage",
+                "result",
             ),
         };
         let tree =
@@ -149,13 +149,13 @@ impl UsageView {
         if let Some(query) = query {
             this.source = UsageSource::References(query);
         }
-        this.title = format!("Usages of {symbol}").into();
+        this.title = format!("{symbol} in Project Files").into();
         this.tree.update(cx, |tree, cx| {
             *tree.delegate_mut() = UsageTree::new(
                 this.root.clone(),
                 Some(symbol),
                 "Usages in Project Files",
-                "usage",
+                "result",
             );
             tree.refresh(cx);
         });
@@ -469,7 +469,27 @@ impl UsageView {
                 cx,
             ))
             .gap(ij_px(2, cx))
+            // `UsageViewImpl.createActions`' order: Rerun, the occurrence
+            // navigation, then the view options and the tree.
             .child(button("find-rerun", icons::run::RERUN, "Rerun", "Rerun"))
+            .child(
+                button(
+                    "find-previous",
+                    icons::general::UP,
+                    "PreviousOccurence",
+                    "Previous Occurrence",
+                )
+                .disabled(empty),
+            )
+            .child(
+                button(
+                    "find-next",
+                    icons::general::DOWN,
+                    "NextOccurence",
+                    "Next Occurrence",
+                )
+                .disabled(empty),
+            )
             .child(Separator::horizontal())
             .child(
                 ActionButton::new("find-group-by", icons::general::SHOW)
@@ -494,24 +514,7 @@ impl UsageView {
                 )
                 .disabled(empty),
             )
-            .child(
-                button(
-                    "find-previous",
-                    icons::general::UP,
-                    "PreviousOccurence",
-                    "Previous Occurrence",
-                )
-                .disabled(empty),
-            )
-            .child(
-                button(
-                    "find-next",
-                    icons::general::DOWN,
-                    "NextOccurence",
-                    "Next Occurrence",
-                )
-                .disabled(empty),
-            )
+            .child(Separator::horizontal())
             .child(
                 button(
                     "find-export",
