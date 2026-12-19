@@ -54,9 +54,11 @@ const FILES: &[(&str, &str)] = &[
 /// `.cache/visual-fixtures`, and the IntelliJ references were captured from
 /// `.cache/visual-fixtures/inventory`: the fixture goes to that very path, so
 /// the root's location text matches the references. Anywhere else it keeps a folder of its own.
-fn write_fixture() -> std::io::Result<PathBuf> {
+/// With `nested`, the fixture always goes to `intelicraft-snapshot-app/inventory`
+/// under the temp folder, where the Search Everywhere reference found it.
+fn write_fixture(nested: bool) -> std::io::Result<PathBuf> {
     let temp = std::env::temp_dir();
-    let root = if temp.ends_with("visual-fixtures") {
+    let root = if temp.ends_with("visual-fixtures") && !nested {
         temp.join("inventory")
     } else {
         temp.join("intelicraft-snapshot-app").join("inventory")
@@ -75,7 +77,13 @@ fn write_fixture() -> std::io::Result<PathBuf> {
 }
 
 pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
-    let root = write_fixture().expect("write the project fixture");
+    build_at(false, window, cx)
+}
+
+/// [`build`], with the fixture at `intelicraft-snapshot-app/inventory`
+/// under the temp folder when `nested` (see [`write_fixture`]).
+pub fn build_at(nested: bool, window: &mut Window, cx: &mut App) -> AnyView {
+    let root = write_fixture(nested).expect("write the project fixture");
     // Nothing of the user's is read or written, and no plugin or language
     // server runs.
     intelicraft::init(AppOptions::in_memory(), cx);

@@ -46,8 +46,38 @@ themes = ["dark", "light"]
 
 [[scene]]
 name = "search-everywhere"
+# IDEA 2026.3.1 on the app scene's fixture (at
+# .cache/visual-fixtures/intelicraft-snapshot-app/inventory, as the footer
+# shows), store.rs open, Search Everywhere's All tab with "store", the KDE
+# keymap. Masked:
+# - the product logo, blanked in the references;
+# - the list from its fourth row down. IntelliJ inserts each result by
+#   weight, but results of equal weight (every text line, and the actions
+#   and options matched by a description or synonym) land in the order they
+#   arrive from its threads, and a frozen list keeps rows where they were:
+#   the two captures disagree there (the dark one has the text lines of the
+#   two open files interleaved one way, the light one another way, with
+#   weight-0 actions and the Java and Gradle plugins' options between
+#   them). Intelicraft orders them deterministically: open files first,
+#   one line of each in turn, then by provider. The first three rows (the
+#   two files and the toggle action) are compared.
+mask = ["0,0,42,42", "291,319,698,405"]
 size = "1280x800"
 themes = ["dark", "light"]
+# 4.4% dark and 4.5% light of the compared pixels. The header, field,
+# rows, footer and popup shadow are on the reference's pixels. What still
+# differs:
+# - glyph edges, as in the `app` scene (Java's hinted text against GPUI's),
+#   most of it in the frame around the popup (about 3%) and in the popup's
+#   text;
+# - the frame's known differences (see `app`): the status bar's symbols
+#   and module icon, the unloaded tab's dot;
+# - the order of the two store.rs files: IntelliJ breaks the tie with its
+#   navigation statistics (the dark capture has tests/store.rs first, the
+#   light one src/store.rs); Intelicraft keeps project order;
+# - IntelliJ's scroll bar thumb: its list has about 46 rows (options and
+#   description matches after the text), Intelicraft's 20 fit.
+threshold = 0.046
 
 [[scene]]
 name = "settings"

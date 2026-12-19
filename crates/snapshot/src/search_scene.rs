@@ -2,15 +2,15 @@
 //! composed IDE frame of the `app` scene, searching for "store" across the
 //! fixture project's files, their text and the registered actions.
 //!
-//! IntelliJ's reference also lists a few actions and an option that
-//! Intelicraft does not have.
+//! The All tab mixes the files, the actions and options that match and
+//! the text in the files, as IntelliJ's reference shows them.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::{AnyView, App, Window};
-use intelicraft::Intelicraft;
+use gpui_kit::{AnyView, App, Entity, Window};
+use intelicraft::{Intelicraft, ProjectSession};
 use search::{FileEntry, FileProvider, SearchTab, SymbolNavigator, SymbolsContributor};
 
 /// The fixture project's files, listed when the scene is built: the app
@@ -18,10 +18,11 @@ use search::{FileEntry, FileProvider, SearchTab, SymbolNavigator, SymbolsContrib
 /// popup's first search.
 struct FixtureFiles {
     files: Arc<[FileEntry]>,
+    session: Entity<ProjectSession>,
 }
 
 impl FixtureFiles {
-    fn new(root: &Path) -> Self {
+    fn new(root: &Path, session: Entity<ProjectSession>) -> Self {
         let mut paths = Vec::new();
         walk(root, &mut paths);
         paths.sort();
@@ -40,7 +41,7 @@ impl FixtureFiles {
                 FileEntry::new(&path, directory).with_icon(project::file_icon(&name))
             })
             .collect();
-        Self { files }
+        Self { files, session }
     }
 }
 
@@ -71,15 +72,28 @@ impl FileProvider for FixtureFiles {
         Vec::new()
     }
 
+    fn open_files(&self, cx: &App) -> Vec<PathBuf> {
+        self.session.read(cx).open_files(cx)
+    }
+
     fn open(&self, _: &Path, _: &mut Window, _: &mut App) {}
 }
 
 pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
-    let view = crate::app_scene::build(window, cx);
-    let root = Intelicraft::session(window.window_handle(), cx)
-        .map(|session| session.read(cx).root().to_path_buf());
-    if let Some(root) = root {
-        search::set_file_provider(Rc::new(FixtureFiles::new(&root)), cx);
+    // IntelliJ's reference had the fixture project at
+    // `.cache/visual-fixtures/intelicraft-snapshot-app/inventory`, which its
+    // footer shows.
+    let view = crate::app_scene::build_at(true, window, cx);
+    if let Some(session) = Intelicraft::session(window.window_handle(), cx) {
+        let root = session.read(cx).root().to_path_buf();
+        search::set_file_provider(Rc::new(FixtureFiles::new(&root, session)), cx);
+    }
+    // IntelliJ ran on KDE, where it (and Intelicraft) picks the "Default
+    // for KDE" keymap: Restore Current Layout is Alt+Shift+F12 there.
+    if let Ok(keymap) =
+        actions::KeymapLibrary::bundled().and_then(|library| library.resolve("Default for KDE"))
+    {
+        actions::install_keymap(&keymap, cx);
     }
     // Classes and Symbols, over an index without Rust symbols, as in
     // IntelliJ IDEA Community, which has no Rust support.
