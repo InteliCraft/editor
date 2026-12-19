@@ -27,3 +27,8 @@ multiple-versions = "allow"
 
 [advisories]
 yanked = "warn"
+ignore = [
+    # ttf-parser is unmaintained with no successor release; it comes in only
+    # through gpui's font stack (gpui, fontdb/cosmic-text), not our code.
+    { id = "RUSTSEC-2026-0192", reason = "transitive via gpui; no safe upgrade" },
+]
