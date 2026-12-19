@@ -9,6 +9,7 @@ use std::ops::Range;
 
 use gpui_kit::base::input as engine;
 use gpui_kit::{Action, Context, Focusable as _, Window};
+use lang_lsp::bridge::{apply_text_edits, offset_to_lsp_position};
 
 use super::FileEditor;
 
@@ -297,6 +298,10 @@ impl FileEditor {
     }
 
     /// Applies `edit` as one undoable step and sets its selection.
+    ///
+    /// The edit goes in at its range without touching the selection first,
+    /// so Undo restores the caret and selection from before the edit, as
+    /// IntelliJ does, rather than selecting the replaced lines.
     pub(super) fn apply_text_edit(
         &mut self,
         edit: TextEdit,
@@ -304,8 +309,15 @@ impl FileEditor {
         cx: &mut Context<Self>,
     ) {
         self.state.update(cx, |state, cx| {
-            state.set_selected_range(edit.range, cx);
-            state.replace(edit.text, window, cx);
+            let rope = state.text().clone();
+            let lsp_edit = lsp_types::TextEdit::new(
+                lsp_types::Range::new(
+                    offset_to_lsp_position(&rope, edit.range.start),
+                    offset_to_lsp_position(&rope, edit.range.end),
+                ),
+                edit.text,
+            );
+            apply_text_edits(state, vec![lsp_edit], window, cx);
             state.set_selected_range(edit.selection, cx);
         });
     }

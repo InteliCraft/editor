@@ -482,10 +482,19 @@ fn ctrl_slash_comments_a_rust_line(cx: &mut TestAppContext) {
     assert_eq!(text_of(&editor, cx), "fn main() {\n    // let x = 1;\n}\n");
     assert!(editor.read_with(cx, |editor, _| editor.is_dirty()));
 
-    // Undo takes the comment off in one step.
+    // Undo takes the comment off in one step and puts the caret back where
+    // it was, without selecting the line.
     cx.simulate_keystrokes("ctrl-z");
     cx.run_until_parked();
     assert_eq!(text_of(&editor, cx), text);
+    let caret = text.find("let").unwrap();
+    assert_eq!(
+        editor.read_with(cx, |editor, cx| editor
+            .editor_state()
+            .read(cx)
+            .selected_range()),
+        caret..caret
+    );
 }
 
 #[gpui_kit::test]
