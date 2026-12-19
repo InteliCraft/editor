@@ -19,6 +19,7 @@ mod changes;
 mod debug;
 mod document;
 mod file_editor;
+mod find_settings;
 mod goto;
 mod goto_line;
 mod grammar;
@@ -45,6 +46,7 @@ pub use file_editor::{
     SaveActions, ScrollType, TextEdit, duplicate, file_editor_actions, join_lines,
     set_save_actions, toggle_block_comment, toggle_line_comment,
 };
+pub use find_settings::{FindSettings, TOGGLE_SCROLL_TO_RESULTS};
 pub use goto_line::{GOTO_LINE_TITLE, open_goto_line, parse_coordinates};
 pub use gutter::Breakpoints;
 pub use inspection::{InspectionWidget, ProblemCounts};
@@ -72,6 +74,7 @@ pub fn init(cx: &mut gpui_kit::App) {
     languages::register_builtin_languages(cx);
     popup::bind_chooser_keys(cx);
     actions::init(cx);
+    find_settings::register(cx);
     actions::ActionRegistry::global_mut(cx).handle_in_view(
         file_editor::FILE_EDITOR_CONTEXT,
         file_editor::file_editor_actions(),

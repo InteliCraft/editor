@@ -205,6 +205,11 @@ pub struct FileEditor {
     /// A navigation whose `ScrollType.CENTER` scroll waits for a layout.
     /// A scroll to the caret line waiting for the layout.
     pending_scroll: Option<ScrollType>,
+    /// The zero-based row the pending scroll shows, when it is not the
+    /// caret's.
+    pending_scroll_row: Option<usize>,
+    /// The find bar's query the editor last saw, to notice typing in it.
+    search_query: String,
     /// What the gutter's margin gains so that the text starts on a whole
     /// pixel: IntelliJ's gutter areas are whole pixels wide, while the
     /// engine's icon column is a fraction of the line height.
@@ -501,6 +506,8 @@ impl FileEditor {
             bulb: None,
             probed_caret: None,
             pending_scroll: None,
+            pending_scroll_row: None,
+            search_query: String::new(),
             gutter_snap: Pixels::ZERO,
             _intentions_probe: Task::ready(()),
             lsp: None,
@@ -835,7 +842,10 @@ impl FileEditor {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
             return;
         }
-        let row = self.caret.0.saturating_sub(1) as f32;
+        let row = self
+            .pending_scroll_row
+            .take()
+            .unwrap_or(self.caret.0.saturating_sub(1)) as f32;
         let scroll = self.pending_scroll.take().unwrap_or(ScrollType::Center);
         if scroll == ScrollType::MakeVisible {
             // Measured runtime geometry: the scroll offset is negative.
@@ -1238,7 +1248,39 @@ impl FileEditor {
             self.diagnostics_signature = signature;
             self.sync_diagnostics(cx);
         }
+        self.scroll_to_search_result(cx);
         self.insight_on_state_changed(cx);
+    }
+
+    /// Typing in the find bar shows the occurrence the search selects when
+    /// Edit | Find | Scroll to Results During Typing is on
+    /// (`EditorSearchSession.updateResults`).
+    fn scroll_to_search_result(&mut self, cx: &mut Context<Self>) {
+        let (query, current) = {
+            let session = self.state.read(cx).search_session();
+            if !session.is_active() {
+                self.search_query.clear();
+                return;
+            }
+            let current = session
+                .matcher
+                .current()
+                .and_then(|index| session.matcher.matched_ranges().get(index).cloned());
+            (session.query.clone(), current)
+        };
+        if query == self.search_query {
+            return;
+        }
+        self.search_query = query;
+        if !crate::FindSettings::get(cx).scroll_to_results_during_typing {
+            return;
+        }
+        if let Some(range) = current {
+            let row = self.state.read(cx).text().offset_to_point(range.start).row;
+            self.pending_scroll_row = Some(row);
+            self.pending_scroll = Some(ScrollType::MakeVisible);
+            cx.notify();
+        }
     }
 
     /// Looks for code actions at the caret once it rests, as IntelliJ's
