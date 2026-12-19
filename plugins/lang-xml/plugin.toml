@@ -5,4 +5,4 @@ description = "XML syntax highlighting from the tree-sitter-xml grammar, compile
 authors = ["Intelicraft contributors"]
 license = "MIT OR Apache-2.0"
 component = "plugin.wasm"
-api = "0.2"
+api = "0.3"

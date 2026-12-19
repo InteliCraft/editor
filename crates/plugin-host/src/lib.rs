@@ -79,8 +79,9 @@ pub use manager::{
     PluginEvent, PluginHostConfig, PluginInfo, PluginManager, PluginStatus,
 };
 pub use manifest::{
-    API_VERSION, EditorAccess, FsAccess, FsRequest, FsRootKind, MANIFEST_FILE_NAME, ManifestError,
-    PluginManifest, RequestedCapabilities, is_api_supported,
+    API_VERSION, ActionShortcuts, Contributions, DownloadRule, EditorAccess, FsAccess, FsRequest,
+    FsRootKind, GrammarSource, LanguageDecl, MANIFEST_FILE_NAME, ManifestError, PluginManifest,
+    ProcessRule, RequestedCapabilities, is_api_supported,
 };
 pub use model::{
     ColorSchemeFragment, EditorEvent, EditorEventKind, Grammar, HostError, LogLevel,

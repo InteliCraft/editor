@@ -11,7 +11,14 @@
 ///
 /// 0.2 added: the `events` and `menus` interfaces, the `on-event` export,
 /// and the `[settings]` schema in `plugin.toml`.
-package intelicraft:plugin@0.2.0;
+///
+/// 0.3 added: the `downloads` interface and the `on-download-finished`
+/// export, `language.register-queries`, and in `plugin.toml` an optional
+/// `component`, the declarative `[grammars.*]`, `[[languages]]`,
+/// `[[themes]]`, `[[color-schemes]]`, `[[keymaps]]` and `[[actions]]`
+/// tables, and the `[[capabilities.process]]` and
+/// `[[capabilities.download]]` rules.
+package intelicraft:plugin@0.3.0;
 
 /// Records shared by the host imports and the guest exports.
 interface types {
@@ -276,6 +283,52 @@ interface types {
         grammar-path: string,
         /// Path of the `highlights.scm` query, relative to the plugin package.
         highlights-path: option<string>,
+    }
+
+    /// Extra tree-sitter queries for a language whose grammar is registered
+    /// (API 0.3). Paths are relative to the plugin package; each is optional.
+    record query-set {
+        language-id: string,
+        /// `brackets.scm`: bracket pairs, for matching and the pair at the
+        /// caret.
+        brackets-path: option<string>,
+        /// `indents.scm`: the indent after Enter.
+        indents-path: option<string>,
+        /// `outline.scm`: symbols for the Structure tool window and the
+        /// breadcrumbs when no language server gives them.
+        outline-path: option<string>,
+        /// `injections.scm`: embedded languages.
+        injections-path: option<string>,
+        /// `folds.scm`: folding regions.
+        folds-path: option<string>,
+    }
+
+    /// An archive format the host can unpack after a download.
+    enum archive-kind {
+        /// Keep the file as downloaded.
+        none,
+        /// A gzip-compressed single file.
+        gzip,
+        /// A gzip-compressed tar archive.
+        tar-gzip,
+        zip,
+    }
+
+    /// A file to download (API 0.3). The host fetches it, not the plugin:
+    /// the URL must match one of the plugin's granted
+    /// `[[capabilities.download]]` rules, and so must every redirect.
+    record download-request {
+        url: string,
+        /// Lowercase hex SHA-256 of the downloaded bytes; the download fails
+        /// when it differs.
+        sha256: option<string>,
+        /// Where the result goes, relative to the plugin's `data` root. A
+        /// file for `none` and `gzip`, a directory for `tar-gzip` and `zip`.
+        dest: string,
+        unpack: archive-kind,
+        /// Shown in the IDE's background-task indicator, for example
+        /// `Downloading rust-analyzer`.
+        title: string,
     }
 
     /// Maps one highlight capture to an editor color scheme key.

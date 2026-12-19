@@ -1,4 +1,4 @@
-package intelicraft:plugin@0.2.0;
+package intelicraft:plugin@0.3.0;
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 /// What a plugin implements. The host calls these one at a time on the
@@ -28,6 +28,10 @@ interface plugin {
 
     /// An editor event of a kind the plugin subscribed to (API 0.2).
     on-event: func(event: editor-event);
+
+    /// A download started with `downloads.start` ended (API 0.3): the
+    /// absolute path of the file or directory it produced, or why it failed.
+    on-download-finished: func(id: u64, outcome: result<string, string>);
 }
 
 /// The world every Intelicraft plugin component targets. (WIT keeps worlds
@@ -45,6 +49,7 @@ world plugin-world {
     import process;
     import events;
     import menus;
+    import downloads;
 
     export plugin;
 }

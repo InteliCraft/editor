@@ -36,6 +36,19 @@ pub(crate) mod wit {
     });
 }
 
+/// API 0.2, frozen in `wit/0.2`, so components built against it keep
+/// running. 0.3 only added types, so 0.2's `types` interface maps onto
+/// 0.3's Rust types and each 0.2 import delegates to its 0.3 namesake.
+pub(crate) mod wit02 {
+    wasmtime::component::bindgen!({
+        path: "wit/0.2",
+        world: "plugin-world",
+        with: {
+            "intelicraft:plugin/types": super::wit::intelicraft::plugin::types,
+        },
+    });
+}
+
 /// API 0.1, frozen in `wit/0.1`, so components built against it keep
 /// running. 0.2 only added types, so 0.1's `types` interface maps onto
 /// 0.2's Rust types and each 0.1 import delegates to its 0.2 namesake.
@@ -56,6 +69,7 @@ const MAX_ID_LEN: usize = 128;
 
 pub(crate) fn add_to_linker(linker: &mut Linker<PluginState>) -> wasmtime::Result<()> {
     wit::PluginWorld::add_to_linker::<_, HasSelf<_>>(linker, |state| state)?;
+    wit02::PluginWorld::add_to_linker::<_, HasSelf<_>>(linker, |state| state)?;
     wit01::PluginWorld::add_to_linker::<_, HasSelf<_>>(linker, |state| state)
 }
 
@@ -731,6 +745,24 @@ impl api::language::Host for PluginState {
             )));
         Ok(())
     }
+
+    fn register_queries(&mut self, _queries: t::QuerySet) -> Result<(), t::HostError> {
+        // Milestone 5 item 5 fills this in.
+        Err(t::HostError::Failed(
+            "extra tree-sitter queries are not available yet".into(),
+        ))
+    }
+}
+
+impl api::downloads::Host for PluginState {
+    fn start(&mut self, _request: t::DownloadRequest) -> Result<u64, t::HostError> {
+        // Milestone 5 item 3 fills this in.
+        Err(t::HostError::Failed(
+            "downloads are not available yet".into(),
+        ))
+    }
+
+    fn cancel(&mut self, _id: u64) {}
 }
 
 impl api::settings::Host for PluginState {
@@ -866,11 +898,11 @@ impl api::menus::Host for PluginState {
     }
 }
 
-/// Implements a 0.1 import by calling its 0.2 namesake: the signatures are
-/// the same, over the same Rust types.
-macro_rules! delegate_01 {
-    ($interface:ident { $(fn $name:ident($($arg:ident: $ty:ty),*) $(-> $ret:ty)?;)* }) => {
-        impl wit01::intelicraft::plugin::$interface::Host for PluginState {
+/// Implements an import of an older API version by calling its 0.3
+/// namesake: the signatures are the same, over the same Rust types.
+macro_rules! delegate {
+    ($version:ident, $interface:ident { $(fn $name:ident($($arg:ident: $ty:ty),*) $(-> $ret:ty)?;)* }) => {
+        impl $version::intelicraft::plugin::$interface::Host for PluginState {
             $(fn $name(&mut self, $($arg: $ty),*) $(-> $ret)? {
                 <Self as api::$interface::Host>::$name(self, $($arg),*)
             })*
@@ -878,28 +910,36 @@ macro_rules! delegate_01 {
     };
 }
 
-delegate_01!(host_log {
+/// Implements the import for both 0.1 and 0.2.
+macro_rules! delegate_old {
+    ($($body:tt)*) => {
+        delegate!(wit01, $($body)*);
+        delegate!(wit02, $($body)*);
+    };
+}
+
+delegate_old!(host_log {
     fn log(level: t::LogLevel, message: String);
 });
-delegate_01!(actions {
+delegate_old!(actions {
     fn register(spec: t::ActionSpec) -> Result<(), t::HostError>;
     fn unregister(id: String) -> Result<(), t::HostError>;
     fn run(id: String);
 });
-delegate_01!(notifications {
+delegate_old!(notifications {
     fn show(notification: t::Notification);
 });
-delegate_01!(tool_windows {
+delegate_old!(tool_windows {
     fn register(spec: t::ToolWindowSpec) -> Result<(), t::HostError>;
     fn set_content(id: String, content: t::UiTree) -> Result<(), t::HostError>;
     fn unregister(id: String) -> Result<(), t::HostError>;
 });
-delegate_01!(status_bar {
+delegate_old!(status_bar {
     fn register(widget: t::StatusWidget) -> Result<(), t::HostError>;
     fn update(widget: t::StatusWidget) -> Result<(), t::HostError>;
     fn unregister(id: String) -> Result<(), t::HostError>;
 });
-delegate_01!(editor {
+delegate_old!(editor {
     fn active_document() -> Result<Option<String>, t::HostError>;
     fn read_text(document: String) -> Result<String, t::HostError>;
     fn read_range(document: String, within: t::Range) -> Result<String, t::HostError>;
@@ -907,22 +947,30 @@ delegate_01!(editor {
     fn apply_edits(document: String, edits: Vec<t::TextEdit>) -> Result<(), t::HostError>;
     fn open_file(document: String, at: Option<t::Position>) -> Result<(), t::HostError>;
 });
-delegate_01!(fs {
+delegate_old!(fs {
     fn read(path: String) -> Result<Vec<u8>, t::HostError>;
     fn read_text(path: String) -> Result<String, t::HostError>;
     fn list(path: String) -> Result<Vec<t::DirEntry>, t::HostError>;
 });
-delegate_01!(language {
+delegate_old!(language {
     fn register_lsp_server(config: t::LspServerConfig) -> Result<(), t::HostError>;
     fn register_grammar(grammar: t::GrammarSpec) -> Result<(), t::HostError>;
     fn register_color_scheme(fragment: t::ColorSchemeFragment) -> Result<(), t::HostError>;
 });
-delegate_01!(settings {
+delegate_old!(settings {
     fn get(key: String) -> Option<String>;
     fn set(key: String, value: String) -> Result<(), t::HostError>;
     fn remove(key: String);
     fn keys() -> Vec<String>;
 });
-delegate_01!(process {
+delegate_old!(process {
     fn spawn(spec: t::ProcessSpec) -> Result<t::ProcessOutput, t::HostError>;
+});
+delegate!(wit02, events {
+    fn subscribe(kinds: Vec<t::EditorEventKind>) -> Result<(), t::HostError>;
+    fn unsubscribe(kinds: Vec<t::EditorEventKind>);
+});
+delegate!(wit02, menus {
+    fn add_action(action_id: String, placement: t::MenuPlacement) -> Result<(), t::HostError>;
+    fn remove_action(action_id: String, menu: t::Menu) -> Result<(), t::HostError>;
 });

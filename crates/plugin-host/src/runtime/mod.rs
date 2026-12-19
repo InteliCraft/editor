@@ -28,7 +28,7 @@ use wasmtime::{
 };
 
 pub(crate) use fs::GrantedRoot;
-use state::{PluginState, wit, wit01};
+use state::{PluginState, wit, wit01, wit02};
 
 use crate::{
     manifest::EditorAccess,
@@ -226,6 +226,16 @@ pub(crate) enum Command {
     },
     /// An editor event the plugin subscribed to (API 0.2 plugins only).
     Event(DeliveredEvent),
+    /// A download the plugin started ended (API 0.3 plugins only): the path
+    /// it produced, or why it failed.
+    #[allow(
+        dead_code,
+        reason = "sent once host downloads land (milestone 5 item 3)"
+    )]
+    DownloadFinished {
+        id: u64,
+        outcome: Result<String, String>,
+    },
     /// Call `deactivate` and end the thread.
     Shutdown,
 }
@@ -459,50 +469,61 @@ fn run(
         let command = inbox.recv().unwrap_or(Command::Shutdown);
         let timeout = limits.call_timeout;
         match command {
-            Command::Action(id) => instance.call(
-                "on-action",
-                timeout,
-                |guest, store| guest.call_on_action(store, &id),
-                |guest, store| guest.call_on_action(store, &id),
-            )?,
+            Command::Action(id) => instance.call("on-action", timeout, |guest, store| {
+                every!(guest, |g| g.call_on_action(store, &id))
+            })?,
             Command::UiEvent {
                 tool_window_id,
                 node_id,
                 event,
             } => {
                 let event = state::ui_event_to_wit(event);
-                instance.call(
-                    "on-ui-event",
-                    timeout,
-                    |guest, store| guest.call_on_ui_event(store, &tool_window_id, &node_id, &event),
-                    |guest, store| guest.call_on_ui_event(store, &tool_window_id, &node_id, &event),
-                )?
+                instance.call("on-ui-event", timeout, |guest, store| {
+                    every!(guest, |g| g.call_on_ui_event(
+                        store,
+                        &tool_window_id,
+                        &node_id,
+                        &event
+                    ))
+                })?
             }
-            Command::SettingsChanged { key, value } => instance.call(
-                "on-settings-changed",
-                timeout,
-                |guest, store| guest.call_on_settings_changed(store, &key, value.as_ref()),
-                |guest, store| guest.call_on_settings_changed(store, &key, value.as_ref()),
-            )?,
+            Command::SettingsChanged { key, value } => {
+                instance.call("on-settings-changed", timeout, |guest, store| {
+                    every!(guest, |g| g.call_on_settings_changed(
+                        store,
+                        &key,
+                        value.as_ref()
+                    ))
+                })?
+            }
             Command::Event(event) => {
                 let event = state::editor_event_to_wit(event);
-                instance.call(
-                    "on-event",
-                    timeout,
-                    |guest, store| guest.call_on_event(store, &event),
+                instance.call("on-event", timeout, |guest, store| match guest {
+                    Guests::V03(g) => g.call_on_event(store, &event),
+                    Guests::V02(g) => g.call_on_event(store, &event),
                     // 0.1 plugins cannot subscribe, so nothing reaches here.
-                    |_, _| Ok(()),
-                )?
+                    Guests::V01(_) => Ok(()),
+                })?
             }
+            Command::DownloadFinished { id, outcome } => instance.call(
+                "on-download-finished",
+                timeout,
+                |guest, store| match guest {
+                    Guests::V03(g) => g.call_on_download_finished(
+                        store,
+                        id,
+                        outcome.as_deref().map_err(String::as_str),
+                    ),
+                    // Older plugins cannot start downloads.
+                    Guests::V02(_) | Guests::V01(_) => Ok(()),
+                },
+            )?,
             Command::Shutdown => {
                 // The plugin is going away either way; a failing `deactivate`
                 // is logged, not reported as a crash.
-                if let Err(error) = instance.call(
-                    "deactivate",
-                    timeout,
-                    |guest, store| guest.call_deactivate(store),
-                    |guest, store| guest.call_deactivate(store),
-                ) {
+                if let Err(error) = instance.call("deactivate", timeout, |guest, store| {
+                    every!(guest, |g| g.call_deactivate(store))
+                }) {
                     link.effect(Effect::Log(LogLevel::Warn, error));
                 }
                 return Ok(());
@@ -512,18 +533,41 @@ fn run(
 }
 
 type Guest = wit::exports::intelicraft::plugin::plugin::Guest;
+type Guest02 = wit02::exports::intelicraft::plugin::plugin::Guest;
 type Guest01 = wit01::exports::intelicraft::plugin::plugin::Guest;
 
-/// The export interface of a component built against API 0.2, and of one
-/// built against 0.1.
-const PLUGIN_EXPORT: &str = "intelicraft:plugin/plugin@0.2.0";
+/// The export interface of a component built against API 0.3, 0.2 and 0.1.
+const PLUGIN_EXPORT: &str = "intelicraft:plugin/plugin@0.3.0";
+const PLUGIN_EXPORT_02: &str = "intelicraft:plugin/plugin@0.2.0";
 const PLUGIN_EXPORT_01: &str = "intelicraft:plugin/plugin@0.1.0";
 
 /// The instantiated world, by the API version the component was built for.
 enum World {
-    V02(wit::PluginWorld),
+    V03(wit::PluginWorld),
+    V02(wit02::PluginWorld),
     V01(wit01::PluginWorld),
 }
+
+/// The plugin's exports, by API version. The export functions an older
+/// version has are the same as their namesakes in the newer ones, over the
+/// same Rust types, so [`every!`] calls one on whichever version is there.
+enum Guests<'a> {
+    V03(&'a Guest),
+    V02(&'a Guest02),
+    V01(&'a Guest01),
+}
+
+/// Runs `$body` with `$g` bound to the guest of any API version.
+macro_rules! every {
+    ($guest:expr, |$g:ident| $body:expr) => {
+        match $guest {
+            Guests::V03($g) => $body,
+            Guests::V02($g) => $body,
+            Guests::V01($g) => $body,
+        }
+    };
+}
+use every;
 
 struct Instance {
     store: Store<PluginState>,
@@ -565,12 +609,14 @@ impl Instance {
             .collect();
         deadline.arm(activation_timeout);
         let world = if exports.iter().any(|name| name == PLUGIN_EXPORT) {
-            wit::PluginWorld::instantiate(&mut store, &component, linker).map(World::V02)
+            wit::PluginWorld::instantiate(&mut store, &component, linker).map(World::V03)
+        } else if exports.iter().any(|name| name == PLUGIN_EXPORT_02) {
+            wit02::PluginWorld::instantiate(&mut store, &component, linker).map(World::V02)
         } else if exports.iter().any(|name| name == PLUGIN_EXPORT_01) {
             wit01::PluginWorld::instantiate(&mut store, &component, linker).map(World::V01)
         } else {
             Err(wasmtime::format_err!(
-                "it exports none of `{PLUGIN_EXPORT}` and `{PLUGIN_EXPORT_01}`"
+                "it exports none of `{PLUGIN_EXPORT}`, `{PLUGIN_EXPORT_02}` and `{PLUGIN_EXPORT_01}`"
             ))
         };
         deadline.disarm();
@@ -583,31 +629,28 @@ impl Instance {
             deadline,
         };
         instance
-            .call(
-                "activate",
-                activation_timeout,
-                |guest, store| guest.call_activate(store, &context),
-                |guest, store| guest.call_activate(store, &context),
-            )?
+            .call("activate", activation_timeout, |guest, store| {
+                every!(guest, |g| g.call_activate(store, &context))
+            })?
             .map_err(|message| format!("activation failed: {message}"))?;
         Ok(instance)
     }
 
     /// Calls one export under a deadline. `Err` means the plugin trapped or
     /// overran and must not be called again.
-    /// `call` runs against a 0.2 component, `call_01` against a 0.1 one.
     fn call<R>(
         &mut self,
         export: &str,
         timeout: Duration,
-        call: impl FnOnce(&Guest, &mut Store<PluginState>) -> wasmtime::Result<R>,
-        call_01: impl FnOnce(&Guest01, &mut Store<PluginState>) -> wasmtime::Result<R>,
+        call: impl FnOnce(Guests<'_>, &mut Store<PluginState>) -> wasmtime::Result<R>,
     ) -> Result<R, String> {
         self.deadline.arm(timeout);
-        let result = match &self.world {
-            World::V02(world) => call(world.intelicraft_plugin_plugin(), &mut self.store),
-            World::V01(world) => call_01(world.intelicraft_plugin_plugin(), &mut self.store),
+        let guests = match &self.world {
+            World::V03(world) => Guests::V03(world.intelicraft_plugin_plugin()),
+            World::V02(world) => Guests::V02(world.intelicraft_plugin_plugin()),
+            World::V01(world) => Guests::V01(world.intelicraft_plugin_plugin()),
         };
+        let result = call(guests, &mut self.store);
         self.deadline.disarm();
         result.map_err(|error| {
             if self.deadline.has_tripped() {

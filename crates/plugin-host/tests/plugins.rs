@@ -850,7 +850,7 @@ async fn api_0_1_components_still_load_and_work(cx: &mut TestAppContext) {
         .update(cx, |manager, cx| manager.enable("compat-v01", cx))
         .unwrap();
     // `activate` receives the host's API version.
-    assert_eq!(h.notification("compat.activated").await, "0.2.0");
+    assert_eq!(h.notification("compat.activated").await, "0.3.0");
     h.wait_for_status("compat-v01", |status| *status == PluginStatus::Active)
         .await;
 
@@ -886,6 +886,43 @@ async fn api_0_1_components_still_load_and_work(cx: &mut TestAppContext) {
     );
     assert_eq!(h.notification("compat.ping").await, "pong 6 true");
     assert_eq!(h.status("compat-v01", cx), PluginStatus::Active);
+}
+
+#[gpui_kit::test]
+async fn api_0_2_components_still_load_and_get_events(cx: &mut TestAppContext) {
+    // compat-v02 is built from the frozen 0.2 WIT, not the SDK.
+    let Some(mut h) = Harness::new(&["compat-v02"], |config| config, cx) else {
+        return;
+    };
+    h.manager.read_with(cx, |manager, _| {
+        let manifest = manager.plugin("compat-v02").unwrap().manifest().clone();
+        assert_eq!(manifest.api(), &semver::Version::new(0, 2, 0));
+    });
+    h.manager
+        .update(cx, |manager, cx| manager.enable("compat-v02", cx))
+        .unwrap();
+    assert_eq!(h.notification("compat2.activated").await, "0.3.0");
+    h.wait_for_status("compat-v02", |status| *status == PluginStatus::Active)
+        .await;
+
+    assert!(
+        cx.add_empty_window()
+            .update(|window, cx| actions::run_action("compat2.ping", window, cx))
+    );
+    assert_eq!(h.notification("compat2.ping").await, "pong");
+
+    // The 0.2 `events` import and `on-event` export still work.
+    h.manager.update(cx, |manager, cx| {
+        manager.editor_event(
+            EditorEvent::ActiveEditorChanged(Some("file:///project/a.txt".into())),
+            cx,
+        )
+    });
+    assert_eq!(
+        h.notification("compat2.active").await,
+        "file:///project/a.txt"
+    );
+    assert_eq!(h.status("compat-v02", cx), PluginStatus::Active);
 }
 
 #[gpui_kit::test]

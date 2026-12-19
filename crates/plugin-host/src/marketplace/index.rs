@@ -10,7 +10,8 @@ use semver::Version;
 use serde::Deserialize;
 
 use crate::manifest::{
-    EditorAccess, FsAccess, FsRequest, FsRootKind, RequestedCapabilities, is_api_supported,
+    EditorAccess, FsAccess, FsRequest, FsRootKind, ProcessRule, RequestedCapabilities,
+    is_api_supported,
 };
 
 /// The index schema this client reads.
@@ -265,7 +266,12 @@ impl MarketplaceVersion {
                 .map(|request| FsRequest::new(request.root, request.access))
                 .collect(),
             raw.capabilities.editor,
-            raw.capabilities.process,
+            if raw.capabilities.process {
+                vec![ProcessRule::any()]
+            } else {
+                Vec::new()
+            },
+            Vec::new(),
         );
         Some(Self {
             version,

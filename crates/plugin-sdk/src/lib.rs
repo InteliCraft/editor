@@ -1,8 +1,9 @@
-//! Guest-side SDK for Intelicraft plugins, API 0.2.
+//! Guest-side SDK for Intelicraft plugins, API 0.3.
 //!
 //! An Intelicraft plugin is a WebAssembly component targeting the
-//! `intelicraft:plugin@0.2.0` `plugin-world` world (see `/wit`); put
-//! `api = "0.2"` in its `plugin.toml`. This crate wraps the
+//! `intelicraft:plugin@0.3.0` `plugin-world` world (see `/wit`); put
+//! `api = "0.3"` in its `plugin.toml`. (A plugin made only of declarations,
+//! such as a theme or a grammar, needs no component and no SDK.) This crate wraps the
 //! `wit-bindgen` bindings for that world with a [`Plugin`] trait, the
 //! [`export_plugin!`] macro and builders for the common records.
 //!
@@ -44,6 +45,7 @@ pub mod bindings {
 }
 
 pub mod actions;
+pub mod downloads;
 pub mod editor;
 pub mod events;
 pub mod fs;
@@ -104,6 +106,13 @@ pub trait Plugin: Send + Sized + 'static {
     /// [`events::subscribe`] (API 0.2).
     fn on_event(&mut self, event: events::EditorEvent) {
         let _ = event;
+    }
+
+    /// A download started with [`downloads::Download::start`] ended (API
+    /// 0.3): the absolute path of the file or directory it produced, or why
+    /// it failed.
+    fn on_download_finished(&mut self, id: u64, outcome: Result<&str, &str>) {
+        let _ = (id, outcome);
     }
 }
 
@@ -169,6 +178,19 @@ macro_rules! export_plugin {
 
                 fn on_event(event: $crate::events::EditorEvent) {
                     with(|plugin| $crate::Plugin::on_event(plugin, event));
+                }
+
+                fn on_download_finished(
+                    id: u64,
+                    outcome: ::core::result::Result<::std::string::String, ::std::string::String>,
+                ) {
+                    with(|plugin| {
+                        $crate::Plugin::on_download_finished(
+                            plugin,
+                            id,
+                            outcome.as_deref().map_err(::std::string::String::as_str),
+                        )
+                    });
                 }
             }
 

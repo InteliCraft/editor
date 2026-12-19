@@ -5,7 +5,7 @@ description = "Sample plugin: an action in the Tools menu, a notification, a too
 authors = ["Intelicraft contributors"]
 license = "MIT OR Apache-2.0"
 component = "plugin.wasm"
-api = "0.2"
+api = "0.3"
 
 # Settings › Tools › Hello Tool Window.
 [settings.greeting]

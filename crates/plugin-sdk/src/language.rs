@@ -1,9 +1,10 @@
-//! Language contributions: language servers, grammars, color schemes.
+//! Language contributions: language servers, grammars, queries, color
+//! schemes.
 
 use crate::HostResult;
 use crate::bindings::intelicraft::plugin::language as host;
 pub use crate::bindings::intelicraft::plugin::types::{
-    ColorSchemeFragment, GrammarSpec, LspServerConfig, SchemeMapping,
+    ColorSchemeFragment, GrammarSpec, LspServerConfig, QuerySet, SchemeMapping,
 };
 
 /// Builder for a language server registration.
@@ -109,6 +110,76 @@ impl Grammar {
     /// Registers the grammar.
     pub fn register(self) -> HostResult<()> {
         host::register_grammar(&self.spec)
+    }
+}
+
+/// Builder for the extra tree-sitter queries of a language whose grammar is
+/// registered (API 0.3). Paths are relative to the plugin package.
+///
+/// ```ignore
+/// Queries::new("xml")
+///     .outline("grammar/outline.scm")
+///     .folds("grammar/folds.scm")
+///     .register()?;
+/// ```
+#[derive(Clone, Debug)]
+pub struct Queries {
+    set: QuerySet,
+}
+
+impl Queries {
+    /// No queries yet, for `language_id`.
+    pub fn new(language_id: impl Into<String>) -> Self {
+        Self {
+            set: QuerySet {
+                language_id: language_id.into(),
+                brackets_path: None,
+                indents_path: None,
+                outline_path: None,
+                injections_path: None,
+                folds_path: None,
+            },
+        }
+    }
+
+    /// `brackets.scm`: bracket pairs.
+    pub fn brackets(mut self, path: impl Into<String>) -> Self {
+        self.set.brackets_path = Some(path.into());
+        self
+    }
+
+    /// `indents.scm`: the indent after Enter.
+    pub fn indents(mut self, path: impl Into<String>) -> Self {
+        self.set.indents_path = Some(path.into());
+        self
+    }
+
+    /// `outline.scm`: symbols for Structure and the breadcrumbs.
+    pub fn outline(mut self, path: impl Into<String>) -> Self {
+        self.set.outline_path = Some(path.into());
+        self
+    }
+
+    /// `injections.scm`: embedded languages.
+    pub fn injections(mut self, path: impl Into<String>) -> Self {
+        self.set.injections_path = Some(path.into());
+        self
+    }
+
+    /// `folds.scm`: folding regions.
+    pub fn folds(mut self, path: impl Into<String>) -> Self {
+        self.set.folds_path = Some(path.into());
+        self
+    }
+
+    /// The record sent to the host.
+    pub fn set(&self) -> &QuerySet {
+        &self.set
+    }
+
+    /// Registers the queries.
+    pub fn register(self) -> HostResult<()> {
+        host::register_queries(&self.set)
     }
 }
 

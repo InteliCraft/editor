@@ -1,0 +1,50 @@
+package intelicraft:plugin@0.2.0;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+/// What a plugin implements. The host calls these one at a time on the
+/// plugin's own thread, never re-entrantly. Every call has a deadline; a
+/// plugin that overruns it or traps is disabled.
+interface plugin {
+    use types.{plugin-context, ui-event, json, editor-event};
+
+    /// Called once after the component is instantiated. Register actions,
+    /// tool windows, widgets and language contributions here. Returning an
+    /// error disables the plugin and shows the message to the user.
+    activate: func(context: plugin-context) -> result<_, string>;
+
+    /// Called before the plugin is disabled or unloaded. The host removes
+    /// everything the plugin registered afterwards.
+    deactivate: func();
+
+    /// An action this plugin registered was run.
+    on-action: func(id: string);
+
+    /// The user interacted with a node of one of this plugin's tool windows.
+    on-ui-event: func(tool-window-id: string, node-id: string, event: ui-event);
+
+    /// A setting of this plugin was changed from outside the plugin, for
+    /// example on the Settings page. `value` is none when it was removed.
+    on-settings-changed: func(key: string, value: option<json>);
+
+    /// An editor event of a kind the plugin subscribed to (API 0.2).
+    on-event: func(event: editor-event);
+}
+
+/// The world every Intelicraft plugin component targets. (WIT keeps worlds
+/// and interfaces in one namespace, so it cannot also be named `plugin`.)
+world plugin-world {
+    import host-log;
+    import actions;
+    import notifications;
+    import tool-windows;
+    import status-bar;
+    import editor;
+    import fs;
+    import language;
+    import settings;
+    import process;
+    import events;
+    import menus;
+
+    export plugin;
+}

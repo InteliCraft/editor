@@ -1,4 +1,4 @@
-package intelicraft:plugin@0.2.0;
+package intelicraft:plugin@0.3.0;
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 /// Writes to the IDE log, tagged with the plugin id. Standard output and
@@ -99,7 +99,7 @@ interface fs {
 
 /// Language contributions.
 interface language {
-    use types.{lsp-server-config, grammar-spec, color-scheme-fragment, host-error};
+    use types.{lsp-server-config, grammar-spec, query-set, color-scheme-fragment, host-error};
 
     /// Registers a language server. The IDE, not the plugin, starts and owns
     /// the server process, so this needs no `process` capability.
@@ -110,6 +110,11 @@ interface language {
 
     /// Maps highlight captures of a language to color scheme keys.
     register-color-scheme: func(fragment: color-scheme-fragment) -> result<_, host-error>;
+
+    /// Adds bracket, indent, outline, injection and fold queries to a
+    /// language whose grammar is registered (API 0.3). Fails with
+    /// `not-found` when no grammar of that language is registered.
+    register-queries: func(queries: query-set) -> result<_, host-error>;
 }
 
 /// Plugin-scoped persistent key/value settings. Values are JSON. The fields
@@ -133,7 +138,9 @@ interface settings {
 }
 
 /// Runs external processes. Needs the `process` capability, which is off by
-/// default and granted per plugin by the user.
+/// default and granted per plugin by the user. From API 0.3 the grant is a
+/// list of `[[capabilities.process]]` rules: a spawn whose command and
+/// arguments match no granted rule fails with `capability-denied`.
 interface process {
     use types.{process-spec, process-output, host-error};
 
@@ -168,4 +175,20 @@ interface menus {
 
     /// Removes an action from a menu it was added to.
     remove-action: func(action-id: string, menu: menu) -> result<_, host-error>;
+}
+
+/// Downloads made by the host for the plugin (API 0.3). Plugins never touch
+/// the network themselves; they ask the host to fetch files from the hosts
+/// and paths their granted `[[capabilities.download]]` rules allow.
+interface downloads {
+    use types.{download-request, host-error};
+
+    /// Starts a download and returns its id at once. The outcome arrives
+    /// later through the `on-download-finished` export. Fails with
+    /// `capability-denied` when the URL matches no granted rule, and with
+    /// `invalid-argument` for a malformed URL, hash or destination.
+    start: func(request: download-request) -> result<u64, host-error>;
+
+    /// Cancels a running download; its outcome is then an error.
+    cancel: func(id: u64);
 }

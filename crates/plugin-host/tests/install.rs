@@ -467,7 +467,7 @@ async fn a_real_plugin_installs_and_updates_without_a_restart(cx: &mut TestAppCo
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/hello-toolwindow/plugin.toml"),
     )
     .unwrap();
-    assert!(sample_manifest.contains("api = \"0.2\""));
+    assert!(sample_manifest.contains("api = \"0.3\""));
     let package = |version: &str| {
         let manifest = sample_manifest.replacen(
             &sample_manifest

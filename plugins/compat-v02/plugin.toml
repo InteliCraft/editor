@@ -1,0 +1,8 @@
+id = "compat-v02"
+name = "Compat 0.2"
+version = "0.1.0"
+description = "Built against plugin API 0.2; used by the plugin-host compatibility test."
+authors = ["Intelicraft contributors"]
+license = "MIT OR Apache-2.0"
+component = "plugin.wasm"
+api = "0.2"

@@ -1198,7 +1198,13 @@ impl PluginManager {
             plugin_id: manifest.id().to_owned().into(),
             version: manifest.version().to_string(),
             generation,
-            component_path: package_dir.join(manifest.component()),
+            // Plugins without code (API 0.3) are loaded by milestone 5
+            // item 2; until then they fail here.
+            component_path: package_dir.join(
+                manifest.component().ok_or_else(|| {
+                    "plugins without a component are not supported yet".to_owned()
+                })?,
+            ),
             package_dir,
             roots,
             editor: requested.editor(),
