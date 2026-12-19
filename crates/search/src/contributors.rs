@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use actions::{ActionId, ActionRegistry, ActiveKeymap, display_shortcut};
-use gpui_kit::{App, SharedString, Window};
+use actions::{ActionId, ActionRegistry, ActiveKeymap, RunAction, display_shortcut};
+use gpui_kit::{App, KeyContext, SharedString, Window};
 use ij_assets::{IconKey, icons};
 use lang_api::lsp_types::{Location, SymbolKind};
 use lang_api::{SymbolIndex, SymbolQuery, uri_to_path};
@@ -52,8 +52,10 @@ struct ActionRow {
 /// Find Action: fuzzy matching over the [`ActionRegistry`] specs, with each
 /// action's first shortcut from the [`ActiveKeymap`]. Enter runs the action.
 ///
-/// Actions without a handler are disabled and only listed when "Include
-/// disabled actions" is checked.
+/// Actions are enabled when they have a handler or the view that had focus
+/// when the popup opened handles them ([`SearchQuery::contexts`]); the
+/// others are disabled and only listed when "Include disabled actions" is
+/// checked. A chosen action runs in that view.
 #[derive(Default)]
 pub struct ActionsContributor;
 
@@ -63,7 +65,7 @@ impl ActionsContributor {
         Self
     }
 
-    fn snapshot(cx: &App) -> Vec<ActionRow> {
+    fn snapshot(contexts: &[KeyContext], cx: &App) -> Vec<ActionRow> {
         let Some(registry) = cx.try_global::<ActionRegistry>() else {
             return Vec::new();
         };
@@ -78,7 +80,7 @@ impl ActionsContributor {
                 shortcut: keymap
                     .and_then(|keymap| keymap.shortcuts(spec.id().as_str()).first())
                     .map(|shortcut| display_shortcut(shortcut).into()),
-                enabled: registry.has_handler(spec.id().as_str()),
+                enabled: registry.is_enabled(spec.id().as_str(), contexts),
             })
             .collect()
     }
@@ -102,7 +104,7 @@ impl SearchContributor for ActionsContributor {
     }
 
     fn search(&self, query: &SearchQuery, cx: &App) -> SearchFuture {
-        let rows = Self::snapshot(cx);
+        let rows = Self::snapshot(query.contexts(), cx);
         let query = query.clone();
         Box::pin(async move {
             let pattern = query.text();
@@ -149,7 +151,17 @@ impl SearchContributor for ActionsContributor {
 
     fn activate(&self, item: &SearchItem, window: &mut Window, cx: &mut App) {
         if let SearchTarget::Action(id) = item.target() {
-            actions::run_action(id.as_str(), window, cx);
+            // The popup gave focus back to the view it opened over: an
+            // action that view handles goes to its listener, as from the
+            // main menu.
+            let in_view = cx.try_global::<ActionRegistry>().is_some_and(|registry| {
+                registry.is_handled_in_view(id.as_str(), &window.context_stack())
+            });
+            if in_view {
+                window.dispatch_action(Box::new(RunAction::new(id.clone())), cx);
+            } else {
+                actions::run_action(id.as_str(), window, cx);
+            }
         }
     }
 }

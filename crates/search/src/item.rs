@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use actions::ActionId;
-use gpui_kit::SharedString;
+use gpui_kit::{KeyContext, SharedString};
 use ij_assets::IconKey;
 use lang_api::lsp_types::Location;
 
@@ -112,6 +112,7 @@ pub struct SearchQuery {
     text: SharedString,
     limit: usize,
     everywhere: bool,
+    contexts: Arc<[KeyContext]>,
     cancel: CancelFlag,
 }
 
@@ -122,8 +123,24 @@ impl SearchQuery {
             text: text.into(),
             limit,
             everywhere: false,
+            contexts: Arc::new([]),
             cancel: CancelFlag::new(),
         }
+    }
+
+    /// Searches for the view whose focus path has the key contexts
+    /// `contexts` (outermost first, as `Window::context_stack` gives them):
+    /// the view that had focus when the popup opened. Find Action lists
+    /// the actions enabled there.
+    pub fn with_contexts(mut self, contexts: Arc<[KeyContext]>) -> Self {
+        self.contexts = contexts;
+        self
+    }
+
+    /// The key contexts of the view the search is for; see
+    /// [`with_contexts`](Self::with_contexts).
+    pub fn contexts(&self) -> &[KeyContext] {
+        &self.contexts
     }
 
     /// Also search outside the project ("Include non-project items"), or

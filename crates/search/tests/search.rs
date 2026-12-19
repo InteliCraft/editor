@@ -148,6 +148,82 @@ async fn typing_filters_actions_and_enter_runs_the_handler(cx: &mut TestAppConte
     assert_eq!(cx.read(search::last_query), "refcod");
 }
 
+/// A focusable view that handles `RunAction` in its own listener, as the
+/// file editor does.
+struct HandlingView {
+    focus: gpui_kit::FocusHandle,
+    ran: Rc<RefCell<Vec<String>>>,
+}
+
+impl Render for HandlingView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::InteractiveElement as _;
+        div()
+            .key_context("HandlingView")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, action: &actions::RunAction, _, cx| {
+                if action.id().as_str() == "FindUsages" {
+                    this.ran.borrow_mut().push(action.id().to_string());
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .size_full()
+    }
+}
+
+#[gpui_kit::test]
+async fn find_action_lists_and_runs_actions_the_focused_view_handles(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(|cx| {
+        let registry = ActionRegistry::global_mut(cx);
+        registry.register(ActionSpec::new("FindUsages", "Find Usages"));
+        registry.handle_in_view("HandlingView", ["FindUsages"]);
+    });
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let (handle, view) = {
+        let ran = ran.clone();
+        cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |_, cx| {
+                cx.new(|cx| HandlingView {
+                    focus: cx.focus_handle(),
+                    ran,
+                })
+            })
+        })
+        .await
+        .expect("open test window")
+    };
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        view.read(cx).focus.clone().focus(window, cx);
+        window.render_frame(cx);
+    });
+
+    // Not listed with focus elsewhere.
+    let rows = cx
+        .update(|cx| {
+            search::ActionsContributor::new().search(&SearchQuery::new("find usages", 5), cx)
+        })
+        .await;
+    assert!(rows.iter().all(|item| item.name() != "Find Usages"));
+
+    win(cx, handle, |window, cx| {
+        search::open_search_tab(SearchTab::Actions, window, cx);
+        window.render_frame(cx);
+        window.input("find usages", cx);
+    });
+    settle(cx);
+    let popup_view = popup(cx, handle).expect("popup is open");
+    assert_eq!(
+        cx.read(|cx| popup_view.read(cx).selected_name()).as_deref(),
+        Some("Find Usages")
+    );
+    win(cx, handle, |window, cx| window.press("enter", cx));
+    cx.run_until_parked();
+    assert_eq!(*ran.borrow(), ["FindUsages"]);
+}
+
 #[gpui_kit::test]
 async fn find_action_shows_the_shortcut(cx: &mut TestAppContext) {
     setup(cx);

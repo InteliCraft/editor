@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::Button as BaseButton;
@@ -12,8 +13,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, ElementId, Entity, FocusHandle, Focusable, FontFeatures,
-    HighlightStyle, IntoElement, KeyBinding, ScrollHandle, SharedString, StyledText, Subscription,
-    Task, TestSupportExt as _, Window, div,
+    HighlightStyle, IntoElement, KeyBinding, KeyContext, ScrollHandle, SharedString, StyledText,
+    Subscription, Task, TestSupportExt as _, Window, div,
 };
 use ij_assets::{IjIcon, icons};
 use ij_theme::tokens::UI_FONT_SIZE;
@@ -97,6 +98,11 @@ impl RowKey {
 /// dialog, so Escape and a click outside close it.
 pub struct SearchEverywhere {
     focus: FocusHandle,
+    /// What had focus when the popup opened, and its key contexts: Find
+    /// Action lists the actions enabled there and runs the chosen one
+    /// there.
+    origin: Option<FocusHandle>,
+    origin_contexts: Arc<[KeyContext]>,
     query: Entity<InputState>,
     tab: SearchTab,
     everywhere: bool,
@@ -145,6 +151,8 @@ impl SearchEverywhere {
         state::remember_tab(tab, cx);
         let mut this = Self {
             focus: cx.focus_handle(),
+            origin: window.focused(cx),
+            origin_contexts: window.context_stack().into(),
             query: input,
             tab,
             everywhere: false,
@@ -289,6 +297,7 @@ impl SearchEverywhere {
                         let limit = this.limit_for(contributor.as_ref(), cx) + 1;
                         let query = SearchQuery::new(text.clone(), limit)
                             .with_everywhere(this.everywhere)
+                            .with_contexts(this.origin_contexts.clone())
                             .with_cancel_flag(cancel.clone());
                         contributor.search(&query, cx)
                     })
@@ -501,10 +510,15 @@ impl SearchEverywhere {
                     return;
                 };
                 let (contributor, item) = (contributor.clone(), item.clone());
+                let origin = self.origin.clone();
                 self.close(window, cx);
                 // Run after the popup is gone, outside this view's update: the
-                // item may open another popup or run any action.
+                // item may open another popup or run any action. It runs in
+                // the view the popup opened over.
                 window.defer(cx, move |window, cx| {
+                    if let Some(origin) = origin {
+                        origin.focus(window, cx);
+                    }
                     contributor.activate(&item, window, cx)
                 });
             }

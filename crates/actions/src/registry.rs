@@ -145,11 +145,17 @@ impl ActionRegistry {
     /// [`handle_in_view`](Self::handle_in_view). IntelliJ greys out the
     /// actions this is false for, and clicking them does nothing.
     pub fn is_enabled(&self, id: &str, contexts: &[KeyContext]) -> bool {
-        self.has_handler(id)
-            || self.view_actions.iter().any(|(context, ids)| {
-                ids.iter().any(|handled| handled.as_str() == id)
-                    && contexts.iter().any(|stack| stack.contains(context))
-            })
+        self.has_handler(id) || self.is_handled_in_view(id, contexts)
+    }
+
+    /// Whether a view on the focus path described by `contexts` declared
+    /// `id` with [`handle_in_view`](Self::handle_in_view), so a
+    /// [`RunAction`] dispatched there reaches that view's listener.
+    pub fn is_handled_in_view(&self, id: &str, contexts: &[KeyContext]) -> bool {
+        self.view_actions.iter().any(|(context, ids)| {
+            ids.iter().any(|handled| handled.as_str() == id)
+                && contexts.iter().any(|stack| stack.contains(context))
+        })
     }
 
     /// Adds `action` to the group `group` (for example
