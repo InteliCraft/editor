@@ -287,6 +287,7 @@ impl LogView {
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         self.commits.clear();
+        self.visible.clear();
         self.graph = GraphBuilder::new();
         self.exhausted = false;
         self.loading = false;
