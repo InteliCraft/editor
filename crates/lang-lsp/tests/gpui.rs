@@ -10,7 +10,9 @@ use gpui_kit::{
 use lang_api::{DocumentId, LanguageService};
 use lang_lsp::{
     LanguageServer, LspManagerEvent, LspServerConfig, LspServerManager, ServerKey, ServerStatus,
-    StartedServer, attach_to_editor, rpc::pipe::pipe, testing::run_fake_server,
+    StartedServer, attach_to_editor,
+    rpc::pipe::pipe,
+    testing::{FakeServerOptions, run_fake_server_with},
 };
 use lsp_types::{CompletionContext, CompletionResponse, CompletionTriggerKind, Uri};
 
@@ -20,6 +22,15 @@ fn fake_config() -> LspServerConfig {
 
 /// A launcher-shaped function that wires a client to an in-process server.
 fn launch_in_memory(config: &LspServerConfig, root: &Path) -> anyhow::Result<StartedServer> {
+    launch_in_memory_with(config, root, FakeServerOptions::default())
+}
+
+/// [`launch_in_memory`] with the fake server's `options`.
+fn launch_in_memory_with(
+    config: &LspServerConfig,
+    root: &Path,
+    options: FakeServerOptions,
+) -> anyhow::Result<StartedServer> {
     let (client_writer, server_reader) = pipe();
     let (server_writer, client_reader) = pipe();
     let started =
@@ -28,9 +39,11 @@ fn launch_in_memory(config: &LspServerConfig, root: &Path) -> anyhow::Result<Sta
     Ok(StartedServer::new(
         server,
         Box::pin(async move {
-            let (_, exit) =
-                futures::future::join(client_io, run_fake_server(server_reader, server_writer))
-                    .await;
+            let (_, exit) = futures::future::join(
+                client_io,
+                run_fake_server_with(server_reader, server_writer, options),
+            )
+            .await;
             exit.expect("fake server failed");
         }),
         events,
@@ -295,4 +308,85 @@ async fn unknown_configurations_fail(cx: &mut TestAppContext) {
         })
         .await;
     assert!(result.is_err());
+}
+
+/// Starts the fake server with `options` through a manager and attaches
+/// `state` to it.
+async fn attach_with(
+    cx: &mut TestAppContext,
+    window: &mut VisualTestContext,
+    state: &Entity<EditorState>,
+    options: FakeServerOptions,
+) -> (Arc<dyn LanguageService>, lang_lsp::EditorLspAttachment) {
+    let manager = cx.new(|_| {
+        let launcher = move |config: &LspServerConfig, root: &Path| {
+            launch_in_memory_with(config, root, options.clone())
+        };
+        let mut manager = LspServerManager::with_launcher(Arc::new(launcher));
+        manager.register_config(fake_config());
+        manager
+    });
+    let key = ServerKey::new("fake", "/project");
+    let service: Arc<dyn LanguageService> = manager
+        .update(cx, |manager, cx| manager.ensure_server(key, cx))
+        .await
+        .unwrap();
+    let attachment = window
+        .update(|_, cx| attach_to_editor(state, service.clone(), document(), "rust".into(), cx))
+        .unwrap();
+    window.run_until_parked();
+    // The manager owns the server task: keep it alive with the test.
+    std::mem::forget(manager);
+    (service, attachment)
+}
+
+#[gpui_kit::test]
+async fn rename_is_retried_after_content_modified(cx: &mut TestAppContext) {
+    let (state, mut window) = editor(cx, "fn old() {}\nfn main() { old(); }\n");
+    let options = FakeServerOptions {
+        rename: true,
+        content_modified_once: vec![
+            "textDocument/prepareRename".to_owned(),
+            "textDocument/rename".to_owned(),
+        ],
+    };
+    let (service, _attachment) = attach_with(cx, &mut window, &state, options).await;
+    assert!(service.supports(lang_api::Capability::Rename));
+
+    let position = lsp_types::Position::new(0, 4);
+    let prepared = service.prepare_rename(&document(), position).await;
+    assert!(
+        matches!(prepared, Ok(Some(_))),
+        "prepareRename is retried: {prepared:?}"
+    );
+    let edit = service
+        .rename(&document(), position, "new".to_owned())
+        .await
+        .expect("rename is retried after ContentModified")
+        .expect("an edit");
+    let edits = edit.changes.unwrap().into_values().next().unwrap();
+    assert_eq!(edits.len(), 2);
+    assert!(edits.iter().all(|edit| edit.new_text == "new"));
+}
+
+#[gpui_kit::test]
+async fn edit_events_older_than_the_synced_text_are_not_sent(cx: &mut TestAppContext) {
+    let (state, mut window) = editor(cx, "fn main() {}\n");
+    let (_service, attachment) =
+        attach_with(cx, &mut window, &state, FakeServerOptions::default()).await;
+
+    // Two edits, then a request syncs the text before their events are
+    // delivered, as a rename does right after reverting the typed name.
+    let synced = window.update(|window, cx| {
+        state.update(cx, |editor, cx| {
+            editor.replace_text_in_range(Some(0..0), "a", window, cx);
+            editor.replace_text_in_range(Some(1..1), "b", window, cx);
+        });
+        let text = state.read(cx).text().clone();
+        attachment.sync_text(&text);
+        attachment.version()
+    });
+    window.run_until_parked();
+    // The stale events send nothing after the synced text.
+    assert_eq!(attachment.version(), synced);
 }

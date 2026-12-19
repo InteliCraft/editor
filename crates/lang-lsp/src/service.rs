@@ -41,6 +41,7 @@ use lsp_types::{
     request::{self, Request},
 };
 
+use crate::rpc::{RpcError, error_codes};
 use crate::server::{LanguageServer, ServerEvent, one_of_enabled};
 
 struct OpenDocument {
@@ -244,7 +245,39 @@ impl LspLanguageService {
         }
     }
 
+    /// Sends `R`, retrying when the server answers ContentModified or
+    /// ServerCancelled because the document changed while it worked, as
+    /// VS Code's client does: rust-analyzer cancels requests that a
+    /// `didChange` overtakes. The server only answers so once that
+    /// `didChange` reached it, and notifications go out in order as they
+    /// are sent, so the retry follows every change sent before it.
     fn request<R>(&self, params: R::Params) -> LangFuture<R::Result>
+    where
+        R: Request,
+        R::Params: Clone + Send + 'static,
+        R::Result: Send + 'static,
+    {
+        let server = self.server();
+        let connection = server.connection().clone();
+        let timeout = server.config().timeout();
+        let first = connection.request::<R>(params.clone(), timeout);
+        Box::pin(async move {
+            let mut result = first.await;
+            for _ in 0..STALE_RETRIES {
+                if !result.as_ref().err().is_some_and(is_stale) {
+                    break;
+                }
+                // Give way to other work before resending.
+                smol::future::yield_now().await;
+                result = connection.request::<R>(params.clone(), timeout).await;
+            }
+            result.map_err(|e| anyhow!("{}: {e}", R::METHOD))
+        })
+    }
+
+    /// Sends `R` once: for requests whose answer is useless once the text
+    /// changed (completion), or that must not run twice (commands).
+    fn request_once<R>(&self, params: R::Params) -> LangFuture<R::Result>
     where
         R: Request,
         R::Result: Send + 'static,
@@ -282,6 +315,20 @@ impl LspLanguageService {
                 None => None,
             })
     }
+}
+
+/// How often [`LspLanguageService::request`] retries a stale request.
+const STALE_RETRIES: u32 = 3;
+
+/// Whether the server gave up on a request because the document changed
+/// under it: ContentModified, or ServerCancelled (LSP 3.17).
+fn is_stale(error: &RpcError) -> bool {
+    matches!(
+        error,
+        RpcError::Response(response)
+            if response.code == error_codes::CONTENT_MODIFIED
+                || response.code == error_codes::SERVER_CANCELLED
+    )
 }
 
 /// The LSP `languageId` of an Intelicraft language id, where they differ.
@@ -535,7 +582,7 @@ impl LanguageService for LspLanguageService {
         position: Position,
         context: Option<CompletionContext>,
     ) -> LangFuture<Option<CompletionResponse>> {
-        self.request::<request::Completion>(CompletionParams {
+        self.request_once::<request::Completion>(CompletionParams {
             text_document_position: position_params(document, position),
             work_done_progress_params: Default::default(),
             partial_result_params: Default::default(),
@@ -553,7 +600,7 @@ impl LanguageService for LspLanguageService {
     }
 
     fn resolve_completion(&self, item: CompletionItem) -> LangFuture<CompletionItem> {
-        self.request::<request::ResolveCompletionItem>(item)
+        self.request_once::<request::ResolveCompletionItem>(item)
     }
 
     fn hover(&self, document: &DocumentId, position: Position) -> LangFuture<Option<Hover>> {
@@ -664,7 +711,7 @@ impl LanguageService for LspLanguageService {
         &self,
         params: ExecuteCommandParams,
     ) -> LangFuture<Option<serde_json::Value>> {
-        self.request::<request::ExecuteCommand>(params)
+        self.request_once::<request::ExecuteCommand>(params)
     }
 
     fn formatting(

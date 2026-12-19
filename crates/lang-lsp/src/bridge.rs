@@ -118,11 +118,23 @@ impl DocumentSync {
         self.synced = text.clone();
     }
 
-    fn on_edits(&mut self, event: &InputEditsEvent) {
+    /// Sends the edits of `event`, given the editor's text now, `current`.
+    ///
+    /// Events arrive after the update that made them, so the editor may
+    /// have moved on, and a request may already have synced its newer text
+    /// ([`ensure_synced`](Self::ensure_synced)). Sending such a stale event
+    /// would take the server back to an older version and make it cancel
+    /// the requests sent since (rust-analyzer answers ContentModified), so
+    /// only the current text goes out.
+    fn on_edits(&mut self, event: &InputEditsEvent, current: &Rope) {
         let Some((_, last)) = event.edits().last() else {
             return;
         };
-        if *last == self.synced {
+        if *current == self.synced {
+            return;
+        }
+        if last != current {
+            self.send(Vec::new(), current);
             return;
         }
         let mut before = self.synced.clone();
@@ -243,8 +255,9 @@ pub fn attach_to_editor(
     });
 
     let edits_sync = sync.clone();
-    let edits = cx.subscribe(state, move |_, event: &InputEditsEvent, _| {
-        edits_sync.borrow_mut().on_edits(event);
+    let edits = cx.subscribe(state, move |state, event: &InputEditsEvent, cx| {
+        let current = state.read(cx).text().clone();
+        edits_sync.borrow_mut().on_edits(event, &current);
     });
 
     let diagnostics = service.subscribe_diagnostics().map(|mut stream| {

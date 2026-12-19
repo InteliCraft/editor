@@ -41,6 +41,7 @@ pub mod error_codes {
     pub const INTERNAL_ERROR: i64 = -32603;
     pub const REQUEST_CANCELLED: i64 = -32800;
     pub const CONTENT_MODIFIED: i64 = -32801;
+    pub const SERVER_CANCELLED: i64 = -32802;
 }
 
 /// A JSON-RPC request id.

@@ -11,6 +11,11 @@
 //! - Every open or change publishes one warning per `TODO` in the text.
 //! - The code action replaces the first `TODO` with `DONE`.
 //! - The notification `fake/crash` makes the server stop without `exit`.
+//! - With [`FakeServerOptions::rename`], `textDocument/prepareRename` and
+//!   `textDocument/rename` rename the word at the position in the document.
+//! - [`FakeServerOptions::content_modified_once`] answers the first request
+//!   of each listed method with ContentModified (-32801), as rust-analyzer
+//!   does when a change arrives while it computes the answer.
 
 use std::collections::HashMap;
 
@@ -28,8 +33,31 @@ pub enum FakeServerExit {
     Crashed,
 }
 
+/// Optional behaviour of the fake server.
+#[derive(Debug, Clone, Default)]
+pub struct FakeServerOptions {
+    /// Advertise and answer `textDocument/prepareRename` and
+    /// `textDocument/rename`.
+    pub rename: bool,
+    /// Methods whose first request fails with ContentModified (-32801).
+    pub content_modified_once: Vec<String>,
+}
+
 /// Run the fake server until `exit`, `fake/crash` or end of input.
-pub async fn run_fake_server<R, W>(mut reader: R, mut writer: W) -> anyhow::Result<FakeServerExit>
+pub async fn run_fake_server<R, W>(reader: R, writer: W) -> anyhow::Result<FakeServerExit>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    run_fake_server_with(reader, writer, FakeServerOptions::default()).await
+}
+
+/// [`run_fake_server`] with `options`.
+pub async fn run_fake_server_with<R, W>(
+    mut reader: R,
+    mut writer: W,
+    options: FakeServerOptions,
+) -> anyhow::Result<FakeServerExit>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -38,11 +66,26 @@ where
     let mut buffer = vec![0u8; 8192];
     let mut documents: HashMap<String, String> = HashMap::new();
     let mut shutdown = false;
+    let mut to_fail = options.content_modified_once.clone();
     loop {
         while let Some(frame) = decoder.next_frame()? {
             let message: Value = serde_json::from_slice(&frame)?;
             let mut out = Vec::new();
-            let exit = handle(&message, &mut documents, &mut shutdown, &mut out);
+            let failed = message["method"].as_str().and_then(|method| {
+                let at = to_fail.iter().position(|fail| fail == method)?;
+                Some(to_fail.remove(at))
+            });
+            let exit = match failed {
+                Some(_) => {
+                    out.push(json!({
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "error": { "code": -32801, "message": "content modified" }
+                    }));
+                    None
+                }
+                None => handle(&message, &options, &mut documents, &mut shutdown, &mut out),
+            };
             for reply in out {
                 writer
                     .write_all(&encode_frame(&serde_json::to_vec(&reply)?))
@@ -64,6 +107,7 @@ where
 
 fn handle(
     message: &Value,
+    options: &FakeServerOptions,
     documents: &mut HashMap<String, String>,
     shutdown: &mut bool,
     out: &mut Vec<Value>,
@@ -77,9 +121,8 @@ fn handle(
         out.push(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
     };
     match method {
-        "initialize" => respond(
-            out,
-            json!({
+        "initialize" => respond(out, {
+            let mut result = json!({
                 "capabilities": {
                     "textDocumentSync": { "openClose": true, "change": 2, "save": { "includeText": true } },
                     "completionProvider": { "triggerCharacters": ["."] },
@@ -99,8 +142,12 @@ fn handle(
                     }
                 },
                 "serverInfo": { "name": "fake-lsp", "version": "1" }
-            }),
-        ),
+            });
+            if options.rename {
+                result["capabilities"]["renameProvider"] = json!({ "prepareProvider": true });
+            }
+            result
+        }),
         "initialized" => {
             out.push(json!({ "jsonrpc": "2.0", "id": "progress-1", "method": "window/workDoneProgress/create", "params": { "token": "indexing" } }));
             out.push(json!({ "jsonrpc": "2.0", "method": "$/progress", "params": { "token": "indexing", "value": { "kind": "begin", "title": "Indexing", "percentage": 0 } } }));
@@ -255,6 +302,25 @@ fn handle(
                 }
             }
             respond(out, json!({ "changes": changes }));
+        }
+        "textDocument/prepareRename" if options.rename => {
+            let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+            let text = documents.get(uri).cloned().unwrap_or_default();
+            let at = offset(&text, &params["position"]);
+            let range = word_ranges(&text, at).into_iter().find(|range| {
+                offset(&text, &range["start"]) <= at && at <= offset(&text, &range["end"])
+            });
+            respond(out, range.unwrap_or(Value::Null));
+        }
+        "textDocument/rename" if options.rename => {
+            let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+            let text = documents.get(uri).cloned().unwrap_or_default();
+            let new_name = params["newName"].clone();
+            let edits: Vec<Value> = word_ranges(&text, offset(&text, &params["position"]))
+                .into_iter()
+                .map(|range| json!({ "range": range, "newText": new_name }))
+                .collect();
+            respond(out, json!({ "changes": { uri: edits } }));
         }
         "textDocument/inlayHint" => respond(
             out,

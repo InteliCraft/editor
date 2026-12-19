@@ -45,6 +45,9 @@ struct FakeService {
     /// Files the rename also edits when they are not open.
     files: Mutex<Vec<PathBuf>>,
     definition: Mutex<Option<Location>>,
+    /// What the service was sent, in order: `change <text>` and
+    /// `rename <name>`.
+    log: Mutex<Vec<String>>,
 }
 
 fn is_word(ch: char) -> bool {
@@ -151,6 +154,10 @@ impl LanguageService for FakeService {
     }
 
     fn change_document(&self, document: &DocumentId, change: &DocumentChange) -> Result<()> {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("change {}", change.text()));
         self.documents
             .lock()
             .unwrap()
@@ -195,6 +202,7 @@ impl LanguageService for FakeService {
         position: Position,
         new_name: String,
     ) -> LangFuture<Option<WorkspaceEdit>> {
+        self.log.lock().unwrap().push(format!("rename {new_name}"));
         let Some((word, _)) = self.word(document, position) else {
             return ready(None);
         };
@@ -555,6 +563,41 @@ async fn in_place_rename_changes_both_files_and_one_undo_reverts_them(cx: &mut T
     press(&fixture, "ctrl-z", cx);
     assert_eq!(text(&a, cx), A);
     assert_eq!(text(&b, cx), B);
+}
+
+#[gpui_kit::test]
+async fn in_place_rename_is_sent_for_the_reverted_text_and_nothing_overtakes_it(
+    cx: &mut TestAppContext,
+) {
+    let fixture = open(cx, "reverted", &[("a.rs", A)], 4).await;
+    let a = fixture.editors[0].clone();
+    press(&fixture, "shift-f6", cx);
+    // Several undo steps of typing, which the commit undoes one by one.
+    input(&fixture, "frx", cx);
+    press(&fixture, "backspace", cx);
+    input(&fixture, "esh", cx);
+    assert_eq!(text(&a, cx), "fn fresh() {}\nfn main() { fresh(); }\n");
+    fixture.service.log.lock().unwrap().clear();
+
+    press(&fixture, "enter", cx);
+    assert_eq!(text(&a, cx), "fn fresh() {}\nfn main() { fresh(); }\n");
+    let log = fixture.service.log.lock().unwrap().clone();
+    let rename = log
+        .iter()
+        .position(|entry| entry == "rename fresh")
+        .expect("the rename was sent");
+    // The server has the old name back when the rename reaches it.
+    assert_eq!(
+        log[..rename].last(),
+        Some(&format!("change {A}")),
+        "{log:#?}"
+    );
+    // No stale typing follows it: only the rename's own edit.
+    assert_eq!(
+        log[rename + 1..],
+        ["change fn fresh() {}\nfn main() { fresh(); }\n".to_owned()],
+        "{log:#?}"
+    );
 }
 
 #[gpui_kit::test]
