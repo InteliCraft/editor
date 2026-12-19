@@ -1,5 +1,7 @@
 //! End-to-end tests of the real sample plugin packages in the composed
-//! application: the `lang-xml` grammar highlighting an editor tab.
+//! application: the `lang-xml` grammar highlighting an editor tab, and
+//! `hello-toolwindow` installed from a marketplace through Settings ›
+//! Plugins.
 //!
 //! The sample plugins are built for `wasm32-wasip2` on first use (`cargo
 //! build --release --target wasm32-wasip2 --manifest-path
@@ -13,10 +15,13 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use futures::{FutureExt as _, StreamExt as _};
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, TestAppContext, Window};
 use intelicraft::{AppOptions, Intelicraft, Storage};
 use lang_api::{LanguageId, LanguageRegistry};
+use plugin_host::marketplace::{MarketplaceConfig, ProxySetting};
+use plugin_host::testing::{FixtureServer, IndexPlugin, index_json, sha256_hex, zip_bytes};
 use plugin_host::{PluginEvent, PluginHostConfig, PluginManager, PluginStatus};
 use workspace::Workspace;
 
@@ -277,4 +282,147 @@ async fn the_lang_xml_plugin_highlights_an_xml_file(cx: &mut TestAppContext) {
     })
     .await;
     assert!(!editor::is_wasm_grammar("xml"));
+}
+
+#[gpui_kit::test]
+async fn installing_from_the_marketplace_adds_the_plugin_to_the_window(cx: &mut TestAppContext) {
+    let Some(components) = built_components() else {
+        return;
+    };
+    const ID: &str = "hello-toolwindow";
+    // The registry and the release download, served locally.
+    let server = FixtureServer::start();
+    let files = package_files(ID, components);
+    let files: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    let zip = zip_bytes(&files);
+    let release = format!("/releases/{ID}-0.2.0.zip");
+    server.serve(&release, zip.clone(), None);
+    server.serve(
+        "/index.json",
+        index_json(&[IndexPlugin {
+            id: ID,
+            stars: 7,
+            downloads: 100,
+            tags: &["demo"],
+            versions: vec![(
+                "0.2.0".into(),
+                server.url(&release),
+                sha256_hex(&zip),
+                zip.len() as u64,
+                "{}".into(),
+                false,
+            )],
+        }]),
+        None,
+    );
+
+    let fixture = fixture();
+    let options = AppOptions::in_memory()
+        .with_storage(Storage::Dir(fixture.state.clone()))
+        .with_plugins(plugin_config(&fixture))
+        .with_marketplace(
+            MarketplaceConfig::new()
+                .with_index_url(server.url("/index.json"))
+                .with_proxy(ProxySetting::Direct),
+        );
+    let manager = start(cx, options);
+    let (window, workspace) = open(cx, &fixture.root).await;
+    assert!(
+        cx.read(|cx| manager.read(cx).plugin(ID).is_none()),
+        "not installed yet"
+    );
+
+    // Settings › Plugins lists it in the Marketplace section.
+    win(cx, window, |window, cx| {
+        window.dispatch_action(
+            Box::new(actions::RunAction::new(settings::SHOW_PLUGINS)),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    wait_until(cx, &manager, window, "the marketplace row", |window, _| {
+        window.try_find("plugins-section-marketplace").is_some()
+            && window.try_find(format!("plugin-row-{ID}")).is_some()
+    })
+    .await;
+
+    // Install, then OK.
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click(format!("plugin-install-{ID}"), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| manager
+            .read(cx)
+            .plugin(ID)
+            .map(|info| info.manifest().version().to_string())),
+        Some("0.2.0".into())
+    );
+    assert!(
+        fixture
+            .state
+            .join("plugins")
+            .join(ID)
+            .join("plugin.wasm")
+            .is_file()
+    );
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("settings-ok", cx);
+    });
+    cx.run_until_parked();
+
+    // Without a restart, its stripe button appears in the project window.
+    wait_until(
+        cx,
+        &manager,
+        window,
+        "the plugin's stripe button",
+        |window, _| window.try_find(format!("stripe-{ID}/hello")).is_some(),
+    )
+    .await;
+    cx.read(|cx| {
+        let tool_windows = workspace.read(cx).tool_windows().read(cx);
+        let hello = tool_windows.descriptor(&format!("{ID}/hello")).unwrap();
+        assert_eq!(hello.title(), "Hello");
+    });
+
+    // Its action is in the main menu's Tools menu, enabled.
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("main-menu", cx);
+        let tools = window.find_by_label("Tools").bounds().center();
+        window.pointer_move(tools, None, cx);
+    });
+    cx.run_until_parked();
+    let greet = win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.find_by_label("Hello: Greet")
+    });
+    assert_ne!(
+        greet.disabled(),
+        Some(true),
+        "the plugin's action is enabled"
+    );
+
+    // Choosing it runs the plugin, which shows its notification.
+    let before = win(cx, window, |window, cx| window.notifications(cx).len());
+    win(cx, window, |window, cx| {
+        let item = window.find_by_label("Hello: Greet").bounds().center();
+        window.pointer_move(item, None, cx);
+        window.pointer_down(item, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(item, gpui_kit::MouseButton::Left, cx);
+    });
+    wait_until(
+        cx,
+        &manager,
+        window,
+        "the plugin's notification",
+        |window, cx| window.notifications(cx).len() > before,
+    )
+    .await;
 }

@@ -55,6 +55,8 @@ futures = "0.3"
 tempfile = "3"
 lsp-types = { version = "0.97.0", features = ["proposed"] }
 search = { path = "../search" }
+# The local marketplace of the plugin install test.
+plugin-host = { path = "../plugin-host", features = ["test-support"] }
 # The scripted fake debug adapter.
 dap = { path = "../dap", features = ["test-support"] }
 debugger = { path = "../debugger", features = ["test-support"] }
