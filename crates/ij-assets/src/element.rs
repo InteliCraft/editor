@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{
-    App, Asset, AssetSource as _, DevicePixels, ImageCacheError, ImageSource, IntoElement,
+    App, Asset, AssetSource as _, DevicePixels, ImageCacheError, ImageSource, IntoElement, Pixels,
     RenderImage, RenderOnce, Styled, SvgRenderer, SvgSize, Window, img, size,
 };
 
@@ -33,6 +33,9 @@ use crate::palette::{IconPalette, IconPaletteState};
 pub struct IjIcon {
     key: IconKey,
     size: IconSize,
+    /// A logical size other than the tier's, for icons whose file is drawn
+    /// smaller than 16 (IntelliJ paints an icon at its file's size).
+    pixels: Option<Pixels>,
 }
 
 /// Shorthand for [`IjIcon::new`].
@@ -46,12 +49,21 @@ impl IjIcon {
         Self {
             key,
             size: IconSize::default(),
+            pixels: None,
         }
     }
 
     /// Sets the size tier.
     pub fn size(mut self, size: IconSize) -> Self {
         self.size = size;
+        self
+    }
+
+    /// Draws the icon `pixels` wide and high (logical pixels, already
+    /// scaled): for files drawn at their own, smaller size, such as the
+    /// 9×9 `general/projectConfigurable`.
+    pub fn pixels(mut self, pixels: Pixels) -> Self {
+        self.pixels = Some(pixels);
         self
     }
 }
@@ -61,7 +73,10 @@ impl RenderOnce for IjIcon {
         let mode = cx
             .try_global::<Theme>()
             .map_or(ThemeMode::Light, |theme| theme.mode);
-        let logical = self.size.pixels(window.rem_size());
+        let logical = match self.pixels {
+            Some(pixels) => pixels,
+            None => self.size.pixels(window.rem_size()),
+        };
         let device = (logical.as_f32() * window.scale_factor()).round().max(1.) as i32;
         let (palette, generation) = cx
             .try_global::<IconPaletteState>()

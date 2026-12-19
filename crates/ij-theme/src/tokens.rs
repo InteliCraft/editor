@@ -3222,6 +3222,9 @@ token_group! {
         /// The project-level marker's distance from the tree's right edge:
         /// the renderer's right border 10 plus the scroll bar gutter 4.
         tree_marker_inset: i32,
+        /// The project-level marker icon's size: `general/projectConfigurable`
+        /// is drawn 9×9 (its file's size).
+        tree_marker_size: i32,
         /// The banner row's height: 32 (`empty(11, 6, 0, 10)` around the
         /// breadcrumb and history toolbar, with the 21px toolbar).
         banner_height: i32,
@@ -3241,6 +3244,13 @@ token_group! {
         /// A non-editable combo box's fill: `ComboBox.nonEditableBackground`,
         /// then `ComboBox.background`, default the text field background.
         combo_background: IjColor,
+        /// A Kotlin UI DSL row holding a text field: `TextField`'s preferred
+        /// height 34, the 28px field inside the focus room (measured: such
+        /// rows are 40 apart with `verticalComponentGap` 6 between them).
+        text_field_row_height: i32,
+        /// The selected radio button's dot: the expUI `radioSelected.svg`
+        /// circle of radius 3, 6.
+        radio_dot_size: i32,
         /// A row holding a check box: `CheckBox.iconSize` 18, the
         /// `CheckBox.borderInsets` 1 on each side and the 3px visual padding:
         /// 23.
@@ -3476,6 +3486,7 @@ impl Source<'_> {
             tree_text_inset: 34,
             tree_indent: 16,
             tree_marker_inset: 14,
+            tree_marker_size: 9,
             banner_height: 32,
             banner_text_inset: 16,
             banner_toolbar_inset: 10,
@@ -3487,6 +3498,8 @@ impl Source<'_> {
                 self.text_field_background(),
             ),
             check_box_row_height: 23,
+            text_field_row_height: 34,
+            radio_dot_size: 6,
             check_box_size: 16,
             check_box_arc: 6,
             check_box_indent: 24,

@@ -727,7 +727,10 @@ impl SettingsDialog {
                                     .child(highlighted(page.title(), &line.matches, cx)),
                             )
                             .when(page.is_project_level(), |this| {
-                                this.child(IjIcon::new(icons::general::PROJECT_CONFIGURABLE))
+                                this.child(
+                                    IjIcon::new(icons::general::PROJECT_CONFIGURABLE)
+                                        .pixels(ij_px(tokens.tree_marker_size(), cx)),
+                                )
                             })
                             .when(page == SettingsPage::Plugins && updates > 0, |this| {
                                 this.child(counter(updates, cx))

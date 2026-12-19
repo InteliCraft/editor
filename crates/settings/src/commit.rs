@@ -2,14 +2,13 @@
 //! message inspections the Commit tool window checks before committing,
 //! and wrapping the body while typing.
 
-use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Window, div};
 use ij_theme::{ActiveIjTheme as _, ij_px};
 
 use crate::dialog::SettingsDialog;
 use crate::sections::CommitSettings;
-use crate::widgets::{CheckBox, comment, line};
+use crate::widgets::{CheckBox, check_row, comment, field_row, indented_rows, text_field};
 
 pub(crate) const SUBJECT_LENGTH: &str = "settings-commit-subject-length";
 pub(crate) const BODY_LENGTH: &str = "settings-commit-body-length";
@@ -68,43 +67,37 @@ impl SettingsDialog {
     pub(crate) fn render_commit(&self, cx: &mut Context<Self>) -> AnyElement {
         let tokens = *cx.ij_tokens().settings();
         let commit = self.pending.commit.clone();
-        let gap = ij_px(tokens.row_gap(), cx);
-        let indent = ij_px(tokens.check_box_indent(), cx);
-        let narrow = ij_px(tokens.combo_width(), cx) / 5.;
+        let narrow = ij_px(tokens.combo_width(), cx) / 4.;
         let margin_row = |id: &'static str, enabled: bool, cx: &Context<Self>| {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .pl(indent)
-                .gap(ij_px(cx.ij_tokens().settings().label_gap(), cx))
-                .child("Right margin:")
-                .child(
-                    div().w(narrow).children(
-                        self.input(id)
-                            .map(|input| Input::new(input).id(id).disabled(!enabled)),
+            indented_rows(cx).child(
+                field_row(cx)
+                    .when(!enabled, |this| {
+                        this.text_color(cx.ij_tokens().text().disabled_foreground())
+                    })
+                    .child("Right margin:")
+                    .child(
+                        div().w(narrow).children(
+                            self.input(id)
+                                .map(|input| text_field(input, id, enabled, cx)),
+                        ),
                     ),
-                )
+            )
         };
         div()
             .flex()
             .flex_col()
-            .gap(gap)
-            .child("Commit message inspections:")
+            .gap(ij_px(tokens.row_gap(), cx))
+            .child(check_row(cx).child("Commit message inspections:"))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(gap)
-                    .pl(indent)
-                    .child(line(self.commit_box(
+                indented_rows(cx)
+                    .child(check_row(cx).child(self.commit_box(
                         "settings-commit-blank-line",
                         "Blank line between subject and body",
                         commit.blank_line_between_subject_and_body,
                         cx,
                         |commit, on| commit.blank_line_between_subject_and_body = on,
                     )))
-                    .child(line(self.commit_box(
+                    .child(check_row(cx).child(self.commit_box(
                         "settings-commit-limit-body",
                         "Limit body line",
                         commit.limit_body_line,
@@ -113,18 +106,20 @@ impl SettingsDialog {
                     )))
                     .child(margin_row(BODY_LENGTH, commit.limit_body_line, cx))
                     .child(
-                        line(div().pl(indent)).child(
-                            self.commit_box(
-                                "settings-commit-wrap-body",
-                                "Wrap when typing reaches right margin",
-                                commit.wrap_body,
-                                cx,
-                                |commit, on| commit.wrap_body = on,
-                            )
-                            .disabled(!commit.limit_body_line),
+                        indented_rows(cx).child(
+                            check_row(cx).child(
+                                self.commit_box(
+                                    "settings-commit-wrap-body",
+                                    "Wrap when typing reaches right margin",
+                                    commit.wrap_body,
+                                    cx,
+                                    |commit, on| commit.wrap_body = on,
+                                )
+                                .disabled(!commit.limit_body_line),
+                            ),
                         ),
                     )
-                    .child(line(self.commit_box(
+                    .child(check_row(cx).child(self.commit_box(
                         "settings-commit-limit-subject",
                         "Limit subject line",
                         commit.limit_subject_line,

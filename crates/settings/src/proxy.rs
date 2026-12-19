@@ -5,8 +5,6 @@
 
 use std::sync::{Arc, RwLock};
 
-use gpui_kit::component::input::Input;
-use gpui_kit::component::radio::Radio;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, SharedString, div};
 use ij_theme::{ActiveIjTheme as _, ij_px};
@@ -15,7 +13,9 @@ use toolchain::DownloadProxy;
 
 use crate::dialog::SettingsDialog;
 use crate::sections::{ProxyMode, ProxySettings};
-use crate::widgets::{CheckBox, comment, line, ui_font};
+use crate::widgets::{
+    CheckBox, RadioButton, check_row, comment, field_row, indented_rows, text_field,
+};
 
 /// The proxy settings the HTTP clients read before each request.
 static CURRENT: RwLock<Option<Arc<ProxySettings>>> = RwLock::new(None);
@@ -116,104 +116,133 @@ impl SettingsDialog {
         let proxy = &self.pending.proxy;
         let manual = proxy.mode == ProxyMode::Manual;
         let auth = manual && proxy.authentication;
-        let indent = ij_px(tokens.check_box_indent(), cx);
-        let label_width = ij_px(tokens.combo_width(), cx) / 2.;
+        let gap = ij_px(tokens.row_gap(), cx);
+        let port_width = ij_px(tokens.combo_width(), cx) / 2.;
         let radio = |id: &'static str, label: &'static str, mode: ProxyMode| {
-            Radio::new(id)
-                .label(label)
-                .checked(proxy.mode == mode)
-                .text_size(ui_font(0, cx))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.pending.proxy.mode = mode;
-                    cx.notify();
-                }))
+            check_row(cx).child(
+                RadioButton::new(id, label)
+                    .checked(proxy.mode == mode)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pending.proxy.mode = mode;
+                        cx.notify();
+                    })),
+            )
         };
-        let field = |label: &'static str, id: &'static str, width: f32, enabled: bool| {
+        let label = |text: &'static str, enabled: bool| {
+            field_row(cx)
+                .whitespace_nowrap()
+                .when(!enabled, |this| {
+                    this.text_color(cx.ij_tokens().text().disabled_foreground())
+                })
+                .child(text)
+        };
+        let field = |id: &'static str, width: Option<gpui_kit::Pixels>, enabled: bool| {
+            field_row(cx).child(
+                div()
+                    .map(|this| match width {
+                        Some(width) => this.flex_none().w(width),
+                        None => this.flex_1().min_w_0(),
+                    })
+                    .children(
+                        self.input(id)
+                            .map(|input| text_field(input, id, enabled, cx)),
+                    ),
+            )
+        };
+        // Labels in one column, their fields filling the other (the DSL's
+        // label cells share a width).
+        let columns = |labels: Vec<gpui_kit::Div>, fields: Vec<gpui_kit::Div>| {
             div()
                 .flex()
                 .flex_row()
-                .items_center()
+                .items_start()
                 .gap(ij_px(tokens.label_gap(), cx))
                 .child(
                     div()
+                        .flex()
+                        .flex_col()
                         .flex_none()
-                        .w(label_width)
-                        .whitespace_nowrap()
-                        .child(label),
+                        .gap(gap)
+                        .children(labels),
                 )
                 .child(
-                    div().w(ij_px(tokens.combo_width(), cx) * width).children(
-                        self.input(id)
-                            .map(|input| Input::new(input).id(id).disabled(!enabled)),
-                    ),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(gap)
+                        .children(fields),
                 )
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap(ij_px(tokens.row_gap(), cx))
-            .child(line(radio(
-                "settings-proxy-none",
-                "No proxy",
-                ProxyMode::None,
-            )))
-            .child(line(radio(
-                "settings-proxy-auto",
-                "Auto-detect proxy settings",
-                ProxyMode::AutoDetect,
-            )))
-            .child(div().pl(indent).child(comment(
-                &["Uses HTTPS_PROXY, HTTP_PROXY, ALL_PROXY and NO_PROXY from the environment"],
-                cx,
-            )))
-            .child(line(radio(
-                "settings-proxy-manual",
-                "Manual proxy configuration",
-                ProxyMode::Manual,
-            )))
-            .child(
+        let manual_fields = columns(
+            vec![
+                label("Host name:", manual),
+                label("Port number:", manual),
+                label("No proxy for:", manual),
+            ],
+            vec![
+                field(HOST, None, manual),
+                field(PORT, Some(port_width), manual),
                 div()
                     .flex()
                     .flex_col()
-                    .pl(indent)
-                    .gap(ij_px(tokens.row_gap(), cx))
-                    .child(field("Host name:", HOST, 1.0, manual))
-                    .child(field("Port number:", PORT, 0.4, manual))
-                    .child(field("No proxy for:", NO_PROXY, 1.0, manual))
+                    .child(field(NO_PROXY, None, manual))
+                    .child(comment(&["Example: *.domain.com, 192.168.*"], cx)),
+            ],
+        );
+        let login_fields = columns(
+            vec![label("Login:", auth), label("Password:", auth)],
+            vec![
+                field(LOGIN, None, auth),
+                field(PASSWORD, None, auth),
+                check_row(cx).child(
+                    CheckBox::new("settings-proxy-remember")
+                        .label("Remember")
+                        .checked(proxy.remember_password)
+                        .disabled(!auth)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.pending.proxy.remember_password = *checked;
+                            cx.notify();
+                        })),
+                ),
+            ],
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(gap)
+            .child(radio("settings-proxy-none", "No proxy", ProxyMode::None))
+            .child(radio(
+                "settings-proxy-auto",
+                "Auto-detect proxy settings",
+                ProxyMode::AutoDetect,
+            ))
+            .child(indented_rows(cx).child(comment(
+                &["Uses HTTPS_PROXY, HTTP_PROXY, ALL_PROXY and NO_PROXY from the environment"],
+                cx,
+            )))
+            .child(radio(
+                "settings-proxy-manual",
+                "Manual proxy configuration",
+                ProxyMode::Manual,
+            ))
+            .child(
+                indented_rows(cx)
+                    .child(manual_fields)
                     .child(
-                        div()
-                            .pl(label_width + ij_px(tokens.label_gap(), cx))
-                            .child(comment(&["Example: *.domain.com, 192.168.*"], cx)),
+                        check_row(cx).child(
+                            CheckBox::new("settings-proxy-auth")
+                                .label("Proxy authentication")
+                                .checked(proxy.authentication)
+                                .disabled(!manual)
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    this.pending.proxy.authentication = *checked;
+                                    cx.notify();
+                                })),
+                        ),
                     )
-                    .child(line(
-                        CheckBox::new("settings-proxy-auth")
-                            .label("Proxy authentication")
-                            .checked(proxy.authentication)
-                            .disabled(!manual)
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                this.pending.proxy.authentication = *checked;
-                                cx.notify();
-                            })),
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .pl(indent)
-                            .gap(ij_px(tokens.row_gap(), cx))
-                            .child(field("Login:", LOGIN, 1.0, auth))
-                            .child(field("Password:", PASSWORD, 1.0, auth))
-                            .child(line(
-                                CheckBox::new("settings-proxy-remember")
-                                    .label("Remember")
-                                    .checked(proxy.remember_password)
-                                    .disabled(!auth)
-                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                        this.pending.proxy.remember_password = *checked;
-                                        cx.notify();
-                                    })),
-                            )),
-                    ),
+                    .child(indented_rows(cx).child(login_fields)),
             )
             .child(div().pt(ij_px(tokens.group_gap(), cx)).child(comment(
                 &["Used by the plugin repository and by tool downloads."],

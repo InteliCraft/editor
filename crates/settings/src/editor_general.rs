@@ -3,15 +3,16 @@
 //! the smart Home key, caret blinking and On Save on General; the scheme
 //! and its font on Color Scheme.
 
-use gpui_kit::component::input::Input;
 use gpui_kit::component::select::Select;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, SharedString, Window, div};
+use gpui_kit::{AnyElement, App, Context, SharedString, Window, div};
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_radius};
 
 use crate::dialog::{SettingsDialog, form_row};
 use crate::sections::StripTrailingSpaces;
-use crate::widgets::{CheckBox, comment, group_title, line, ui_font};
+use crate::widgets::{
+    CheckBox, check_row, comment, field_row, group, group_title, indented_rows, text_field, ui_font,
+};
 
 pub(crate) const SOFT_WRAP_FILES: &str = "settings-soft-wrap-files";
 pub(crate) const BLINK_PERIOD: &str = "settings-caret-blink-period";
@@ -126,11 +127,14 @@ impl SettingsDialog {
             }))
     }
 
-    fn field(&self, id: &'static str, width: gpui_kit::Pixels) -> AnyElement {
+    /// The text field `id`, `width` wide or filling the row.
+    fn field(&self, id: &'static str, width: Option<gpui_kit::Pixels>, cx: &App) -> AnyElement {
         div()
-            .flex_none()
-            .w(width)
-            .children(self.input(id).map(|input| Input::new(input).id(id)))
+            .map(|this| match width {
+                Some(width) => this.flex_none().w(width),
+                None => this.flex_1().min_w_0(),
+            })
+            .children(self.input(id).map(|input| text_field(input, id, true, cx)))
             .into_any_element()
     }
 
@@ -160,114 +164,117 @@ impl SettingsDialog {
     pub(crate) fn render_editor_general(&self, cx: &mut Context<Self>) -> AnyElement {
         let tokens = *cx.ij_tokens().settings();
         let general = self.pending.editor_general.clone();
-        let gap = ij_px(tokens.row_gap(), cx);
-        let label_gap = ij_px(tokens.label_gap(), cx);
-        let indent = ij_px(tokens.check_box_indent(), cx);
         let combo = ij_px(tokens.combo_width(), cx);
-        let row = |cx: &Context<Self>| {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(ij_px(cx.ij_tokens().settings().label_gap(), cx))
-        };
-        let group = |title: &'static str, cx: &Context<Self>| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(gap)
-                .pb(ij_px(cx.ij_tokens().settings().group_gap(), cx))
-                .child(group_title(title, cx))
-        };
         let strip = general.strip_trailing_spaces != StripTrailingSpaces::None;
+        // `textField().align(AlignX.FILL)` with its comment under it: the
+        // check box keeps the field row's height, the field and the
+        // comment fill the rest of the row.
+        let soft_wraps = div()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(ij_px(tokens.label_gap(), cx))
+            .child(field_row(cx).child(self.general_box(
+                "settings-soft-wraps",
+                "Soft-wrap these files:",
+                general.soft_wraps,
+                cx,
+                |general, on| general.soft_wraps = on,
+            )))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(field_row(cx).child(self.field(SOFT_WRAP_FILES, None, cx)))
+                    .child(comment(
+                        &["Use * and ? as wildcards and ; to separate patterns"],
+                        cx,
+                    )),
+            );
         div()
             .flex()
             .flex_col()
+            .child(group("Soft Wraps", true, cx).child(indented_rows(cx).child(soft_wraps)))
             .child(
-                group("Soft Wraps", cx)
-                    .child(
-                        row(cx)
-                            .child(line(self.general_box(
-                                "settings-soft-wraps",
-                                "Soft-wrap these files:",
-                                general.soft_wraps,
-                                cx,
-                                |general, on| general.soft_wraps = on,
-                            )))
-                            .child(self.field(SOFT_WRAP_FILES, combo)),
-                    )
-                    .child(div().pl(indent).child(comment(
-                        &["Use * and ? as wildcards and ; to separate patterns"],
+                group("Caret Movement", false, cx).child(indented_rows(cx).child(
+                    check_row(cx).child(self.general_box(
+                        "settings-smart-home",
+                        "Home moves caret to first non-whitespace character",
+                        general.smart_home,
                         cx,
-                    ))),
+                        |general, on| general.smart_home = on,
+                    )),
+                )),
             )
-            .child(group("Caret Movement", cx).child(line(self.general_box(
-                "settings-smart-home",
-                "Home moves caret to first non-whitespace character",
-                general.smart_home,
-                cx,
-                |general, on| general.smart_home = on,
-            ))))
             .child(
-                group("Appearance", cx).child(
-                    row(cx)
-                        .child(line(self.general_box(
-                            "settings-caret-blinking",
-                            "Caret blinking (ms):",
-                            general.caret_blinking,
-                            cx,
-                            |general, on| general.caret_blinking = on,
-                        )))
-                        .child(self.field(BLINK_PERIOD, combo / 4.)),
+                group("Appearance", false, cx).child(
+                    indented_rows(cx).child(
+                        field_row(cx)
+                            .child(self.general_box(
+                                "settings-caret-blinking",
+                                "Caret blinking (ms):",
+                                general.caret_blinking,
+                                cx,
+                                |general, on| general.caret_blinking = on,
+                            ))
+                            .child(self.field(BLINK_PERIOD, Some(combo / 3.), cx)),
+                    ),
                 ),
             )
             .child(
-                group("On Save", cx)
-                    .child(
-                        row(cx)
-                            .gap(label_gap)
-                            .child(
-                                CheckBox::new("settings-strip-trailing")
-                                    .label("Remove trailing spaces on:")
-                                    .checked(strip)
-                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                        this.pending.editor_general.strip_trailing_spaces =
-                                            if *checked {
-                                                StripTrailingSpaces::Modified
-                                            } else {
-                                                StripTrailingSpaces::None
-                                            };
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(self.combo_box(STRIP_ON, combo / 1.5, cx)),
-                    )
-                    .child(line(
-                        div().pl(indent).child(
-                            self.general_box(
-                                "settings-keep-caret-line-spaces",
-                                "Keep trailing spaces on caret line",
-                                general.keep_trailing_spaces_on_caret_line,
-                                cx,
-                                |general, on| general.keep_trailing_spaces_on_caret_line = on,
-                            )
-                            .disabled(!strip),
-                        ),
-                    ))
-                    .child(line(self.general_box(
-                        "settings-remove-trailing-blank-lines",
-                        "Remove trailing blank lines at the end of saved files",
-                        general.remove_trailing_blank_lines,
-                        cx,
-                        |general, on| general.remove_trailing_blank_lines = on,
-                    )))
-                    .child(line(self.general_box(
-                        "settings-ensure-line-feed",
-                        "Ensure every saved file ends with a line break",
-                        general.ensure_line_feed,
-                        cx,
-                        |general, on| general.ensure_line_feed = on,
-                    ))),
+                group("On Save", false, cx).child(
+                    indented_rows(cx)
+                        .child(
+                            field_row(cx)
+                                .child(
+                                    CheckBox::new("settings-strip-trailing")
+                                        .label("Remove trailing spaces on:")
+                                        .checked(strip)
+                                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                            this.pending.editor_general.strip_trailing_spaces =
+                                                if *checked {
+                                                    StripTrailingSpaces::Modified
+                                                } else {
+                                                    StripTrailingSpaces::None
+                                                };
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(self.combo_box(STRIP_ON, combo / 1.5, cx)),
+                        )
+                        .child(
+                            indented_rows(cx).child(
+                                check_row(cx).child(
+                                    self.general_box(
+                                        "settings-keep-caret-line-spaces",
+                                        "Keep trailing spaces on caret line",
+                                        general.keep_trailing_spaces_on_caret_line,
+                                        cx,
+                                        |general, on| {
+                                            general.keep_trailing_spaces_on_caret_line = on
+                                        },
+                                    )
+                                    .disabled(!strip),
+                                ),
+                            ),
+                        )
+                        .child(check_row(cx).child(self.general_box(
+                            "settings-remove-trailing-blank-lines",
+                            "Remove trailing blank lines at the end of saved files",
+                            general.remove_trailing_blank_lines,
+                            cx,
+                            |general, on| general.remove_trailing_blank_lines = on,
+                        )))
+                        .child(check_row(cx).child(self.general_box(
+                            "settings-ensure-line-feed",
+                            "Ensure every saved file ends with a line break",
+                            general.ensure_line_feed,
+                            cx,
+                            |general, on| general.ensure_line_feed = on,
+                        ))),
+                ),
             )
             .into_any_element()
     }

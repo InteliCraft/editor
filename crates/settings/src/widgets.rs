@@ -5,9 +5,11 @@
 
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::Icon;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, IntoElement, SharedString, Window, div,
+    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, IntoElement, SharedString, Window,
+    div,
 };
 use ij_assets::{IconSize, IjIcon, icons};
 use ij_theme::tokens::UI_FONT_SIZE;
@@ -234,6 +236,186 @@ impl RenderOnce for CheckBox {
                 this.child(div().whitespace_nowrap().child(label))
             })
     }
+}
+
+/// An IntelliJ radio button (`DarculaRadioButtonUI` with the expUI
+/// `radio.svg` icons): the circle in the check box's icon cell, then the
+/// label.
+#[derive(IntoElement)]
+pub(crate) struct RadioButton {
+    id: ElementId,
+    label: SharedString,
+    checked: bool,
+    on_click: Option<ClickHandler>,
+}
+
+impl RadioButton {
+    pub(crate) fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            checked: false,
+            on_click: None,
+        }
+    }
+
+    pub(crate) fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+
+    pub(crate) fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for RadioButton {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = *cx.ij_tokens().settings();
+        let text = *cx.ij_tokens().text();
+        let focus = cx.ij_tokens().component().focus_color();
+        let checked = self.checked;
+        let on_click = self.on_click;
+        let (background, border) = if checked {
+            (
+                tokens.check_box_selected_background(),
+                tokens.check_box_selected_background(),
+            )
+        } else {
+            (
+                tokens.check_box_background(),
+                tokens.check_box_border_color(),
+            )
+        };
+        BaseButton::new(self.id)
+            .accessibility_label(self.label.clone())
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .h(ij_px(tokens.check_box_row_height(), cx))
+            .text_color(text.foreground())
+            .on_click(move |event, window, cx| {
+                if let Some(handler) = &on_click {
+                    handler(event, window, cx);
+                }
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .w(ij_px(tokens.check_box_indent(), cx))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(ij_px(tokens.check_box_size(), cx))
+                            .rounded_full()
+                            .border(ij_px_f(1., cx))
+                            .border_color(border)
+                            .bg(background)
+                            .when(checked, |this| {
+                                this.child(
+                                    div()
+                                        .size(ij_px(tokens.radio_dot_size(), cx))
+                                        .rounded_full()
+                                        .bg(tokens.check_box_selected_foreground()),
+                                )
+                            }),
+                    ),
+            )
+            .focus_visible(move |style| style.border_color(focus))
+            .child(div().whitespace_nowrap().child(self.label))
+    }
+}
+
+/// A text field (`DarculaTextFieldUI` with the New UI border): the label
+/// font, 28 high inside its focus room, the text inset by the New UI
+/// margins.
+pub(crate) fn text_field(
+    input: &Entity<InputState>,
+    id: impl Into<ElementId>,
+    enabled: bool,
+    cx: &App,
+) -> Input {
+    let settings = *cx.ij_tokens().settings();
+    let component = *cx.ij_tokens().component();
+    let margin = component.text_field_margin();
+    Input::new(input)
+        .id(id)
+        .disabled(!enabled)
+        .h(ij_px(settings.combo_height(), cx))
+        .pl(ij_px(margin.left - component.focus_width(), cx))
+        .pr(ij_px(margin.right - component.focus_width(), cx))
+        .text_size(ui_font(0, cx))
+        .rounded(ij_radius(component.arc() * 2, cx))
+        // A disabled field shows the panel through it, and a dimmer line
+        // (`DarculaTextFieldUI.paintBackground`, `DarculaTextBorder`).
+        .map(|this| {
+            if enabled {
+                this.bg(component.text_field_background())
+                    .border_color(component.border_color())
+            } else {
+                this.bg(IjColor::TRANSPARENT)
+                    .border_color(component.disabled_border_color())
+                    .text_color(cx.ij_tokens().text().disabled_foreground())
+            }
+        })
+}
+
+/// A Kotlin UI DSL row of a check box or radio button: its height, the
+/// children centered on it.
+pub(crate) fn check_row(cx: &App) -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .h(ij_px(cx.ij_tokens().settings().check_box_row_height(), cx))
+        .gap(ij_px(cx.ij_tokens().settings().label_gap(), cx))
+}
+
+/// A Kotlin UI DSL row holding a text field: the field's 34 with its focus
+/// room, the children centered on it.
+pub(crate) fn field_row(cx: &App) -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .h(ij_px(cx.ij_tokens().settings().text_field_row_height(), cx))
+        .gap(ij_px(cx.ij_tokens().settings().label_gap(), cx))
+}
+
+/// A Kotlin UI DSL `group(title)`: the titled separator, then `rows`
+/// indented by `horizontalIndent` and `verticalComponentGap` apart. A
+/// group after another keeps `verticalMediumGap` and the title's own
+/// padding above its title (measured 23 from the row before).
+pub(crate) fn group(title: &'static str, first: bool, cx: &App) -> gpui_kit::Div {
+    let tokens = *cx.ij_tokens().settings();
+    div()
+        .flex()
+        .flex_col()
+        .when(!first, |this| {
+            this.mt(ij_px(
+                tokens.group_gap() + tokens.group_title_bottom_gap(),
+                cx,
+            ))
+        })
+        .child(group_title(title, cx))
+}
+
+/// The rows of a group, or of a nested level: one `horizontalIndent` to
+/// the right, `verticalComponentGap` apart.
+pub(crate) fn indented_rows(cx: &App) -> gpui_kit::Div {
+    let tokens = *cx.ij_tokens().settings();
+    div()
+        .flex()
+        .flex_col()
+        .pl(ij_px(tokens.check_box_indent(), cx))
+        .gap(ij_px(tokens.row_gap(), cx))
 }
 
 /// A non-editable combo box (`DarculaComboBoxUI`) showing `value` and an
