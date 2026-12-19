@@ -2,7 +2,7 @@
 //! over the editor sample:
 //!
 //! - `rename-inplace`: Shift+F6 on `entry` in `Store::put`: the name
-//!   selected in both of its occurrences, the one at the caret boxed.
+//!   selected and boxed at the caret, its other occurrence highlighted.
 //! - `parameter-info`: Ctrl+P in `store.put("answer", b"42")`, on the
 //!   second argument.
 //! - `intentions`: Alt+Enter on `entry` in `Store::put`: the intentions

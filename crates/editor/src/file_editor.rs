@@ -1338,6 +1338,11 @@ impl FileEditor {
             self.replaying_undos -= 1;
             return;
         }
+        // Renaming in place: Undo steps back through the names typed.
+        if self.rename_undo(false, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let Some(path) = self.path.clone() else {
             return;
         };

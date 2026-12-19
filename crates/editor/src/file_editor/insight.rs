@@ -25,7 +25,7 @@ use super::FileEditor;
 use super::parameter_info::ParameterInfo;
 use super::quick_definition::QuickDefinition;
 use super::refactor_this::RefactorThis;
-use super::rename::InplaceRename;
+use super::rename::{InplaceRename, rename_key_handlers};
 use crate::popup::{ErrorHintView, Placement, anchored_popup_at};
 use crate::style::EditorMetrics;
 
@@ -195,43 +195,45 @@ impl FileEditor {
         this: Stateful<gpui_kit::Div>,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui_kit::Div> {
-        this.capture_action(cx.listener(|this, _: &Enter, window, cx| {
-            if this.insight.refactor_this.is_some() {
-                cx.stop_propagation();
-                this.confirm_refactor_this(None, window, cx);
-            } else if this.insight.rename.is_some() {
-                cx.stop_propagation();
-                this.finish_rename(true, window, cx);
-            }
-        }))
-        .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-            let insight = &mut this.insight;
-            if insight.refactor_this.take().is_some()
-                || insight.quick_definition.take().is_some()
-                || insight.hint.take().is_some()
-                || insight.parameter_info.take().is_some()
-            {
-                cx.stop_propagation();
-                cx.notify();
-            } else if insight.rename.is_some() {
-                cx.stop_propagation();
-                this.finish_rename(false, window, cx);
-            }
-        }))
-        .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-            if let Some(popup) = this.insight.refactor_this.as_mut() {
-                cx.stop_propagation();
-                popup.move_selection(-1);
-                cx.notify();
-            }
-        }))
-        .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-            if let Some(popup) = this.insight.refactor_this.as_mut() {
-                cx.stop_propagation();
-                popup.move_selection(1);
-                cx.notify();
-            }
-        }))
+        let this = this
+            .capture_action(cx.listener(|this, _: &Enter, window, cx| {
+                if this.insight.refactor_this.is_some() {
+                    cx.stop_propagation();
+                    this.confirm_refactor_this(None, window, cx);
+                } else if this.insight.rename.is_some() {
+                    cx.stop_propagation();
+                    this.finish_rename(true, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                let insight = &mut this.insight;
+                if insight.refactor_this.take().is_some()
+                    || insight.quick_definition.take().is_some()
+                    || insight.hint.take().is_some()
+                    || insight.parameter_info.take().is_some()
+                {
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if insight.rename.is_some() {
+                    cx.stop_propagation();
+                    this.finish_rename(false, window, cx);
+                }
+            }));
+        rename_key_handlers(this, cx)
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                if let Some(popup) = this.insight.refactor_this.as_mut() {
+                    cx.stop_propagation();
+                    popup.move_selection(-1);
+                    cx.notify();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                if let Some(popup) = this.insight.refactor_this.as_mut() {
+                    cx.stop_propagation();
+                    popup.move_selection(1);
+                    cx.notify();
+                }
+            }))
     }
 
     /// The popups of this module, placed over the text.

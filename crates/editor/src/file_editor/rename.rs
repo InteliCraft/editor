@@ -1,14 +1,18 @@
 //! Rename (`RenameElement`, Shift+F6), IntelliJ's way:
 //!
 //! - **In place** first (`VariableInplaceRenamer`): `prepareRename` gives the
-//!   identifier, `documentHighlight` its other occurrences in the file. The
-//!   name is selected and every occurrence is edited with it, the one at the
-//!   caret in `WRITE_SEARCH_RESULT_ATTRIBUTES` inside the
-//!   `LIVE_TEMPLATE_ATTRIBUTES` box, the others in
-//!   `SEARCH_RESULT_ATTRIBUTES` (`InplaceRefactoring.variableHighlights`).
-//!   Enter, or moving the caret out of the name, renames through the
-//!   server's `rename` as one "Rename" undo group in every file; Escape puts
-//!   the old name back.
+//!   identifier, `documentHighlight` its other occurrences in the file. Like
+//!   IntelliJ's template (`TemplateState`), the occurrence at the caret is
+//!   the one segment that is edited: it alone has the caret and the
+//!   selection, in `WRITE_SEARCH_RESULT_ATTRIBUTES` inside the
+//!   `LIVE_TEMPLATE_ATTRIBUTES` box. The others, in
+//!   `SEARCH_RESULT_ATTRIBUTES` (`InplaceRefactoring.variableHighlights`),
+//!   are dependent segments that copy it after every change. Deleting, word
+//!   moves, Home and End stay inside the segment
+//!   (`TemplateLineStartEndHandler`), Select All selects it, and Undo steps
+//!   back through the names typed. Enter, or moving the caret out of the
+//!   name, renames through the server's `rename` as one "Rename" undo group
+//!   in every file; Escape puts the old name back.
 //! - **The Rename dialog**: Shift+F6 again while renaming in place
 //!   (`RenameDialog`): "Rename x and its usages to:", the name, then
 //!   Refactor, Preview (when a refactoring preview host is set) and Cancel.
@@ -20,14 +24,20 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::base::input::{
-    CompletionProvider, InputEditsEvent, RangeDecoration, RangeDecorationCollection,
-    RangeDecorationStyle, TextDecoration, TextDecorationCollection, Undo,
+    Backspace, CompletionProvider, Delete, DeleteToBeginningOfLine, DeleteToEndOfLine,
+    DeleteToNextWordEnd, DeleteToPreviousWordStart, InputEditsEvent, MoveEnd, MoveHome,
+    MoveToEndOfLine, MoveToNextWord, MoveToPreviousWord, MoveToStartOfLine, RangeDecoration,
+    RangeDecorationCollection, RangeDecorationStyle, Redo, SelectAll, SelectToEndOfLine,
+    SelectToNextWordEnd, SelectToPreviousWordStart, SelectToStartOfLine, TextDecoration,
+    TextDecorationCollection, Undo,
 };
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, Focusable as _, HighlightStyle, SharedString, Window, div};
+use gpui_kit::{
+    App, Context, Entity, Focusable as _, HighlightStyle, SharedString, Stateful, Window, div,
+};
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f};
 use ij_ui::PushButton;
 use lang_api::Capability;
@@ -43,8 +53,9 @@ type Submit = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 /// The command name, the undo group's label (`RenameProcessor.getCommandName`).
 pub(super) const RENAME: &str = "Rename";
 
-/// How many engine undo steps restoring the old name may replay.
-const MAX_RESTORE_STEPS: usize = 256;
+/// How many engine undo steps restoring the old name may replay: every
+/// change to the name is a step, and so is each copy of it.
+const MAX_RESTORE_STEPS: usize = 4096;
 
 /// An in-place rename in progress.
 pub(super) struct InplaceRename {
@@ -55,8 +66,18 @@ pub(super) struct InplaceRename {
     /// The identifier's start in `original`, where `rename` is asked.
     position: Position,
     /// Every occurrence in the file, as they are now; the first is the one
-    /// the caret is in.
+    /// the caret is in, the segment that is edited.
     ranges: Vec<Range<usize>>,
+    /// The text `ranges` are positions in: after the last change seen.
+    seen: gpui_kit::base::input::Rope,
+    /// The name in the edited segment after the last change seen.
+    typed: String,
+    /// The names before each change, for Undo within the rename, and the
+    /// names Undo stepped back from, for Redo.
+    undo: Vec<String>,
+    redo: Vec<String>,
+    /// The name Undo or Redo is putting in: its change is not a new step.
+    replaying: Option<String>,
     highlights: TextDecorationCollection,
     frame: RangeDecorationCollection,
     /// The completion provider, put back when the rename ends: in-place
@@ -69,6 +90,59 @@ impl InplaceRename {
     fn name(&self, text: &str) -> String {
         let range = &self.ranges[0];
         text.get(range.clone()).unwrap_or_default().to_owned()
+    }
+}
+
+/// A move or deletion boundary inside the edited segment.
+#[derive(Clone, Copy)]
+pub(super) enum Boundary {
+    /// The previous or next character (Backspace, Delete).
+    Char,
+    /// The previous word start or the next word end.
+    Word,
+    /// The segment's start or end (Home, End).
+    Line,
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+/// The boundary of kind `boundary` from `offset`, backwards or `forward`,
+/// inside `segment` of `text`.
+fn boundary_in(
+    text: &str,
+    segment: &Range<usize>,
+    offset: usize,
+    boundary: Boundary,
+    forward: bool,
+) -> usize {
+    let Some(before) = text.get(segment.start..offset) else {
+        return offset;
+    };
+    let Some(after) = text.get(offset..segment.end) else {
+        return offset;
+    };
+    match (boundary, forward) {
+        (Boundary::Line, false) => segment.start,
+        (Boundary::Line, true) => segment.end,
+        (Boundary::Char, false) => before
+            .char_indices()
+            .next_back()
+            .map_or(offset, |(ix, _)| segment.start + ix),
+        (Boundary::Char, true) => after
+            .chars()
+            .next()
+            .map_or(offset, |ch| offset + ch.len_utf8()),
+        (Boundary::Word, false) => {
+            let trimmed = before.trim_end_matches(|ch| !is_word_char(ch));
+            segment.start + trimmed.trim_end_matches(is_word_char).len()
+        }
+        (Boundary::Word, true) => {
+            let rest = after.trim_start_matches(|ch| !is_word_char(ch));
+            let rest = rest.trim_start_matches(is_word_char);
+            segment.end - rest.len()
+        }
     }
 }
 
@@ -226,19 +300,26 @@ impl FileEditor {
                 state.create_range_decorations_collection(Vec::new(), cx),
             )
         });
+        let old_name = text[primary.clone()].to_owned();
         self.insight.rename = Some(InplaceRename {
-            old_name: text[primary.clone()].to_owned(),
+            seen: rope.clone(),
+            typed: old_name.clone(),
+            old_name,
             position: offset_to_lsp_position(&rope, primary.start),
             original: text,
-            ranges: ranges.clone(),
+            ranges,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            replaying: None,
             highlights,
             frame,
             completion,
         });
-        // The name selected in every occurrence, the caret's first.
-        let selections = ranges.into_iter().map(|range| (range, false)).collect();
-        self.state
-            .update(cx, |state, cx| state.set_selections(selections, cx));
+        // The name selected in the caret's occurrence only; the others
+        // follow it.
+        self.state.update(cx, |state, cx| {
+            state.set_selections(vec![(primary, false)], cx)
+        });
         self.sync_rename_decorations(cx);
         cx.notify();
     }
@@ -286,10 +367,14 @@ impl FileEditor {
         frame.set(frames, cx);
     }
 
-    /// Typing in an occurrence edits all of them (the engine's cursors do);
-    /// an edit elsewhere finishes the rename.
+    /// A change to the edited segment is copied to the other occurrences
+    /// once the engine has delivered it; an edit elsewhere finishes the
+    /// rename.
     pub(super) fn rename_on_edits(&mut self, event: &InputEditsEvent, cx: &mut Context<Self>) {
         let Some(rename) = self.insight.rename.as_mut() else {
+            return;
+        };
+        let Some((_, after)) = event.edits().last() else {
             return;
         };
         let mut outside = false;
@@ -302,10 +387,203 @@ impl FileEditor {
             }
             outside |= !touched;
         }
+        rename.seen = after.clone();
+        let after = after.to_string();
+        let name = after
+            .get(rename.ranges[0].clone())
+            .unwrap_or_default()
+            .to_owned();
+        if name != rename.typed {
+            if rename.replaying.as_ref() == Some(&name) {
+                rename.replaying = None;
+            } else {
+                rename.undo.push(rename.typed.clone());
+                rename.redo.clear();
+            }
+            rename.typed = name;
+        }
         self.sync_rename_decorations(cx);
         if outside {
             self.defer_in_window(cx, |this, window, cx| this.finish_rename(true, window, cx));
+        } else {
+            self.defer_in_window(cx, |this, window, cx| this.copy_rename_segment(window, cx));
         }
+    }
+
+    /// Copies the edited segment's name into the occurrences that differ
+    /// (`TemplateState`'s dependent segments), keeping the caret and the
+    /// selection where they are in the edited one.
+    fn copy_rename_segment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rename) = &self.insight.rename else {
+            return;
+        };
+        let state = self.state.read(cx);
+        if *state.text() != rename.seen {
+            return; // changes are still on their way; the last one copies
+        }
+        let text = state.text().to_string();
+        let Some(name) = text.get(rename.ranges[0].clone()) else {
+            return;
+        };
+        let copies: Vec<Range<usize>> = rename.ranges[1..]
+            .iter()
+            .filter(|range| text.get((*range).clone()).is_some_and(|it| it != name))
+            .cloned()
+            .collect();
+        if copies.is_empty() {
+            return;
+        }
+        // Where an offset of the edited segment ends up once the copies
+        // before it changed length.
+        let moved = |offset: usize| {
+            copies
+                .iter()
+                .filter(|range| range.end <= offset)
+                .fold(offset as isize, |offset, range| {
+                    offset + name.len() as isize - range.len() as isize
+                })
+                .max(0) as usize
+        };
+        let selections: Vec<(Range<usize>, bool)> = state
+            .selections()
+            .into_iter()
+            .map(|(range, reversed)| (moved(range.start)..moved(range.end), reversed))
+            .collect();
+        let rope = state.text().clone();
+        let edits = copies
+            .iter()
+            .map(|range| {
+                lsp_types::TextEdit::new(
+                    lsp_types::Range::new(
+                        offset_to_lsp_position(&rope, range.start),
+                        offset_to_lsp_position(&rope, range.end),
+                    ),
+                    name.to_owned(),
+                )
+            })
+            .collect();
+        self.state.update(cx, |state, cx| {
+            lang_lsp::bridge::apply_text_edits(state, edits, window, cx);
+            state.set_selections(selections, cx);
+        });
+    }
+
+    /// The edited segment and the single selection in it, as (anchor,
+    /// head), when renaming in place.
+    fn rename_selection(&self, cx: &App) -> Option<(Range<usize>, usize, usize)> {
+        let segment = self.insight.rename.as_ref()?.ranges[0].clone();
+        let selections = self.state.read(cx).selections();
+        let [(range, reversed)] = selections.as_slice() else {
+            return None;
+        };
+        let (anchor, head) = if *reversed {
+            (range.end, range.start)
+        } else {
+            (range.start, range.end)
+        };
+        let inside = |offset: usize| segment.start <= offset && offset <= segment.end;
+        (inside(anchor) && inside(head)).then_some((segment, anchor, head))
+    }
+
+    /// Home, End and the word moves inside the edited segment
+    /// (`TemplateLineStartEndHandler`): to its boundary, unless the caret
+    /// is there already, when the engine moves it out and the rename
+    /// finishes. Returns whether the move was made here.
+    pub(super) fn rename_move(
+        &mut self,
+        boundary: Boundary,
+        forward: bool,
+        select: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((segment, anchor, head)) = self.rename_selection(cx) else {
+            return false;
+        };
+        let text = self.state.read(cx).text().to_string();
+        let target = boundary_in(&text, &segment, head, boundary, forward);
+        if target == head {
+            return false;
+        }
+        let selection = if select {
+            (anchor.min(target)..anchor.max(target), target < anchor)
+        } else {
+            (target..target, false)
+        };
+        self.state
+            .update(cx, |state, cx| state.set_selections(vec![selection], cx));
+        true
+    }
+
+    /// Backspace, Delete and the word and line deletions inside the edited
+    /// segment: at its boundary they do nothing, and they never delete past
+    /// it. Returns whether the deletion was handled here.
+    pub(super) fn rename_delete(
+        &mut self,
+        boundary: Boundary,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((segment, anchor, head)) = self.rename_selection(cx) else {
+            return false;
+        };
+        if anchor != head {
+            return false; // the engine deletes the selection, inside the segment
+        }
+        let text = self.state.read(cx).text().to_string();
+        let target = boundary_in(&text, &segment, head, boundary, forward);
+        if target == head {
+            return true;
+        }
+        if matches!(boundary, Boundary::Char) {
+            return false; // the engine's own deletion stays inside
+        }
+        let range = head.min(target)..head.max(target);
+        self.state.update(cx, |state, cx| {
+            state.set_selections(vec![(range, false)], cx);
+            state.replace("", window, cx);
+        });
+        true
+    }
+
+    /// Select All selects the edited segment (`SelectAllHandler`).
+    pub(super) fn rename_select_all(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((segment, _, _)) = self.rename_selection(cx) else {
+            return false;
+        };
+        self.state.update(cx, |state, cx| {
+            state.set_selections(vec![(segment, false)], cx)
+        });
+        true
+    }
+
+    /// Undo (or Redo) while renaming in place steps through the names typed,
+    /// in every occurrence at once. Returns whether there was a step.
+    pub(super) fn rename_undo(
+        &mut self,
+        redo: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(rename) = self.insight.rename.as_mut() else {
+            return false;
+        };
+        let (from, to) = if redo {
+            (&mut rename.redo, &mut rename.undo)
+        } else {
+            (&mut rename.undo, &mut rename.redo)
+        };
+        let Some(name) = from.pop() else {
+            return true; // nothing typed yet: the text before stays
+        };
+        to.push(rename.typed.clone());
+        rename.replaying = Some(name.clone());
+        let segment = rename.ranges[0].clone();
+        self.state.update(cx, |state, cx| {
+            state.set_selections(vec![(segment, false)], cx);
+            state.replace(name, window, cx);
+        });
+        true
     }
 
     /// Moving the caret out of the name finishes the rename
@@ -587,6 +865,64 @@ impl FileEditor {
     }
 }
 
+/// The in-place rename's keys: moves and deletions stay inside the edited
+/// segment, Select All selects it, Redo steps through the names typed
+/// (Undo is `FileEditor::on_undo`'s).
+pub(super) fn rename_key_handlers(
+    this: Stateful<gpui_kit::Div>,
+    cx: &mut Context<FileEditor>,
+) -> Stateful<gpui_kit::Div> {
+    use Boundary::{Char, Line, Word};
+    macro_rules! moves {
+        ($this:expr, $($action:ty => ($boundary:expr, $forward:expr, $select:expr)),* $(,)?) => {
+            $this$(.capture_action(cx.listener(|this, _: &$action, _, cx| {
+                if this.rename_move($boundary, $forward, $select, cx) {
+                    cx.stop_propagation();
+                }
+            })))*
+        };
+    }
+    macro_rules! deletions {
+        ($this:expr, $($action:ty => ($boundary:expr, $forward:expr)),* $(,)?) => {
+            $this$(.capture_action(cx.listener(|this, _: &$action, window, cx| {
+                if this.rename_delete($boundary, $forward, window, cx) {
+                    cx.stop_propagation();
+                }
+            })))*
+        };
+    }
+    let this = moves!(this,
+        MoveHome => (Line, false, false),
+        MoveToStartOfLine => (Line, false, false),
+        MoveEnd => (Line, true, false),
+        MoveToEndOfLine => (Line, true, false),
+        SelectToStartOfLine => (Line, false, true),
+        SelectToEndOfLine => (Line, true, true),
+        MoveToPreviousWord => (Word, false, false),
+        MoveToNextWord => (Word, true, false),
+        SelectToPreviousWordStart => (Word, false, true),
+        SelectToNextWordEnd => (Word, true, true),
+    );
+    let this = deletions!(this,
+        Backspace => (Char, false),
+        Delete => (Char, true),
+        DeleteToPreviousWordStart => (Word, false),
+        DeleteToNextWordEnd => (Word, true),
+        DeleteToBeginningOfLine => (Line, false),
+        DeleteToEndOfLine => (Line, true),
+    );
+    this.capture_action(cx.listener(|this, _: &SelectAll, _, cx| {
+        if this.rename_select_all(cx) {
+            cx.stop_propagation();
+        }
+    }))
+    .capture_action(cx.listener(|this, _: &Redo, window, cx| {
+        if this.rename_undo(true, window, cx) {
+            cx.stop_propagation();
+        }
+    }))
+}
+
 /// Puts `original` back in `editor` by undoing the engine steps since
 /// (the typed name), falling back to an edit when the history does not
 /// reach it.
@@ -672,6 +1008,24 @@ mod tests {
         assert_eq!(range, 6..6);
         assert!(adjust(&mut range, &(6..6), 2));
         assert_eq!(range, 6..8);
+    }
+
+    #[test]
+    fn boundaries_stay_in_the_segment() {
+        let text = "x foo_bar y";
+        let segment = 2..9;
+        let at = |offset, boundary, forward| boundary_in(text, &segment, offset, boundary, forward);
+        assert_eq!(at(2, Boundary::Char, false), 2);
+        assert_eq!(at(9, Boundary::Char, true), 9);
+        assert_eq!(at(5, Boundary::Char, false), 4);
+        assert_eq!(at(5, Boundary::Word, false), 2);
+        assert_eq!(at(5, Boundary::Word, true), 9);
+        assert_eq!(at(5, Boundary::Line, false), 2);
+        assert_eq!(at(5, Boundary::Line, true), 9);
+        let text = "x ab cd y";
+        let segment = 2..7;
+        assert_eq!(boundary_in(text, &segment, 7, Boundary::Word, false), 5);
+        assert_eq!(boundary_in(text, &segment, 4, Boundary::Word, true), 7);
     }
 
     #[test]

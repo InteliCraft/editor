@@ -513,6 +513,13 @@ fn text(editor: &Entity<FileEditor>, cx: &mut TestAppContext) -> String {
     })
 }
 
+fn selections(
+    editor: &Entity<FileEditor>,
+    cx: &mut TestAppContext,
+) -> Vec<(std::ops::Range<usize>, bool)> {
+    editor.read_with(cx, |editor, cx| editor.editor_state().read(cx).selections())
+}
+
 fn focus(fixture: &Fixture, editor: &Entity<FileEditor>, cx: &mut TestAppContext) {
     let editor = editor.clone();
     cx.update_window(fixture.window, |_, window, cx| {
@@ -544,9 +551,20 @@ async fn in_place_rename_changes_both_files_and_one_undo_reverts_them(cx: &mut T
         "the name at the caret first, then its other occurrence"
     );
 
-    // Typing edits every occurrence in the file at once.
+    assert_eq!(
+        selections(&a, cx),
+        [(3..6, false)],
+        "only the name at the caret is selected"
+    );
+
+    // Typing in it edits every occurrence in the file.
     input(&fixture, "fresh", cx);
     assert_eq!(text(&a, cx), "fn fresh() {}\nfn main() { fresh(); }\n");
+    assert_eq!(
+        selections(&a, cx),
+        [(8..8, false)],
+        "one caret, in the name"
+    );
     assert_eq!(text(&b, cx), B, "other files wait for Enter");
 
     press(&fixture, "enter", cx);
@@ -615,6 +633,51 @@ async fn escape_puts_the_old_name_back(cx: &mut TestAppContext) {
         cx.update(|cx| cx.default_global::<editor::UndoJournal>().labels())
             .is_empty()
     );
+}
+
+#[gpui_kit::test]
+async fn in_place_rename_edits_only_the_name_at_the_caret(cx: &mut TestAppContext) {
+    let fixture = open(cx, "segment", &[("a.rs", A)], 4).await;
+    let a = fixture.editors[0].clone();
+    press(&fixture, "shift-f6", cx);
+
+    // Home and End stop at the name's ends; Backspace and Delete there
+    // delete nothing outside it.
+    press(&fixture, "home", cx);
+    assert_eq!(selections(&a, cx), [(3..3, false)]);
+    press(&fixture, "backspace", cx);
+    assert_eq!(text(&a, cx), A);
+    press(&fixture, "end", cx);
+    assert_eq!(selections(&a, cx), [(6..6, false)]);
+    press(&fixture, "delete", cx);
+    assert_eq!(text(&a, cx), A);
+    assert!(a.read_with(cx, |editor, _| editor.is_renaming_in_place()));
+
+    // Each change reaches the other occurrence, which has no caret.
+    press(&fixture, "backspace", cx);
+    assert_eq!(text(&a, cx), "fn ol() {}\nfn main() { ol(); }\n");
+    input(&fixture, "ive", cx);
+    assert_eq!(text(&a, cx), "fn olive() {}\nfn main() { olive(); }\n");
+    assert_eq!(selections(&a, cx), [(8..8, false)]);
+
+    // A word deletion stops at the name's start.
+    press(&fixture, "ctrl-backspace", cx);
+    assert_eq!(text(&a, cx), "fn () {}\nfn main() { (); }\n");
+    press(&fixture, "ctrl-backspace", cx);
+    assert_eq!(text(&a, cx), "fn () {}\nfn main() { (); }\n");
+    input(&fixture, "ab", cx);
+    assert_eq!(text(&a, cx), "fn ab() {}\nfn main() { ab(); }\n");
+
+    // Undo steps back through the names, in every occurrence.
+    press(&fixture, "ctrl-z", cx);
+    assert_eq!(text(&a, cx), "fn a() {}\nfn main() { a(); }\n");
+    assert!(a.read_with(cx, |editor, _| editor.is_renaming_in_place()));
+    press(&fixture, "ctrl-shift-z", cx);
+    assert_eq!(text(&a, cx), "fn ab() {}\nfn main() { ab(); }\n");
+
+    press(&fixture, "escape", cx);
+    assert!(!a.read_with(cx, |editor, _| editor.is_renaming_in_place()));
+    assert_eq!(text(&a, cx), A);
 }
 
 #[gpui_kit::test]
