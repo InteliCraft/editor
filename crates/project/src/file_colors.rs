@@ -2,7 +2,7 @@
 //! the scope's files in the Project view and behind their editor tabs, as
 //! Settings › File Colors sets them.
 
-use std::path::{Component, Path};
+use std::path::Path;
 
 use gpui_kit::{App, Global, Hsla};
 use ij_theme::ActiveIjTheme as _;
@@ -39,8 +39,11 @@ impl FileColorName {
 /// A scope a color applies to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileScope {
-    /// Test sources: under a `test`, `tests`, `__tests__` or `spec` folder,
-    /// or named `*_test.*`, `*.test.*`, `*.spec.*` or `test_*.py`.
+    /// Files under a test source root (IntelliJ's `TestsScope`).
+    ///
+    /// Nothing marks a test root yet ([`crate::FolderRole::Tests`]): IntelliJ
+    /// IDEA Community leaves a Cargo package's `tests` a plain folder, so
+    /// this scope is empty there, and here.
     Tests,
     /// Files outside the project.
     NonProject,
@@ -56,7 +59,7 @@ impl FileScope {
         let relative = root.and_then(|root| path.strip_prefix(root).ok());
         match self {
             Self::NonProject => root.is_some() && relative.is_none(),
-            Self::Tests => relative.is_some_and(is_test_path),
+            Self::Tests => false,
             Self::Pattern(pattern) => relative.is_some_and(|relative| {
                 let text = relative
                     .components()
@@ -73,26 +76,6 @@ impl FileScope {
             }),
         }
     }
-}
-
-fn is_test_path(relative: &Path) -> bool {
-    let folders = relative.parent().into_iter().flat_map(Path::components);
-    let in_test_folder = folders.into_iter().any(|part| {
-        matches!(part, Component::Normal(name)
-            if matches!(name.to_str(), Some("test" | "tests" | "__tests__" | "spec")))
-    });
-    let name = relative
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let stem = name.split('.').next().unwrap_or_default();
-    in_test_folder
-        || (relative.components().count() == 1
-            && matches!(name.as_str(), "test" | "tests" | "__tests__" | "spec"))
-        || stem.ends_with("_test")
-        || name.contains(".test.")
-        || name.contains(".spec.")
-        || (name.starts_with("test_") && name.ends_with(".py"))
 }
 
 /// `*` (no `/`), `**` (anything) and `?` matching of a whole path.
@@ -194,9 +177,7 @@ mod tests {
     fn scopes_match_tests_non_project_files_and_patterns() {
         let root = Path::new("/work/app");
         let at = |path: &str| Path::new(path).to_path_buf();
-        assert!(FileScope::Tests.contains(&at("/work/app/tests/it.rs"), Some(root)));
-        assert!(FileScope::Tests.contains(&at("/work/app/src/a.test.ts"), Some(root)));
-        assert!(!FileScope::Tests.contains(&at("/work/app/src/main.rs"), Some(root)));
+        assert!(!FileScope::Tests.contains(&at("/work/app/tests/it.rs"), Some(root)));
         assert!(FileScope::NonProject.contains(&at("/usr/lib/x.rs"), Some(root)));
         assert!(!FileScope::NonProject.contains(&at("/work/app/x.rs"), Some(root)));
         let docs = FileScope::Pattern("docs/**".into());

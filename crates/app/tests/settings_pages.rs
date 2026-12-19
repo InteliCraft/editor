@@ -245,9 +245,9 @@ async fn file_colors_paint_the_project_view_and_tabs(cx: &mut TestAppContext) {
                 .and_then(|node| node.background_color())
         })
     };
-    // The predefined Tests scope is green.
-    let green = cx.read(|cx| project::FileColorName::Green.color(cx));
-    assert_eq!(background(cx, &tests), Some(green));
+    // The predefined Tests scope is empty: a Cargo package's `tests` is no
+    // test root in IntelliJ IDEA Community.
+    assert_eq!(background(cx, &tests), None);
 
     apply(cx, |settings| {
         settings.file_colors.rules = vec![settings::FileColorRule::new(

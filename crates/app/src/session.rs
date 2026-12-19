@@ -809,7 +809,8 @@ fn code_view_tool_windows(
 }
 
 /// The Hierarchy tool window, on the right as in IntelliJ; it draws its
-/// own header.
+/// own header. IntelliJ registers it on the first hierarchy, so it has no
+/// stripe button until it opens.
 fn hierarchy_tool_window(
     hierarchy: &Entity<HierarchyView>,
     cx: &gpui_kit::App,
@@ -824,6 +825,7 @@ fn hierarchy_tool_window(
         move |_, _| content.clone().into(),
     )
     .own_header(true)
+    .stripe_button(false)
     .focus_target(focus)
 }
 
