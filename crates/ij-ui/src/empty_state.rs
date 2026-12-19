@@ -23,8 +23,16 @@ impl EmptyStateLine {
 
     /// Gray text (`StatusText.DEFAULT_ATTRIBUTES`).
     pub fn text(mut self, text: impl Into<SharedString>) -> Self {
-        self.fragments
-            .push(div().child(text.into()).into_any_element());
+        let text: SharedString = text.into();
+        // Labelled like the links, so tests and screen readers find it.
+        self.fragments.push(
+            div()
+                .id(SharedString::from(format!("empty-state-text-{text}")))
+                .test_support()
+                .aria_label(text.clone())
+                .child(text)
+                .into_any_element(),
+        );
         self
     }
 
