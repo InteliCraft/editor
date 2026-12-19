@@ -1,5 +1,5 @@
 //! UI integration tests of Settings › Plugins over a local fixture
-//! repository: the Marketplace and Installed tabs, installing, disabling,
+//! repository: the Installed and Marketplace sections, installing, disabling,
 //! uninstalling and the permission prompt.
 
 use actions::{KeymapLibrary, LINUX_DEFAULT_KEYMAP, install_keymap};
@@ -11,7 +11,7 @@ use gpui_kit::{
 use plugin_host::marketplace::{Marketplace, MarketplaceConfig, ProxySetting};
 use plugin_host::testing::{FixtureServer, IndexPlugin, index_json, package_zip, sha256_hex};
 use plugin_host::{PermissionGrant, PluginHostConfig, PluginManager, PluginStatus};
-use settings::{PluginsPage, PluginsTab, SettingsDialog, SettingsPage};
+use settings::{PluginSection, PluginsPage, SettingsDialog, SettingsPage};
 
 const PLACEHOLDER: &[u8] = b"not a component";
 
@@ -202,13 +202,10 @@ impl Harness {
 async fn the_marketplace_lists_by_stars_filters_and_installs(cx: &mut TestAppContext) {
     let harness = Harness::new(cx).await;
     let page = harness.page(cx);
-    assert_eq!(
-        page.read_with(cx, |page, _| page.tab()),
-        PluginsTab::Marketplace
-    );
     assert_eq!(harness.visible(cx), ["other", "runner", "hello"]);
     assert!(harness.exists("plugin-row-other", cx));
-    assert!(harness.exists("plugins-tab-installed", cx));
+    assert!(harness.exists("plugins-section-marketplace", cx));
+    assert!(!harness.exists("plugins-section-installed", cx));
 
     harness.search("/tag:lang", cx);
     assert_eq!(harness.visible(cx), ["runner"]);
@@ -222,7 +219,14 @@ async fn the_marketplace_lists_by_stars_filters_and_installs(cx: &mut TestAppCon
 
     harness.click("plugin-install-hello", cx);
     assert_eq!(harness.version("hello", cx).as_deref(), Some("2.0.0"));
-    assert!(harness.exists("plugin-installed-hello", cx));
+    // It moves to Installed, with its toggle.
+    assert_eq!(
+        page.read_with(cx, |page, cx| page
+            .section_ids(PluginSection::Installed, cx)),
+        ["hello"]
+    );
+    assert!(harness.exists("plugin-enabled-hello", cx));
+    assert!(!harness.exists("plugin-install-hello", cx));
 
     // The detail pane: README, capabilities, links, the unverified note.
     harness.click("plugin-row-other", cx);
@@ -243,7 +247,7 @@ async fn the_marketplace_lists_by_stars_filters_and_installs(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-async fn the_installed_tab_disables_updates_and_uninstalls(cx: &mut TestAppContext) {
+async fn the_installed_section_disables_updates_and_uninstalls(cx: &mut TestAppContext) {
     let harness = Harness::new(cx).await;
     let page = harness.page(cx);
     // An old version, so an update is offered.
@@ -257,12 +261,11 @@ async fn the_installed_tab_disables_updates_and_uninstalls(cx: &mut TestAppConte
     assert_eq!(harness.version("hello", cx).as_deref(), Some("1.0.0"));
     assert_eq!(cx.update(|cx| settings::update_count(cx)), 1);
 
-    harness.click("plugins-tab-installed", cx);
     assert_eq!(
-        page.read_with(cx, |page, _| page.tab()),
-        PluginsTab::Installed
+        page.read_with(cx, |page, cx| page
+            .section_ids(PluginSection::Installed, cx)),
+        ["hello"]
     );
-    assert_eq!(harness.visible(cx), ["hello"]);
     assert!(harness.exists("plugin-update-hello", cx));
     assert!(harness.exists("plugins-update-all-link", cx));
 
@@ -290,8 +293,12 @@ async fn the_installed_tab_disables_updates_and_uninstalls(cx: &mut TestAppConte
 
     harness.click("plugin-detail-uninstall", cx);
     assert_eq!(harness.version("hello", cx), None);
-    assert!(harness.visible(cx).is_empty());
-    assert!(harness.exists("plugins-list-status", cx));
+    assert!(
+        page.read_with(cx, |page, cx| page
+            .section_ids(PluginSection::Installed, cx))
+            .is_empty()
+    );
+    assert!(!harness.exists("plugins-section-installed", cx));
 }
 
 #[gpui_kit::test]

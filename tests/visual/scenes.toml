@@ -281,7 +281,8 @@ name = "find-in-files"
 size = "1280x800"
 themes = ["dark", "light"]
 
-# Settings › Plugins (milestone 4). No IntelliJ references yet; Phase C
+# Settings › Plugins (milestone 4): the unified page of IDEA 2026.3 (see
+# ij-look/plugins-marketplace-dark.png, compared by eye). Phase C
 # captures them. Offline: a fixed index, nothing runs.
 [[scene]]
 name = "plugins-marketplace"

@@ -1,7 +1,8 @@
-//! Settings › Plugins: IntelliJ's `PluginManagerConfigurable`. The banner
-//! carries the Marketplace and Installed tabs and the gear menu
-//! ([`PluginsHeader`]); the page is the searchable plugin list beside the
-//! selected plugin's details ([`PluginsPage`]).
+//! Settings › Plugins: IntelliJ 2026.3's unified Plugins page
+//! (`UnifiedPluginsPageView`). The banner carries the search field, its
+//! filter menu and the gear menu ([`PluginsHeader`]); the page is one list
+//! of collapsible sections, Installed then Marketplace, beside the selected
+//! plugin's details ([`PluginsPage`]).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -24,7 +25,6 @@ use ij_theme::{ActiveIjTheme as _, IjColor, ij_px, ij_px_f, ij_radius};
 use ij_ui::{ActionButton, CheckBox, LinkLabel, PushButton, SearchField};
 use plugin_host::marketplace::{
     Marketplace, MarketplaceIndex, MarketplacePlugin, MarketplaceVersion, Operation, SearchQuery,
-    SortBy,
 };
 use plugin_host::{PermissionGrant, PermissionRequest, PluginManager, PluginStatus};
 use semver::Version;
@@ -33,30 +33,37 @@ use crate::plugin_dialogs::{capability_lines, open_permission_dialog, open_repos
 use crate::plugins::slot;
 use crate::widgets::ui_font;
 
-/// The two tabs of the page.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum PluginsTab {
-    /// Plugins of the repository.
-    #[default]
-    Marketplace,
-    /// Plugins on this machine.
+/// A section of the plugin list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PluginSection {
+    /// The plugins on this machine: downloaded and in development.
     Installed,
+    /// The repository's plugins that are not installed.
+    Marketplace,
 }
 
-impl PluginsTab {
+impl PluginSection {
     fn title(self) -> &'static str {
         match self {
-            Self::Marketplace => "Marketplace",
             Self::Installed => "Installed",
+            Self::Marketplace => "Marketplace",
         }
     }
 
     fn id(self) -> &'static str {
         match self {
-            Self::Marketplace => "plugins-tab-marketplace",
-            Self::Installed => "plugins-tab-installed",
+            Self::Installed => "plugins-section-installed",
+            Self::Marketplace => "plugins-section-marketplace",
         }
     }
+}
+
+/// The detail pane's tabs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DetailTab {
+    #[default]
+    Overview,
+    WhatsNew,
 }
 
 /// What a list row's trailing control does.
@@ -79,13 +86,14 @@ struct Row {
     stars: Option<u64>,
     downloads: Option<u64>,
     version: Option<SharedString>,
+    vendor: Option<SharedString>,
     dimmed: bool,
     control: RowControl,
 }
 
 /// A titled group of rows.
 struct Section {
-    title: SharedString,
+    kind: PluginSection,
     rows: Vec<Row>,
     update_all: bool,
 }
@@ -94,7 +102,10 @@ struct Section {
 pub struct PluginsPage {
     manager: Entity<PluginManager>,
     marketplace: Option<Entity<Marketplace>>,
-    tab: PluginsTab,
+    /// The sections the user expanded or collapsed; the others follow
+    /// their default.
+    expanded: HashMap<PluginSection, bool>,
+    detail_tab: DetailTab,
     search: Entity<InputState>,
     selected: Option<SharedString>,
     versions: Option<Entity<SelectState<Vec<SharedString>>>>,
@@ -113,7 +124,7 @@ impl PluginsPage {
     /// none is registered.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Option<Self> {
         let slot = slot(cx)?;
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Type / to see options"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search all plugins"));
         let mut subscriptions = vec![
             cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
                 if let InputEvent::Change = event {
@@ -132,15 +143,11 @@ impl PluginsPage {
                 marketplace.update(cx, |marketplace, cx| marketplace.refresh(cx));
             }
         }
-        let tab = if slot.marketplace.is_some() {
-            PluginsTab::Marketplace
-        } else {
-            PluginsTab::Installed
-        };
         Some(Self {
             manager: slot.manager,
             marketplace: slot.marketplace,
-            tab,
+            expanded: HashMap::new(),
+            detail_tab: DetailTab::default(),
             search,
             selected: None,
             versions: None,
@@ -155,18 +162,19 @@ impl PluginsPage {
         })
     }
 
-    /// The tab shown.
-    pub fn tab(&self) -> PluginsTab {
-        self.tab
+    /// Whether `section` shows all its rows; a collapsed one shows the
+    /// first few. Installed starts collapsed, Marketplace expanded.
+    pub fn is_expanded(&self, section: PluginSection) -> bool {
+        self.expanded
+            .get(&section)
+            .copied()
+            .unwrap_or(section == PluginSection::Marketplace)
     }
 
-    /// Shows `tab`.
-    pub fn select_tab(&mut self, tab: PluginsTab, cx: &mut Context<Self>) {
-        if self.tab != tab {
-            self.tab = tab;
-            self.list_scroll.set_offset(Default::default());
-            cx.notify();
-        }
+    /// Expands or collapses `section` (Show more / Show less).
+    pub fn set_expanded(&mut self, section: PluginSection, expanded: bool, cx: &mut Context<Self>) {
+        self.expanded.insert(section, expanded);
+        cx.notify();
     }
 
     /// The search field.
@@ -184,16 +192,27 @@ impl PluginsPage {
         if self.selected.as_ref() != Some(&id) {
             self.selected = Some(id);
             self.show_prereleases = false;
+            self.detail_tab = DetailTab::Overview;
             self.detail_scroll.set_offset(Default::default());
             self.rebuild_versions(window, cx);
         }
         cx.notify();
     }
 
-    /// The ids the list shows, top to bottom.
+    /// The ids the list shows, top to bottom, collapsed sections
+    /// included in full.
     pub fn visible_ids(&self, cx: &App) -> Vec<SharedString> {
         self.sections(cx)
             .into_iter()
+            .flat_map(|section| section.rows.into_iter().map(|row| row.id))
+            .collect()
+    }
+
+    /// The ids of `section`, top to bottom.
+    pub fn section_ids(&self, section: PluginSection, cx: &App) -> Vec<SharedString> {
+        self.sections(cx)
+            .into_iter()
+            .filter(|candidate| candidate.kind == section)
             .flat_map(|section| section.rows.into_iter().map(|row| row.id))
             .collect()
     }
@@ -294,22 +313,27 @@ impl PluginsPage {
         }
     }
 
+    /// The sections with rows, in the page's order.
     fn sections(&self, cx: &App) -> Vec<Section> {
         let query = self.query(cx);
-        match self.tab {
-            PluginsTab::Marketplace => self.marketplace_sections(&query, cx),
-            PluginsTab::Installed => self.installed_sections(&query, cx),
-        }
+        [
+            self.installed_section(&query, cx),
+            self.marketplace_section(&query, cx),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|section| !section.rows.is_empty())
+        .collect()
     }
 
-    fn marketplace_sections(&self, query: &SearchQuery, cx: &App) -> Vec<Section> {
-        let Some(index) = self.index(cx) else {
-            return Vec::new();
-        };
+    fn marketplace_section(&self, query: &SearchQuery, cx: &App) -> Option<Section> {
+        let index = self.index(cx)?;
         let manager = self.manager.read(cx);
         let rows: Vec<Row> = index
             .search(query)
             .into_iter()
+            // Installed plugins are listed once, under Installed.
+            .filter(|plugin| manager.plugin(plugin.id()).is_none())
             .map(|plugin| {
                 let installed = manager.plugin(plugin.id());
                 let control = match (self.operation(plugin.id(), cx), installed) {
@@ -330,34 +354,26 @@ impl PluginsPage {
                     stars: Some(plugin.stars()),
                     downloads: Some(plugin.downloads()),
                     version: None,
+                    vendor: plugin
+                        .repo()
+                        .split_once('/')
+                        .map(|(owner, _)| SharedString::from(owner.to_owned())),
                     dimmed: false,
                     control,
                 }
             })
             .collect();
-        let searching = !query.text().is_empty() || !query.tags().is_empty();
-        let title: SharedString = if searching {
-            format!("Search Results ({})", rows.len()).into()
-        } else {
-            match query.sort_by() {
-                SortBy::Stars => "Top Rated".into(),
-                SortBy::Downloads => "Top Downloads".into(),
-                SortBy::Name => "All Plugins".into(),
-                SortBy::Updated => "New and Updated".into(),
-            }
-        };
-        vec![Section {
-            title,
+        Some(Section {
+            kind: PluginSection::Marketplace,
             rows,
             update_all: false,
-        }]
+        })
     }
 
-    fn installed_sections(&self, query: &SearchQuery, cx: &App) -> Vec<Section> {
+    fn installed_section(&self, query: &SearchQuery, cx: &App) -> Option<Section> {
         let manager = self.manager.read(cx);
         let index = self.index(cx);
-        let mut downloaded = Vec::new();
-        let mut development = Vec::new();
+        let mut rows = Vec::new();
         let mut updates = 0;
         for info in manager.plugins() {
             let manifest = info.manifest();
@@ -380,38 +396,23 @@ impl PluginsPage {
                 None => RowControl::Enabled(manager.is_enabled_by_user(info.id())),
             };
             updates += usize::from(has_update);
-            let row = Row {
+            rows.push(Row {
                 id: info.id().to_owned().into(),
                 name: manifest.name().to_owned().into(),
                 verified: entry.as_ref().is_some_and(MarketplacePlugin::is_verified),
                 stars: None,
                 downloads: None,
                 version: Some(manifest.version().to_string().into()),
+                vendor: None,
                 dimmed: !manager.is_enabled_by_user(info.id()),
                 control,
-            };
-            if manager.is_installed(info.id()) {
-                downloaded.push(row);
-            } else {
-                development.push(row);
-            }
-        }
-        let mut sections = Vec::new();
-        if !downloaded.is_empty() {
-            sections.push(Section {
-                title: format!("Downloaded ({})", downloaded.len()).into(),
-                rows: downloaded,
-                update_all: updates > 0,
             });
         }
-        if !development.is_empty() {
-            sections.push(Section {
-                title: format!("Development ({})", development.len()).into(),
-                rows: development,
-                update_all: false,
-            });
-        }
-        sections
+        Some(Section {
+            kind: PluginSection::Installed,
+            rows,
+            update_all: updates > 0,
+        })
     }
 
     fn rebuild_versions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -509,100 +510,143 @@ impl PluginsPage {
         let text = *cx.ij_tokens().text();
         let sections = self.sections(cx);
         let marketplace = self.marketplace.as_ref().map(|m| m.read(cx));
-        let status: Option<(SharedString, IjColor)> = match (self.tab, marketplace) {
-            (PluginsTab::Marketplace, None) => Some((
-                "The marketplace is not available".into(),
-                text.info_foreground(),
-            )),
-            (PluginsTab::Marketplace, Some(marketplace)) if marketplace.index().is_none() => {
-                match marketplace.load_error() {
-                    Some(error) => Some((error.clone(), text.error_foreground())),
-                    None => Some(("Loading plugins…".into(), text.info_foreground())),
-                }
-            }
-            _ if sections.iter().all(|section| section.rows.is_empty()) => Some((
-                match self.tab {
-                    PluginsTab::Marketplace => "Nothing found".into(),
-                    PluginsTab::Installed => "No plugins installed".into(),
-                },
-                text.info_foreground(),
-            )),
-            _ => None,
+        // Marketplace's own state shows where its section would be.
+        let marketplace_status: Option<(SharedString, IjColor)> = match marketplace {
+            None => None,
+            Some(marketplace) if marketplace.index().is_none() => match marketplace.load_error() {
+                Some(error) => Some((error.clone(), text.error_foreground())),
+                None => Some(("Loading plugins…".into(), text.info_foreground())),
+            },
+            Some(_) => None,
         };
-        let insets = settings.search_insets();
+        let status = marketplace_status.or_else(|| {
+            sections.is_empty().then(|| {
+                let message =
+                    if self.query(cx).text().is_empty() && self.query(cx).tags().is_empty() {
+                        "No plugins installed"
+                    } else {
+                        "Nothing found"
+                    };
+                (message.into(), text.info_foreground())
+            })
+        });
+        let count = sections.len();
+        div()
+            .id("plugins-list")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.list_scroll)
+            .children(sections.into_iter().enumerate().map(|(ix, section)| {
+                let last = ix + 1 == count;
+                self.render_section(section, last, cx)
+            }))
+            .when_some(status, |this, (message, color)| {
+                this.child(
+                    div()
+                        .id("plugins-list-status")
+                        .test_support()
+                        .flex()
+                        .justify_center()
+                        .p(ij_px(settings.group_gap(), cx))
+                        .text_color(color)
+                        .child(message),
+                )
+            })
+            .child(div().h(ij_px(plugins.section_gap(), cx)))
+            .into_any_element()
+    }
+
+    /// A section: its header (title, count, Update All, Show more / Show
+    /// less), its rows, and the line to the next section.
+    fn render_section(&self, section: Section, last: bool, cx: &mut Context<Self>) -> AnyElement {
+        let plugins = *cx.ij_tokens().plugins();
+        let insets = plugins.section_header_insets();
+        let kind = section.kind;
+        let total = section.rows.len();
+        let limit = plugins.collapsed_limit().max(0) as usize;
+        let expanded = self.is_expanded(kind);
+        let can_expand = total > limit;
+        let shown = if expanded || !can_expand {
+            total
+        } else {
+            limit
+        };
+        let toggle = can_expand.then(|| {
+            div()
+                .id(SharedString::from(format!("{}-toggle", kind.id())))
+                .test_support()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(ij_px(plugins.list_line_gap(), cx))
+                .text_color(plugins.section_header_foreground())
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.set_expanded(kind, !expanded, cx)))
+                .child(if expanded { "Show less" } else { "Show more" })
+                .child(IjIcon::new(if expanded {
+                    icons::general::CHEVRON_UP
+                } else {
+                    icons::general::CHEVRON_DOWN
+                }))
+        });
+        let header = div()
+            .id(kind.id())
+            .test_support()
+            .flex()
+            .flex_row()
+            .items_center()
+            .h(ij_px(plugins.section_header_height(), cx))
+            .pt(ij_px(insets.top, cx))
+            .pb(ij_px(insets.bottom, cx))
+            .pl(ij_px(insets.left, cx))
+            .pr(ij_px(insets.right, cx))
+            .gap(ij_px(plugins.section_header_text_gap(), cx))
+            .whitespace_nowrap()
+            .child(kind.title())
+            .child(
+                div()
+                    .flex_1()
+                    .text_color(plugins.section_header_foreground())
+                    .child(SharedString::from(total.to_string())),
+            )
+            .when(section.update_all, |this| {
+                this.child(
+                    LinkLabel::new("plugins-update-all-link", "Update All")
+                        .on_click(cx.listener(|this, _, _, cx| this.update_all(cx))),
+                )
+            })
+            .children(toggle);
         div()
             .flex()
             .flex_col()
-            .size_full()
+            .child(header)
             .child(
                 div()
-                    .flex_none()
-                    .pt(ij_px(insets.top, cx))
-                    .pb(ij_px(insets.bottom, cx))
-                    .pl(ij_px(insets.left, cx))
-                    .pr(ij_px(insets.right, cx))
-                    .border_b(ij_px_f(1., cx))
-                    .border_color(settings.divider_color())
-                    .child(
-                        div()
-                            .h(ij_px(settings.search_field_height(), cx))
-                            .child(SearchField::new(&self.search)),
-                    ),
-            )
-            .child(
-                div()
-                    .id("plugins-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.list_scroll)
-                    .when_some(status, |this, (message, color)| {
-                        this.child(
-                            div()
-                                .id("plugins-list-status")
-                                .test_support()
-                                .flex()
-                                .justify_center()
-                                .p(ij_px(settings.group_gap(), cx))
-                                .text_color(color)
-                                .child(message),
-                        )
-                    })
+                    .flex()
+                    .flex_col()
+                    .gap(ij_px(plugins.row_gap(), cx))
                     .children(
-                        sections
+                        section
+                            .rows
                             .into_iter()
-                            .filter(|s| !s.rows.is_empty())
-                            .map(|section| {
-                                let header = div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .h(ij_px(plugins.section_header_height(), cx))
-                                    .px(ij_px(plugins.list_row_insets().left, cx))
-                                    .bg(plugins.section_header_background())
-                                    .text_color(plugins.section_header_foreground())
-                                    .child(div().flex_1().child(section.title.clone()))
-                                    .when(section.update_all, |this| {
-                                        this.child(
-                                            LinkLabel::new("plugins-update-all-link", "Update All")
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.update_all(cx)
-                                                })),
-                                        )
-                                    });
-                                div().flex().flex_col().child(header).children(
-                                    section.rows.into_iter().map(|row| self.render_row(row, cx)),
-                                )
-                            }),
+                            .take(shown)
+                            .map(|row| self.render_row(row, cx)),
                     ),
             )
+            .when(!last, |this| {
+                this.child(
+                    div()
+                        .mt(ij_px(plugins.section_gap(), cx))
+                        .h(ij_px_f(1., cx))
+                        .bg(plugins.divider_color()),
+                )
+            })
             .into_any_element()
     }
 
     fn render_row(&self, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let plugins = *cx.ij_tokens().plugins();
         let text = *cx.ij_tokens().text();
-        let insets = plugins.list_row_insets();
         let selected = self.selected.as_ref() == Some(&row.id);
         let id = row.id.clone();
         let select_id = id.clone();
@@ -612,53 +656,61 @@ impl PluginsPage {
             text.foreground()
         };
         div()
-            .id(ElementId::from(SharedString::from(format!(
-                "plugin-row-{id}"
-            ))))
-            .test_support()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(ij_px(plugins.list_row_gap(), cx))
-            .pt(ij_px(insets.top, cx))
-            .pb(ij_px(insets.bottom, cx))
-            .pl(ij_px(insets.left, cx))
-            .pr(ij_px(insets.right, cx))
-            .when(selected, |this| this.bg(plugins.selection_background()))
-            .when(!selected, |this| {
-                this.hover(|style| style.bg(plugins.hover_background()))
-            })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.select_plugin(select_id.clone(), window, cx);
-            }))
-            .child(self.logo(&id, plugins.list_icon_size(), row.dimmed, cx))
+            .px(ij_px(plugins.row_inset(), cx))
             .child(
                 div()
+                    .id(ElementId::from(SharedString::from(format!(
+                        "plugin-row-{id}"
+                    ))))
+                    .test_support()
                     .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(ij_px(plugins.list_line_gap(), cx))
+                    .flex_row()
+                    .items_center()
+                    .h(ij_px(plugins.row_height(), cx))
+                    .px(ij_px(plugins.row_padding(), cx))
+                    .gap(ij_px(plugins.row_icon_gap(), cx))
+                    .rounded(ij_radius(plugins.row_arc(), cx))
+                    .when(selected, |this| this.bg(plugins.selection_background()))
+                    .when(!selected, |this| {
+                        this.hover(|style| style.bg(plugins.hover_background()))
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_plugin(select_id.clone(), window, cx);
+                    }))
+                    .child(self.logo(&id, plugins.list_icon_size(), row.dimmed, cx))
                     .child(
                         div()
                             .flex()
-                            .flex_row()
-                            .items_center()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
                             .gap(ij_px(plugins.list_line_gap(), cx))
                             .child(
                                 div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .text_color(name_color)
-                                    .child(row.name.clone()),
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(ij_px(plugins.list_line_gap(), cx))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .text_color(name_color)
+                                            .child(row.name.clone()),
+                                    )
+                                    .when(row.verified, |this| this.child(verified_badge(cx))),
                             )
-                            .when(row.verified, |this| this.child(verified_badge(cx))),
+                            .child(meta_line(
+                                row.stars,
+                                row.downloads,
+                                row.version.clone().or(row.vendor.clone()),
+                                cx,
+                            )),
                     )
-                    .child(meta_line(row.stars, row.downloads, row.version.clone(), cx)),
+                    .child(self.render_control(&id, row.control, cx)),
             )
-            .child(self.render_control(&id, row.control, cx))
             .into_any_element()
     }
 
@@ -671,9 +723,15 @@ impl PluginsPage {
         let text = *cx.ij_tokens().text();
         let target = id.clone();
         match control {
-            RowControl::Install => PluginButton::install(format!("plugin-install-{id}"))
-                .on_click(cx.listener(move |this, _, _, cx| this.install(&target, cx)))
-                .into_any_element(),
+            RowControl::Install => PushButton::new(
+                ElementId::from(SharedString::from(format!("plugin-install-{id}"))),
+                "Install",
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.install(&target, cx)
+            }))
+            .into_any_element(),
             RowControl::Update => PluginButton::update(format!("plugin-update-{id}"))
                 .on_click(cx.listener(move |this, _, _, cx| this.install(&target, cx)))
                 .into_any_element(),
@@ -688,15 +746,14 @@ impl PluginsPage {
                 .text_color(text.info_foreground())
                 .child(label)
                 .into_any_element(),
-            RowControl::Enabled(enabled) => CheckBox::new(ElementId::from(SharedString::from(
-                format!("plugin-enabled-{id}"),
-            )))
-            .checked(enabled)
+            RowControl::Enabled(enabled) => Toggle::new(
+                ElementId::from(SharedString::from(format!("plugin-enabled-{id}"))),
+                enabled,
+            )
             .on_click({
                 let view = cx.entity().downgrade();
-                move |checked, _, cx| {
-                    let checked = *checked;
-                    view.update(cx, |this, cx| this.set_enabled(&target, checked, cx))
+                move |_, _, cx| {
+                    view.update(cx, |this, cx| this.set_enabled(&target, !enabled, cx))
                         .ok();
                 }
             })
@@ -750,7 +807,6 @@ impl PluginsPage {
                 PluginStatus::Failed(message) => Some(message.clone()),
                 _ => None,
             });
-        let dimmed = info.is_some() && !manager.is_enabled_by_user(&id);
 
         // Install / Update for the chosen version.
         let install_button: Option<AnyElement> = match (&chosen, &installed_version, operation) {
@@ -766,7 +822,7 @@ impl PluginsPage {
             (Some(_), None, None) => {
                 let target = id.clone();
                 Some(
-                    PluginButton::install("plugin-detail-install")
+                    PushButton::new("plugin-detail-install", "Install")
                         .on_click(cx.listener(move |this, _, _, cx| this.install(&target, cx)))
                         .into_any_element(),
                 )
@@ -790,160 +846,213 @@ impl PluginsPage {
             _ => None,
         };
 
-        let header = div()
+        let enabled = manager.is_enabled_by_user(&id);
+        let toggle_target = id.clone();
+        let remove = id.clone();
+        let version_text: Option<SharedString> = installed_version
+            .as_ref()
+            .map(|version| version.to_string().into())
+            .or_else(|| {
+                chosen
+                    .as_ref()
+                    .map(|version| version.version().to_string().into())
+            });
+        // Install, Update, Disable / Enable and Uninstall, then the version:
+        // a selector for a repository plugin, else its text.
+        let buttons = div()
             .flex()
             .flex_row()
-            .gap(ij_px(plugins.list_row_gap() * 2, cx))
-            .child(self.logo(&id, plugins.detail_icon_size(), dimmed, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(ij_px(settings.row_gap(), cx))
-                    .when_some(
-                        entry.as_ref().filter(|entry| !entry.tags().is_empty()),
-                        |this, entry| this.child(tag_row(entry.tags(), cx)),
+            .flex_wrap()
+            .items_center()
+            .gap(ij_px(settings.button_gap(), cx))
+            .children(install_button)
+            .when(info.is_some(), |this| {
+                this.child(
+                    PushButton::new(
+                        "plugin-detail-enable",
+                        if enabled { "Disable" } else { "Enable" },
                     )
+                    .disabled(operation.is_some())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_enabled(&toggle_target, !enabled, cx)
+                    })),
+                )
+                .when(installed_here, |this| {
+                    this.child(
+                        PushButton::new("plugin-detail-uninstall", "Uninstall")
+                            .disabled(operation.is_some())
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.uninstall(&remove, cx)),
+                            ),
+                    )
+                })
+            })
+            .map(|this| match self.versions.clone() {
+                Some(versions) => this
                     .child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(ij_px(plugins.list_line_gap() * 2, cx))
+                            .flex_none()
+                            .ml(ij_px(
+                                plugins.detail_version_gap() - settings.button_gap(),
+                                cx,
+                            ))
+                            .w(ij_px(plugins.version_combo_width(), cx))
                             .child(
-                                div()
-                                    .id("plugin-detail-name")
-                                    .test_support()
-                                    .text_size(ui_font(plugins.detail_name_font_delta(), cx))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(name.clone()),
-                            )
-                            .when(
-                                entry.as_ref().is_some_and(MarketplacePlugin::is_verified),
-                                |this| this.child(verified_badge(cx)),
+                                Select::new(&versions)
+                                    .id("plugin-detail-version")
+                                    .h(ij_px(settings.combo_height(), cx))
+                                    .text_size(ui_font(0, cx)),
                             ),
                     )
                     .child(
+                        CheckBox::new("plugin-detail-prereleases")
+                            .label("Pre-releases")
+                            .checked(self.show_prereleases)
+                            .on_click({
+                                let view = cx.entity().downgrade();
+                                move |checked, window, cx| {
+                                    let checked = *checked;
+                                    view.update(cx, |this, cx| {
+                                        this.set_show_prereleases(checked, window, cx)
+                                    })
+                                    .ok();
+                                }
+                            }),
+                    ),
+                None => this.when_some(version_text.clone(), |this, version| {
+                    this.child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(ij_px(settings.button_gap(), cx))
-                            .when_some(self.versions.clone(), |this, versions| {
-                                this.child(
-                                    div()
-                                        .flex_none()
-                                        .w(ij_px(plugins.version_combo_width(), cx))
-                                        .child(
-                                            Select::new(&versions)
-                                                .id("plugin-detail-version")
-                                                .h(ij_px(settings.combo_height(), cx))
-                                                .text_size(ui_font(0, cx)),
-                                        ),
-                                )
-                                .child(
-                                    CheckBox::new("plugin-detail-prereleases")
-                                        .label("Pre-releases")
-                                        .checked(self.show_prereleases)
-                                        .on_click({
-                                            let view = cx.entity().downgrade();
-                                            move |checked, window, cx| {
-                                                let checked = *checked;
-                                                view.update(cx, |this, cx| {
-                                                    this.set_show_prereleases(checked, window, cx)
-                                                })
-                                                .ok();
-                                            }
-                                        }),
-                                )
-                            })
-                            .children(install_button)
-                            .when(info.is_some(), |this| {
-                                let enabled = manager.is_enabled_by_user(&id);
-                                let toggle = id.clone();
-                                let remove = id.clone();
-                                this.child(
-                                    PushButton::new(
-                                        "plugin-detail-enable",
-                                        if enabled { "Disable" } else { "Enable" },
-                                    )
-                                    .disabled(operation.is_some())
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.set_enabled(&toggle, !enabled, cx)
-                                        },
-                                    )),
-                                )
-                                .when(installed_here, |this| {
-                                    this.child(
-                                        PushButton::new("plugin-detail-uninstall", "Uninstall")
-                                            .disabled(operation.is_some())
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.uninstall(&remove, cx)
-                                            })),
-                                    )
-                                })
-                            }),
+                            .id("plugin-detail-version-text")
+                            .test_support()
+                            .ml(ij_px(
+                                plugins.detail_version_gap() - settings.button_gap(),
+                                cx,
+                            ))
+                            .child(version),
                     )
-                    .child(meta_line(
-                        entry.as_ref().map(MarketplacePlugin::stars),
-                        entry.as_ref().map(MarketplacePlugin::downloads),
-                        installed_version
-                            .as_ref()
-                            .map(|version| SharedString::from(format!("Installed {version}")))
-                            .or_else(|| {
-                                chosen
-                                    .as_ref()
-                                    .map(|version| version.version().to_string().into())
-                            }),
-                        cx,
-                    ))
-                    .when_some(error, |this, error| {
-                        this.child(
-                            div()
-                                .id("plugin-detail-error")
-                                .test_support()
-                                .text_color(text.error_foreground())
-                                .child(error),
-                        )
-                    })
+                }),
+            });
+
+        let header = div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(ij_px(plugins.list_line_gap() * 2, cx))
+                    .child(
+                        div()
+                            .id("plugin-detail-name")
+                            .test_support()
+                            .text_size(ui_font(plugins.detail_name_font_delta(), cx))
+                            .child(name.clone()),
+                    )
                     .when(
-                        chosen
-                            .as_ref()
-                            .is_some_and(|version| !version.is_attested()),
-                        |this| {
-                            this.child(warning_line(
-                            "plugin-detail-unverified",
-                            "Unverified build: GitHub has no build attestation for this release",
-                            cx,
-                        ))
-                        },
+                        entry.as_ref().is_some_and(MarketplacePlugin::is_verified),
+                        |this| this.child(verified_badge(cx)),
+                    ),
+            )
+            .when_some(
+                entry.as_ref().map(MarketplacePlugin::homepage),
+                |this, url| {
+                    this.child(
+                        div().mt(ij_px(plugins.detail_name_gap(), cx)).child(
+                            LinkLabel::new("plugin-detail-homepage", "Plugin homepage")
+                                .external(true)
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                        ),
                     )
-                    .when(needs_permission || denied, |this| {
-                        let message = if denied {
-                            "Not allowed to run programs."
-                        } else {
-                            "Runs without permission to start programs until you allow it."
-                        };
-                        this.child(self.permission_line(&id, message, cx))
-                    }),
-            );
+                },
+            )
+            .child(div().mt(ij_px(plugins.detail_row_gap(), cx)).child(buttons))
+            .when_some(error, |this, error| {
+                this.child(
+                    div()
+                        .id("plugin-detail-error")
+                        .test_support()
+                        .mt(ij_px(settings.row_gap(), cx))
+                        .text_color(text.error_foreground())
+                        .child(error),
+                )
+            })
+            .when(
+                chosen
+                    .as_ref()
+                    .is_some_and(|version| !version.is_attested()),
+                |this| {
+                    this.child(div().mt(ij_px(settings.row_gap(), cx)).child(warning_line(
+                        "plugin-detail-unverified",
+                        "Unverified build: GitHub has no build attestation for this release",
+                        cx,
+                    )))
+                },
+            )
+            .when(needs_permission || denied, |this| {
+                let message = if denied {
+                    "Not allowed to run programs."
+                } else {
+                    "Runs without permission to start programs until you allow it."
+                };
+                this.child(
+                    div()
+                        .mt(ij_px(settings.row_gap(), cx))
+                        .child(self.permission_line(&id, message, cx)),
+                )
+            });
+
+        let tab = self.detail_tab;
+        let tab_button = |which: DetailTab, id: &'static str, label: &'static str| {
+            let selected = tab == which;
+            div()
+                .id(id)
+                .test_support()
+                .flex()
+                .items_center()
+                .h(ij_px(plugins.detail_tab_height(), cx))
+                .px(ij_px(plugins.detail_tab_padding(), cx))
+                .rounded(ij_radius(plugins.detail_tab_arc(), cx))
+                .border(ij_px_f(1., cx))
+                .map(|this| {
+                    if selected {
+                        this.bg(plugins.detail_tab_background())
+                            .border_color(plugins.detail_tab_border_color())
+                            .text_color(text.foreground())
+                    } else {
+                        this.border_color(IjColor::TRANSPARENT)
+                            .text_color(text.foreground())
+                    }
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.detail_tab = which;
+                    cx.notify();
+                }))
+                .child(label)
+        };
+        let tabs = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .mt(ij_px(plugins.detail_row_gap(), cx))
+            .child(tab_button(
+                DetailTab::Overview,
+                "plugin-detail-overview",
+                "Overview",
+            ))
+            .child(tab_button(
+                DetailTab::WhatsNew,
+                "plugin-detail-whats-new",
+                "What's New",
+            ));
 
         let links = entry.as_ref().map(|entry| {
-            let repo = entry.homepage();
             let issues = entry.issues_url();
             let star = entry.repo_url();
             div()
                 .flex()
                 .flex_row()
                 .gap(ij_px(plugins.meta_gap() * 2, cx))
-                .child(
-                    LinkLabel::new("plugin-detail-repo", "Repository")
-                        .on_click(move |_, _, cx| cx.open_url(&repo)),
-                )
                 .child(
                     LinkLabel::new("plugin-detail-issues", "Issues")
                         .on_click(move |_, _, cx| cx.open_url(&issues)),
@@ -977,6 +1086,102 @@ impl PluginsPage {
         let paragraph_gap =
             gpui_kit::rems(ij_px(settings.row_gap(), cx).as_f32() / window.rem_size().as_f32());
 
+        let overview = div()
+            .flex()
+            .flex_col()
+            .gap(ij_px(settings.row_gap() * 2, cx))
+            .when(entry.is_some(), |this| {
+                this.child(meta_line(
+                    entry.as_ref().map(MarketplacePlugin::stars),
+                    entry.as_ref().map(MarketplacePlugin::downloads),
+                    None,
+                    cx,
+                ))
+            })
+            .when_some(
+                entry.as_ref().filter(|entry| !entry.tags().is_empty()),
+                |this, entry| this.child(tag_row(entry.tags(), cx)),
+            )
+            .when_some(readme, |this, readme| {
+                this.child(
+                    TextView::markdown(SharedString::from(format!("plugin-readme-{id}")), readme)
+                        .style(TextViewStyle::default().paragraph_gap(paragraph_gap))
+                        // README images could come from anywhere; plugins
+                        // reach the network only through the allowed hosts.
+                        .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
+                        .selectable(true),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(ij_px(settings.row_gap(), cx))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Capabilities"),
+                    )
+                    .child(
+                        div()
+                            .id("plugin-detail-capabilities")
+                            .test_support()
+                            .flex()
+                            .flex_col()
+                            .text_color(text.info_foreground())
+                            .when(capabilities.is_empty(), |this| {
+                                this.child("No access beyond its own package")
+                            })
+                            .children(capabilities.into_iter().map(|line| {
+                                div().child(SharedString::from(format!("\u{2022} {line}")))
+                            })),
+                    ),
+            )
+            .children(links);
+
+        // What's New: the releases, newest first, with their dates.
+        let whats_new = div()
+            .id("plugin-detail-releases")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap(ij_px(settings.row_gap(), cx))
+            .children(
+                entry
+                    .iter()
+                    .flat_map(|entry| entry.versions().iter())
+                    .map(|version| {
+                        let date = version
+                            .published()
+                            .and_then(|published| published.get(..10))
+                            .map(str::to_owned);
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(ij_px(plugins.meta_gap(), cx))
+                            .child(SharedString::from(version.version().to_string()))
+                            .when_some(date, |this, date| {
+                                this.child(
+                                    div()
+                                        .text_color(text.info_foreground())
+                                        .child(SharedString::from(date)),
+                                )
+                            })
+                            .when(version.is_prerelease(), |this| {
+                                this.child(
+                                    div()
+                                        .text_color(text.info_foreground())
+                                        .child("Pre-release"),
+                                )
+                            })
+                    }),
+            )
+            .when(entry.is_none(), |this| {
+                this.text_color(text.info_foreground())
+                    .child("No release history for a plugin outside the repository")
+            });
+
+        let insets = plugins.detail_insets();
         div()
             .id("plugins-detail")
             .test_support()
@@ -985,54 +1190,28 @@ impl PluginsPage {
             .track_scroll(&self.detail_scroll)
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(ij_px(settings.row_gap() * 2, cx))
-                    .pt(ij_px(plugins.detail_insets().top, cx))
-                    .pb(ij_px(settings.group_gap(), cx))
-                    .pl(ij_px(plugins.detail_insets().left, cx))
-                    .pr(ij_px(plugins.detail_insets().right, cx))
+                    .pt(ij_px(insets.top, cx))
+                    .pl(ij_px(insets.left, cx))
+                    .pr(ij_px(insets.right, cx))
                     .child(header)
-                    .children(links)
-                    .child(div().h(ij_px_f(1., cx)).bg(settings.divider_color()))
-                    .when_some(readme, |this, readme| {
-                        this.child(
-                            TextView::markdown(
-                                SharedString::from(format!("plugin-readme-{id}")),
-                                readme,
-                            )
-                            .style(TextViewStyle::default().paragraph_gap(paragraph_gap))
-                            // README images could come from anywhere; plugins
-                            // reach the network only through the allowed hosts.
-                            .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
-                            .selectable(true),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(ij_px(settings.row_gap(), cx))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Capabilities"),
-                            )
-                            .child(
-                                div()
-                                    .id("plugin-detail-capabilities")
-                                    .test_support()
-                                    .flex()
-                                    .flex_col()
-                                    .text_color(text.info_foreground())
-                                    .when(capabilities.is_empty(), |this| {
-                                        this.child("No access beyond its own package")
-                                    })
-                                    .children(capabilities.into_iter().map(|line| {
-                                        div().child(SharedString::from(format!("\u{2022} {line}")))
-                                    })),
-                            ),
-                    ),
+                    .child(tabs),
+            )
+            .child(
+                div()
+                    .mt(ij_px(plugins.detail_tabs_bottom_gap(), cx))
+                    .h(ij_px_f(1., cx))
+                    .bg(plugins.divider_color()),
+            )
+            .child(
+                div()
+                    .pt(ij_px(plugins.detail_body_top_gap(), cx))
+                    .pb(ij_px(settings.group_gap(), cx))
+                    .pl(ij_px(insets.left, cx))
+                    .pr(ij_px(insets.right, cx))
+                    .map(|this| match tab {
+                        DetailTab::Overview => this.child(overview),
+                        DetailTab::WhatsNew => this.child(whats_new),
+                    }),
             )
             .into_any_element()
     }
@@ -1123,10 +1302,13 @@ impl Render for PluginsPage {
             .size_full()
             .bg(plugins.background())
             .child(
+                // Half the page, up to `PLUGIN_LIST_DEFAULT_WIDTH`.
                 div()
                     .flex_none()
                     .h_full()
-                    .w(gpui_kit::relative(plugins.list_proportion()))
+                    .w(gpui_kit::relative(0.5))
+                    .max_w(ij_px(plugins.list_width(), cx))
+                    .min_w(ij_px(plugins.list_min_width(), cx))
                     .border_r(ij_px_f(1., cx))
                     .border_color(settings.divider_color())
                     .child(self.render_list(cx)),
@@ -1141,7 +1323,8 @@ impl Render for PluginsPage {
     }
 }
 
-/// The banner part of the page: the tabs and the gear menu.
+/// The banner part of the page: the search field with its filter menu,
+/// and the gear menu (`UnifiedPluginsSearchToolbar`).
 #[derive(IntoElement)]
 pub struct PluginsHeader {
     page: Entity<PluginsPage>,
@@ -1153,45 +1336,34 @@ impl PluginsHeader {
     }
 }
 
+/// The filter menu's sort orders, as `/sortBy:` options.
+const SORT_OPTIONS: [(&str, &str); 4] = [
+    ("Rating", "/sortBy:stars"),
+    ("Downloads", "/sortBy:downloads"),
+    ("Name", "/sortBy:name"),
+    ("Updated", "/sortBy:updated"),
+];
+
 impl RenderOnce for PluginsHeader {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let plugins = *cx.ij_tokens().plugins();
         let settings = *cx.ij_tokens().settings();
-        let text = *cx.ij_tokens().text();
         let page = self.page.read(cx);
-        let current = page.tab;
-        let has_marketplace = page.marketplace.is_some();
-        let updates = crate::plugins::update_count(cx);
-        let tabs = [PluginsTab::Marketplace, PluginsTab::Installed]
-            .into_iter()
-            .filter(|tab| has_marketplace || *tab == PluginsTab::Installed)
-            .map(|tab| {
-                let selected = tab == current;
-                let target = self.page.clone();
-                div()
-                    .id(tab.id())
-                    .test_support()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .h_full()
-                    .px(ij_px(plugins.tab_padding(), cx))
-                    .gap(ij_px(plugins.list_line_gap(), cx))
-                    .border_b(ij_px(plugins.tab_underline_height(), cx))
-                    .border_color(if selected {
-                        plugins.tab_underline_color()
-                    } else {
-                        IjColor::TRANSPARENT
-                    })
-                    .text_color(text.foreground())
-                    .on_click(move |_, _, cx| {
-                        target.update(cx, |page, cx| page.select_tab(tab, cx));
-                    })
-                    .child(tab.title())
-                    .when(tab == PluginsTab::Installed && updates > 0, |this| {
-                        this.child(counter(updates, cx))
-                    })
-            });
+        let search = page.search.clone();
+        let tags: Vec<String> = page
+            .index(cx)
+            .map(|index| {
+                let mut tags: Vec<String> = index
+                    .plugins()
+                    .iter()
+                    .flat_map(|plugin| plugin.tags().iter().cloned())
+                    .collect();
+                tags.sort();
+                tags.dedup();
+                tags
+            })
+            .unwrap_or_default();
+        let filter_search = search.clone();
         let menu_page = self.page.downgrade();
         div()
             .flex()
@@ -1199,8 +1371,51 @@ impl RenderOnce for PluginsHeader {
             .items_center()
             .h_full()
             .gap(ij_px(settings.label_gap(), cx))
-            .children(tabs)
-            .child(div().w(ij_px(settings.label_gap(), cx)))
+            .child(
+                div()
+                    .relative()
+                    .w(ij_px(plugins.search_width(), cx))
+                    .h(ij_px(settings.search_field_height(), cx))
+                    .child(SearchField::new(&search))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right_0()
+                            .flex()
+                            .items_center()
+                            .child(
+                                ActionButton::new("plugins-filter", icons::general::FILTER)
+                                    .tooltip("Sort and Filter")
+                                    .popup_menu(move |menu, _, _| {
+                                        let mut menu = menu.label("Sort By");
+                                        for (label, option) in SORT_OPTIONS {
+                                            let search = filter_search.clone();
+                                            menu = menu.item(PopupMenuItem::new(label).on_click(
+                                                move |_, window, cx| {
+                                                    set_option(&search, option, window, cx)
+                                                },
+                                            ));
+                                        }
+                                        if !tags.is_empty() {
+                                            menu = menu.separator().label("Tags");
+                                        }
+                                        for tag in &tags {
+                                            let search = filter_search.clone();
+                                            let option = format!("/tag:{tag}");
+                                            menu = menu.item(
+                                                PopupMenuItem::new(SharedString::from(tag.clone()))
+                                                    .on_click(move |_, window, cx| {
+                                                        set_option(&search, &option, window, cx)
+                                                    }),
+                                            );
+                                        }
+                                        menu
+                                    }),
+                            ),
+                    ),
+            )
             .child(
                 ActionButton::new("plugins-gear", icons::general::SETTINGS)
                     .tooltip("Manage Repositories, Install from Disk, and Updates")
@@ -1226,6 +1441,110 @@ impl RenderOnce for PluginsHeader {
                         .item(PopupMenuItem::new("Update All").on_click(move |_, _, cx| {
                             update.update(cx, |page, cx| page.update_all(cx)).ok();
                         }))
+                    }),
+            )
+    }
+}
+
+/// Puts `option` (`/sortBy:name`, `/tag:lang`) in the search text,
+/// replacing an option of the same kind, as the filter menu does.
+fn set_option(search: &Entity<InputState>, option: &str, window: &mut Window, cx: &mut App) {
+    let kind = option.split(':').next().unwrap_or(option);
+    let current = search.read(cx).value().to_string();
+    let mut words: Vec<&str> = current
+        .split_whitespace()
+        .filter(|word| !word.starts_with(&format!("{kind}:")))
+        .collect();
+    words.insert(0, option);
+    let text = words.join(" ");
+    search.update(cx, |search, cx| search.set_value(text, window, cx));
+}
+
+/// The New UI toggle switch (`OnOffButton` with `DarculaOnOffButtonUI`): a
+/// pill-shaped track with a filled notch at its end when on and a ring at
+/// its start when off.
+#[derive(IntoElement)]
+struct Toggle {
+    id: ElementId,
+    on: bool,
+    on_click: Option<ClickHandler>,
+}
+
+impl Toggle {
+    fn new(id: impl Into<ElementId>, on: bool) -> Self {
+        Self {
+            id: id.into(),
+            on,
+            on_click: None,
+        }
+    }
+
+    fn on_click(
+        mut self,
+        handler: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for Toggle {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let plugins = *cx.ij_tokens().plugins();
+        let on = self.on;
+        let on_click = self.on_click;
+        let height = plugins.toggle_height();
+        let (notch, inset) = if on {
+            (
+                plugins.toggle_on_notch(),
+                (height - plugins.toggle_on_notch()) / 2,
+            )
+        } else {
+            (
+                plugins.toggle_off_notch(),
+                (height - plugins.toggle_off_notch()) / 2,
+            )
+        };
+        BaseButton::new(self.id)
+            .accessibility_label(if on { "Enabled" } else { "Disabled" })
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .w(ij_px(plugins.toggle_width(), cx))
+            .h(ij_px(height, cx))
+            .px(ij_px(inset, cx))
+            .rounded_full()
+            .bg(if on {
+                plugins.toggle_on_background()
+            } else {
+                plugins.toggle_off_background()
+            })
+            .map(|this| {
+                if on {
+                    this.justify_end()
+                } else {
+                    this.justify_start()
+                }
+            })
+            .on_click(move |event, window, cx| {
+                cx.stop_propagation();
+                if let Some(handler) = &on_click {
+                    handler(event, window, cx);
+                }
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .size(ij_px(notch, cx))
+                    .rounded_full()
+                    .map(|this| {
+                        if on {
+                            this.bg(plugins.toggle_notch())
+                        } else {
+                            this.border(ij_px(plugins.toggle_off_stroke(), cx))
+                                .border_color(plugins.toggle_notch())
+                        }
                     }),
             )
     }
@@ -1341,31 +1660,20 @@ fn compact_count(value: u64) -> String {
 
 type ClickHandler = Box<dyn Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// The Install (outlined green) and Update (filled blue) buttons of the
-/// plugin list and detail header (`InstallButton`, `UpdateButton`).
+/// The filled blue Update button of the plugin list and detail pane
+/// (`UpdateButton`).
 #[derive(IntoElement)]
 struct PluginButton {
     id: ElementId,
     label: SharedString,
-    update: bool,
     on_click: Option<ClickHandler>,
 }
 
 impl PluginButton {
-    fn install(id: impl Into<SharedString>) -> Self {
-        Self {
-            id: ElementId::from(id.into()),
-            label: "Install".into(),
-            update: false,
-            on_click: None,
-        }
-    }
-
     fn update(id: impl Into<SharedString>) -> Self {
         Self {
             id: ElementId::from(id.into()),
             label: "Update".into(),
-            update: true,
             on_click: None,
         }
     }
@@ -1389,23 +1697,6 @@ impl RenderOnce for PluginButton {
         let plugins = *cx.ij_tokens().plugins();
         let button = *cx.ij_tokens().button();
         let margin = cx.ij_tokens().vcs().push_button_insets();
-        let (background, foreground, border) = if self.update {
-            (
-                plugins.update_background(),
-                plugins.update_foreground(),
-                plugins.update_border_color(),
-            )
-        } else {
-            (
-                IjColor::TRANSPARENT,
-                plugins.install_foreground(),
-                plugins.install_border_color(),
-            )
-        };
-        let fill = (!self.update).then_some((
-            plugins.install_fill_background(),
-            plugins.install_fill_foreground(),
-        ));
         let on_click = self.on_click;
         BaseButton::new(self.id)
             .accessibility_label(self.label.clone())
@@ -1418,14 +1709,11 @@ impl RenderOnce for PluginButton {
             .pr(ij_px(margin.right, cx))
             .rounded(ij_radius(button.arc(), cx))
             .border_1()
-            .border_color(border)
-            .bg(background)
-            .text_color(foreground)
+            .border_color(plugins.update_border_color())
+            .bg(plugins.update_background())
+            .text_color(plugins.update_foreground())
             .text_size(ui_font(0, cx))
             .whitespace_nowrap()
-            .when_some(fill, |this, (fill_bg, fill_fg)| {
-                this.hover(move |style| style.bg(fill_bg).text_color(fill_fg))
-            })
             .on_click(move |event, window, cx| {
                 cx.stop_propagation();
                 if let Some(handler) = &on_click {

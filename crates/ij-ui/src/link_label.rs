@@ -25,6 +25,7 @@ pub struct LinkLabel {
     id: ElementId,
     label: SharedString,
     color: Option<Hsla>,
+    external: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -35,8 +36,17 @@ impl LinkLabel {
             id: id.into(),
             label: label.into(),
             color: None,
+            external: false,
             on_click: None,
         }
+    }
+
+    /// Ends the link with the external link arrow, for a link that opens a
+    /// browser (`ActionLink.setExternalLinkIcon`:
+    /// `AllIcons.Ide.External_link_arrow`).
+    pub fn external(mut self, external: bool) -> Self {
+        self.external = external;
+        self
     }
 
     /// Overrides the link color, as a balloon's links take the balloon's.
@@ -71,9 +81,15 @@ impl RenderOnce for LinkLabel {
             .flex_none()
             .cursor_pointer()
             .whitespace_nowrap()
+            .flex()
+            .flex_row()
+            .items_center()
             .text_color(color)
             .hover(move |style| style.text_color(hover).underline())
             .child(self.label)
+            .when(self.external, |this| {
+                this.child(ij_assets::IjIcon::new(ij_assets::icons::ide::EXTERNAL_LINK))
+            })
             .when_some(on_click, |this, handler| {
                 this.on_click(move |event, window, cx| handler(event, window, cx))
             })

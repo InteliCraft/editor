@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use gpui_kit::{AnyView, App, AppContext as _, Entity, Window};
 use plugin_host::marketplace::{Marketplace, MarketplaceConfig, MarketplaceIndex};
 use plugin_host::{PluginHostConfig, PluginManager};
-use settings::{PluginsTab, SettingsDialog, SettingsPage};
+use settings::{SettingsDialog, SettingsPage};
 
 const ICON: &str = r##"<svg width="40" height="40" viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg"><rect x="4" y="4" width="32" height="32" rx="8" fill="#3574F0"/><path d="M13 20h14M20 13v14" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/></svg>"##;
 
@@ -92,12 +92,7 @@ fn installed_plugins() -> (PathBuf, PathBuf) {
     (plugins, state)
 }
 
-fn dialog(
-    tab: PluginsTab,
-    selected: Option<&str>,
-    window: &mut Window,
-    cx: &mut App,
-) -> Entity<SettingsDialog> {
+fn dialog(selected: Option<&str>, window: &mut Window, cx: &mut App) -> Entity<SettingsDialog> {
     settings::init_with_path(None, cx);
     let (plugins_dir, state) = installed_plugins();
     let config = PluginHostConfig::new()
@@ -118,7 +113,6 @@ fn dialog(
     let dialog = cx.new(|cx| SettingsDialog::new(SettingsPage::Plugins, window, cx));
     if let Some(page) = dialog.read(cx).plugins_page().cloned() {
         page.update(cx, |page, cx| {
-            page.select_tab(tab, cx);
             if let Some(id) = selected {
                 page.select_plugin(id.into(), window, cx);
             }
@@ -127,25 +121,20 @@ fn dialog(
     dialog
 }
 
-/// The Marketplace tab, sorted by stars, nothing selected.
+/// The unified page: Installed, then Marketplace sorted by stars, the
+/// first installed plugin (with an update) selected.
 pub fn build_marketplace(window: &mut Window, cx: &mut App) -> AnyView {
-    dialog(PluginsTab::Marketplace, None, window, cx).into()
+    dialog(Some("hello-toolwindow"), window, cx).into()
 }
 
-/// The Installed tab: an update and a disabled plugin; the update selected.
+/// The disabled installed plugin selected: Enable instead of Disable.
 pub fn build_installed(window: &mut Window, cx: &mut App) -> AnyView {
-    dialog(PluginsTab::Installed, Some("hello-toolwindow"), window, cx).into()
+    dialog(Some("todo-highlighter"), window, cx).into()
 }
 
-/// The Marketplace tab with a verified plugin's details: README,
-/// capabilities, links, and the unverified-build note of its newest
-/// release.
+/// A verified marketplace plugin's details: Install with the version
+/// selector, the README and capabilities, and the unverified-build note of
+/// its newest release.
 pub fn build_detail(window: &mut Window, cx: &mut App) -> AnyView {
-    dialog(
-        PluginsTab::Marketplace,
-        Some("rust-analyzer-bridge"),
-        window,
-        cx,
-    )
-    .into()
+    dialog(Some("rust-analyzer-bridge"), window, cx).into()
 }

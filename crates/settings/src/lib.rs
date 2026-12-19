@@ -70,7 +70,7 @@ pub use plugin_dialogs::{
     open_permission_dialog, open_repository_dialog,
 };
 pub use plugins::{set_marketplace, set_plugin_manager, update_count};
-pub use plugins_page::{PluginsHeader, PluginsPage, PluginsTab};
+pub use plugins_page::{PluginSection, PluginsHeader, PluginsPage};
 pub use proxy::{download_proxy, marketplace_proxy};
 pub use sections::{
     AdvancedSettings, ColorSchemeSettings, CommitSettings, DebuggerSettings, EditorGeneralSettings,

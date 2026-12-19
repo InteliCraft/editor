@@ -749,7 +749,15 @@ impl SettingsDialog {
             .flex_row()
             .items_center()
             .flex_none()
-            .h(ij_px(tokens.banner_height(), cx))
+            // The Plugins page's banner holds its search field.
+            .h(ij_px(
+                if self.page == SettingsPage::Plugins && self.plugins_page.is_some() {
+                    cx.ij_tokens().plugins().banner_height()
+                } else {
+                    tokens.banner_height()
+                },
+                cx,
+            ))
             .pl(ij_px(tokens.banner_text_inset(), cx))
             .pr(ij_px(tokens.banner_toolbar_inset(), cx))
             .child(
