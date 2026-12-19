@@ -1176,7 +1176,7 @@ token_group! {
         search_field_background: IjColor,
         /// `Editor.Toolbar.borderColor`, default `JBColor.border()`.
         toolbar_border_color: IjColor,
-        /// The empty editor hints ("Search Everywhere Double Shift"):
+        /// The empty editor hints ("Search Everywhere Shift Shift"):
         /// `JBUI.Fonts.label(16f)` in `EditorEmptyTextPainter.createTextPainter`.
         empty_text_font_size: i32,
         /// The hints' line spacing, `withLineSpacing(1.8f)`.

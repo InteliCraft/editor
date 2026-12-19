@@ -535,7 +535,7 @@ impl Shortcut {
 }
 
 /// Formats a shortcut the way IntelliJ shows it in Linux menus and tooltips:
-/// `"Ctrl+Shift+A"`, `"Ctrl+NumPad *, 1"`, `"Double Shift"`,
+/// `"Ctrl+Shift+A"`, `"Ctrl+NumPad *, 1"`, `"Shift Shift"`,
 /// `"Alt+Button1 Click"`.
 pub fn display_shortcut(shortcut: &Shortcut) -> String {
     match shortcut {
@@ -547,8 +547,9 @@ pub fn display_shortcut(shortcut: &Shortcut) -> String {
             }
             out
         }
-        // IdeBundle `double.ctrl.or.shift.shortcut=Double {0}`.
-        Shortcut::DoubleModifier(key) => format!("Double {}", key.label()),
+        // `KeymapTextContext.getModifierDoubleClickText`: the key text
+        // twice, "Shift Shift".
+        Shortcut::DoubleModifier(key) => format!("{0} {0}", key.label()),
         Shortcut::Mouse(mouse) => {
             let mut out = String::new();
             for modifier in mouse.modifiers().iter() {
@@ -671,8 +672,8 @@ mod tests {
                 Shortcut::keyboard("control alt INSERT", None),
                 "Ctrl+Alt+Insert",
             ),
-            (Shortcut::gesture("shift SHIFT", "dblClick"), "Double Shift"),
-            (Shortcut::gesture("ctrl control", "dblClick"), "Double Ctrl"),
+            (Shortcut::gesture("shift SHIFT", "dblClick"), "Shift Shift"),
+            (Shortcut::gesture("ctrl control", "dblClick"), "Ctrl Ctrl"),
             (Shortcut::mouse("alt button1"), "Alt+Button1 Click"),
             (
                 Shortcut::mouse("alt button1 doubleClick"),

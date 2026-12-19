@@ -381,7 +381,7 @@ mod tests {
         );
         assert_eq!(
             display_shortcut(&xwin.shortcuts("SearchEverywhere")[0]),
-            "Double Shift"
+            "Shift Shift"
         );
         assert_eq!(
             xwin.double_modifier_actions(ModifierKey::Shift)
