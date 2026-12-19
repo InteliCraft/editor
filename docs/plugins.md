@@ -313,7 +313,7 @@ has the details.
 
 1. **Keep the plugin in its own GitHub repository.** Its stars are its
    rating and its issues are where users report problems.
-2. **Release with the registry's workflow.** Add
+2. **Release with the publish action.** Add
    `.github/workflows/release.yml`:
 
    ```yaml
@@ -323,19 +323,25 @@ has the details.
        types: [published]
    jobs:
      publish:
-       uses: InteliCraft/plugins/.github/workflows/publish.yml@main
+       runs-on: ubuntu-latest
        permissions:
          contents: write
          id-token: write
          attestations: write
-       with:
-         package: my-plugin   # the Cargo package
-         plugin-dir: .        # where plugin.toml, README.md and icon.svg are
+       steps:
+         - uses: actions/checkout@v5
+         - uses: InteliCraft/actions/publish@v1
+           with:
+             package: my-plugin   # the Cargo package
+             plugin-dir: .        # where plugin.toml, README.md and icon.svg are
    ```
 
    Publishing a GitHub release tagged with the manifest's version (`v1.0.0`)
    builds the component for `wasm32-wasip2`, packs `<id>-<version>.zip`,
-   attests its provenance and attaches it to the release.
+   attests its provenance and attaches it to the release. See
+   [`InteliCraft/actions`](https://github.com/InteliCraft/actions) for every
+   input. [`InteliCraft/hello-toolwindow`](https://github.com/InteliCraft/hello-toolwindow)
+   is a complete example.
 3. **List it once.** Open a pull request on the registry that adds
    `plugins/<id>.toml`:
 
