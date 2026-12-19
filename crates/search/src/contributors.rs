@@ -289,6 +289,59 @@ pub trait FileProvider: 'static {
         let _ = line;
         self.open(path, window, cx);
     }
+
+    /// The recent files with unsaved changes, for Recent Files' "Show
+    /// edited only". None by default.
+    fn edited_files(&self, cx: &App) -> Vec<FileEntry> {
+        let _ = cx;
+        Vec::new()
+    }
+
+    /// The tool windows Recent Files lists beside the files. None by
+    /// default.
+    fn tool_windows(&self, cx: &App) -> Vec<ToolWindowEntry> {
+        let _ = cx;
+        Vec::new()
+    }
+}
+
+/// A tool window Recent Files can activate: its title, icon and the
+/// action that activates it (`ActivateProjectToolWindow`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolWindowEntry {
+    title: SharedString,
+    icon: IconKey,
+    action: actions::ActionId,
+}
+
+impl ToolWindowEntry {
+    /// The tool window `title`, activated by the action `action`.
+    pub fn new(
+        title: impl Into<SharedString>,
+        icon: IconKey,
+        action: impl Into<actions::ActionId>,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            icon,
+            action: action.into(),
+        }
+    }
+
+    /// The title.
+    pub fn title(&self) -> &SharedString {
+        &self.title
+    }
+
+    /// The stripe icon.
+    pub fn icon(&self) -> IconKey {
+        self.icon
+    }
+
+    /// The action that activates it.
+    pub fn action(&self) -> &actions::ActionId {
+        &self.action
+    }
 }
 
 /// Go to File: IntelliJ-style matching of file names, and of directories

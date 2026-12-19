@@ -1683,6 +1683,8 @@ mod plugins;
 pub use plugins::PluginsTokens;
 mod menu;
 pub use menu::MenuTokens;
+mod switcher;
+pub use switcher::SwitcherTokens;
 
 /// Every token group of one theme at one density.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1727,6 +1729,7 @@ pub struct IjTokens {
     code_insight: CodeInsightTokens,
     find: FindTokens,
     plugins: PluginsTokens,
+    switcher: SwitcherTokens,
 }
 
 macro_rules! group_readers {
@@ -1802,6 +1805,7 @@ impl IjTokens {
             code_insight: source.code_insight(),
             find: source.find(),
             plugins: source.plugins(),
+            switcher: source.switcher(),
         }
     }
 
@@ -1893,6 +1897,8 @@ impl IjTokens {
         find: FindTokens,
         /// Settings › Plugins: the marketplace and installed plugins.
         plugins: PluginsTokens,
+        /// Recent Files (`Switcher`).
+        switcher: SwitcherTokens,
     }
 }
 

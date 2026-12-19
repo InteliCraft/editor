@@ -384,6 +384,11 @@ impl ProjectSession {
         &self.root
     }
 
+    /// The window's workspace, while it is open.
+    pub fn workspace(&self) -> Option<Entity<Workspace>> {
+        self.workspace.upgrade()
+    }
+
     /// Opens `path` in an editor tab of this window, or activates the tab
     /// that already shows it, and records it in the recent files.
     pub fn open_file(

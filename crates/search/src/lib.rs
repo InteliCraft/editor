@@ -52,7 +52,7 @@ pub use contributor::{
 };
 pub use contributors::{
     ActionsContributor, FileEntry, FileProvider, FilesContributor, RecentFilesContributor,
-    SymbolNavigator, SymbolsContributor, TextContributor, symbol_icon,
+    SymbolNavigator, SymbolsContributor, TextContributor, ToolWindowEntry, symbol_icon,
 };
 pub use item::{CancelFlag, SearchItem, SearchQuery, SearchTab, SearchTarget};
 pub use popup::{REBUILD_DELAY, SearchEverywhere};
@@ -210,7 +210,7 @@ pub fn open_recent_files(window: &mut Window, cx: &mut App) {
     };
     let view = cx.new(|cx| RecentFilesPopup::new(provider, cx));
     let popup = *cx.ij_tokens().popup();
-    let width = ij_px(cx.ij_tokens().search_everywhere().min_width(), cx);
+    let width = ij_px(cx.ij_tokens().switcher().width(), cx);
     let focus = Cell::new(true);
     let content = view.clone();
     window.open_dialog(cx, move |dialog, window, cx| {

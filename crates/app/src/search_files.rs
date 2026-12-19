@@ -15,7 +15,7 @@ use std::{
 
 use gpui_kit::{App, AppContext as _, Entity, Global, Window};
 use project::VfsEvent;
-use search::{FileEntry, FileProvider};
+use search::{FileEntry, FileProvider, ToolWindowEntry};
 
 use crate::{Intelicraft, ProjectSession};
 
@@ -64,6 +64,55 @@ impl FileProvider for ProjectFiles {
             .read(cx)
             .recent_files()
             .map(|path| entry_for(&root, path))
+            .collect()
+    }
+
+    fn edited_files(&self, cx: &App) -> Vec<FileEntry> {
+        let Some(session) = Self::active_session(cx) else {
+            return Vec::new();
+        };
+        let session = session.read(cx);
+        let Some(workspace) = session.workspace() else {
+            return Vec::new();
+        };
+        // The open files with unsaved changes, in recent order.
+        let dirty: Vec<PathBuf> = workspace
+            .read(cx)
+            .items(cx)
+            .into_iter()
+            .filter_map(|(_, item)| crate::file_tab::FileTab::of(item.as_ref()))
+            .map(|tab| tab.read(cx).editor().clone())
+            .filter(|editor| editor.read(cx).is_dirty())
+            .filter_map(|editor| editor.read(cx).path().map(Path::to_path_buf))
+            .collect();
+        let root = session.root().to_path_buf();
+        session
+            .project()
+            .read(cx)
+            .recent_files()
+            .filter(|path| dirty.contains(path))
+            .map(|path| entry_for(&root, path))
+            .collect()
+    }
+
+    fn tool_windows(&self, cx: &App) -> Vec<ToolWindowEntry> {
+        let Some(workspace) =
+            Self::active_session(cx).and_then(|session| session.read(cx).workspace())
+        else {
+            return Vec::new();
+        };
+        workspace
+            .read(cx)
+            .tool_windows()
+            .read(cx)
+            .descriptors()
+            .map(|descriptor| {
+                ToolWindowEntry::new(
+                    descriptor.title().clone(),
+                    descriptor.icon(),
+                    descriptor.activate_action().clone(),
+                )
+            })
             .collect()
     }
 
