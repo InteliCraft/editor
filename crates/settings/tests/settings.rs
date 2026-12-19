@@ -187,3 +187,25 @@ async fn actions_on_save_are_applied_and_saved(cx: &mut TestAppContext) {
     assert!(store.settings().actions_on_save.reformat_code);
     assert!(store.settings().actions_on_save.optimize_imports);
 }
+
+#[gpui_kit::test]
+async fn restore_default_settings_backs_up_and_applies_the_defaults(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    setup(cx, Some(path.clone()));
+    cx.update(|cx| {
+        let mut changed = SettingsStore::global(cx).settings().clone();
+        changed.appearance.theme = IjThemeKind::IslandsLight.id().to_owned();
+        settings::apply_settings(changed, cx).unwrap();
+        assert_eq!(cx.ij_theme().kind(), IjThemeKind::IslandsLight);
+
+        settings::restore_default_settings(cx).unwrap();
+        assert_eq!(
+            SettingsStore::global(cx).settings(),
+            &settings::UserSettings::default()
+        );
+        assert_eq!(cx.ij_theme().kind(), IjThemeKind::default());
+    });
+    let backup = std::fs::read_to_string(dir.path().join("settings.toml.bak")).unwrap();
+    assert!(backup.contains("Islands Light"), "{backup}");
+}

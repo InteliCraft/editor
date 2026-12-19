@@ -128,6 +128,59 @@ pub fn init_with_path(path: Option<PathBuf>, cx: &mut App) {
         }
         registry.on_run(id, move |window, cx| open_settings(page, window, cx));
     }
+    if registry.spec(RESTORE_DEFAULT_SETTINGS).is_none() {
+        registry.register(
+            ActionSpec::new(RESTORE_DEFAULT_SETTINGS, "Restore Default Settings…")
+                .with_description("Reset all settings to their default values"),
+        );
+    }
+    registry.on_run(RESTORE_DEFAULT_SETTINGS, confirm_restore_default_settings);
+}
+
+/// File | Manage IDE Settings | Restore Default Settings….
+pub const RESTORE_DEFAULT_SETTINGS: &str = "RestoreDefaultSettings";
+
+/// Asks, as `DefaultSettingsService.restoreDefaultSettings` does, then
+/// backs the settings file up and applies the defaults.
+fn confirm_restore_default_settings(window: &mut Window, cx: &mut App) {
+    let backup = SettingsStore::global(cx).path().map(backup_path);
+    let message = match &backup {
+        Some(path) => format!(
+            "The current settings will be backed up to {}",
+            path.display()
+        ),
+        None => "The current settings will be replaced by the defaults".to_owned(),
+    };
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        alert
+            .title("Restore Default IDE Settings?")
+            .description(message.clone())
+            .show_cancel(true)
+            .ok_text("Restore")
+            .on_ok(|_, _, cx| {
+                if let Err(error) = restore_default_settings(cx) {
+                    eprintln!("intelicraft: could not restore the default settings: {error:#}");
+                }
+                true
+            })
+    });
+}
+
+/// Where Restore Default Settings backs up `settings`: beside it, with a
+/// `.bak` extension.
+fn backup_path(settings: &std::path::Path) -> PathBuf {
+    settings.with_extension("toml.bak")
+}
+
+/// Backs the settings file up (when there is one) and applies the default
+/// settings.
+pub fn restore_default_settings(cx: &mut App) -> anyhow::Result<()> {
+    if let Some(path) = SettingsStore::global(cx).path()
+        && path.exists()
+    {
+        std::fs::copy(path, backup_path(path))?;
+    }
+    apply_settings(UserSettings::default(), cx)
 }
 
 /// Opens the Settings dialog on `page`, over the window, with a title bar
