@@ -254,6 +254,9 @@ pub struct Workspace {
     /// Where the header's VCS widget was last laid out, for the branch
     /// popup to open under it.
     vcs_widget_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
+    /// Where the Run widget's configuration selector was last laid out,
+    /// for the run configurations popup to open under it.
+    run_selector_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     search: Option<Entity<SearchEverywhereStub>>,
     empty_editor: Option<AnyView>,
     store: Option<LayoutStore>,
@@ -359,6 +362,7 @@ impl Workspace {
             main_menu: None,
             focus_before_click: None,
             vcs_widget_bounds: Default::default(),
+            run_selector_bounds: Default::default(),
             search: None,
             empty_editor: None,
             store,
@@ -434,6 +438,12 @@ impl Workspace {
     /// IntelliJ opens the branch popup under it.
     pub fn vcs_widget_bounds(&self) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
         self.vcs_widget_bounds.get()
+    }
+
+    /// The window bounds of the Run widget's configuration selector, once
+    /// laid out; IntelliJ opens the run configurations popup under it.
+    pub fn run_selector_bounds(&self) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+        self.run_selector_bounds.get()
     }
 
     /// Shows `branch` in the header's VCS widget (hidden when `None`).
@@ -1377,6 +1387,7 @@ impl Workspace {
         // On their fills, IntelliJ paints the stroke variants
         // (`RunWidgetButtonLook.paintIcon`, `toStrokeIcon`).
         let debuggable = state.debuggable;
+        let selector_bounds = self.run_selector_bounds.clone();
         let running_fill = tokens.run_running_background().into();
         let button = |cx: &App| {
             div()
@@ -1394,7 +1405,20 @@ impl Workspace {
             .pt(ij_px(insets.top, cx))
             .pb(ij_px(insets.bottom, cx))
             .pr(ij_px(tokens.run_toolbar_right_inset(), cx))
-            .child(button(cx).child(selector))
+            .child(
+                button(cx).child(
+                    div().relative().child(selector).child(
+                        gpui_kit::canvas(
+                            move |widget, _, _| selector_bounds.set(Some(widget)),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    ),
+                ),
+            )
             .child(
                 button(cx).child(
                     ToolbarButton::icon("run", run)

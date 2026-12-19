@@ -14,6 +14,7 @@ use gpui_kit::{
     Point, SharedString, Subscription, Task, WeakEntity, Window,
 };
 use ij_assets::{IconSize, IjIcon, icons};
+use ij_ui::{IjMenu, MenuItem};
 use process::{Output, Pty, PtyEvent, PtySize, Receiver, Spec, Streaming};
 use workspace::{RunWidgetState, ToolWindowAnchor, ToolWindowDescriptor, Workspace};
 
@@ -1054,6 +1055,11 @@ impl RunController {
         }
     }
 
+    /// Where the header's Run widget shows its configuration selector.
+    pub(crate) fn run_selector_bounds(&self, cx: &App) -> Option<gpui_kit::Bounds<Pixels>> {
+        self.workspace.upgrade()?.read(cx).run_selector_bounds()
+    }
+
     /// `ChooseRunConfiguration`: the run configurations popup at `position`.
     pub fn choose_configuration(
         &mut self,
@@ -1066,17 +1072,10 @@ impl RunController {
             .all()
             .map(|config| (config.clone(), self.is_debuggable(config)))
             .collect();
-        let selected = self.configurations.selected().map(|c| c.name.clone());
         let controller = cx.weak_entity();
-        popup::open_menu(position, window, cx, move |menu, window, cx| {
-            configurations_menu(
-                menu,
-                &configs,
-                selected.as_deref(),
-                controller.clone(),
-                window,
-                cx,
-            )
+        let min_width = ij_theme::ij_px(cx_popup_width(cx), cx);
+        popup::open_ij_menu(position, Some(min_width), window, cx, move |menu, _, cx| {
+            configurations_menu(menu, &configs, controller, cx)
         });
     }
 
@@ -1376,96 +1375,106 @@ fn cx_run_gap(cx: &App) -> i32 {
     cx.ij_tokens().run().tab_gap()
 }
 
-/// The run configurations popup (`RunConfigurationsComboBoxAction` in the
-/// redesigned widget): each configuration with a Run/Debug submenu, then
-/// Edit Configurations….
+/// The run configurations popup of the redesigned Run widget
+/// (`RunConfigurationsActionGroup`): the configurations grouped by type,
+/// a separator after each group, then Edit Configurations…. Each
+/// configuration row shows its type's icon and opens a submenu: Run,
+/// Debug when it can be debugged (IntelliJ hides an executor that cannot
+/// run it), a separator and Edit… (`SelectConfigAction.getDefaultChildren`).
+///
+/// IntelliJ marks no row as the selected configuration: the widget itself
+/// shows it.
 fn configurations_menu(
-    mut menu: PopupMenu,
+    mut menu: IjMenu,
     configs: &[(RunConfiguration, bool)],
-    selected: Option<&str>,
     controller: WeakEntity<RunController>,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
-    menu = menu.min_w(ij_theme::ij_px(cx_popup_width(cx), cx));
-    for (config, debuggable) in configs {
-        let debuggable = *debuggable;
-        let name = config.name.clone();
-        let icon = config.icon();
-        let controller = controller.clone();
-        let label = if Some(name.as_str()) == selected {
-            format!("{name} ✓")
-        } else {
-            name.clone()
-        };
-        menu = menu.submenu_with_icon(
-            Some(gpui_kit::component::Icon::new(icon)),
-            label,
-            window,
-            cx,
-            move |submenu, _, _| {
-                let run_controller = controller.clone();
-                let run_name = name.clone();
-                let edit_controller = controller.clone();
-                let edit_name = name.clone();
-                let debug_controller = controller.clone();
-                let debug_name = name.clone();
-                submenu
-                    .item(
-                        gpui_kit::component::menu::PopupMenuItem::element(config_row(
-                            icons::run::RUN,
-                            "Run".into(),
-                        ))
-                        .on_click(move |_, window, cx| {
-                            if let Some(controller) = run_controller.upgrade() {
-                                controller.update(cx, |controller, cx| {
-                                    controller.run_named(&run_name, window, cx);
-                                });
-                            }
-                        }),
-                    )
-                    .item(
-                        gpui_kit::component::menu::PopupMenuItem::element(config_row(
-                            icons::run::DEBUG,
-                            "Debug".into(),
-                        ))
-                        .disabled(!debuggable)
-                        .on_click(move |_, _, cx| {
-                            if let Some(controller) = debug_controller.upgrade() {
-                                controller.update(cx, |controller, cx| {
-                                    controller.debug_named(&debug_name, cx);
-                                });
-                            }
-                        }),
-                    )
-                    .separator()
-                    .item(
-                        gpui_kit::component::menu::PopupMenuItem::new("Edit…").on_click(
-                            move |_, window, cx| {
-                                if let Some(controller) = edit_controller.upgrade() {
-                                    crate::dialog::open_edit_configurations(
-                                        controller,
-                                        Some(edit_name.clone()),
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            },
-                        ),
-                    )
-            },
-        );
+    cx: &App,
+) -> IjMenu {
+    // `RunManagerImpl.getConfigurationsGroupedByTypeAndFolder`: one group
+    // per type, in the order the types first appear.
+    let mut groups: Vec<(&'static str, Vec<&(RunConfiguration, bool)>)> = Vec::new();
+    for entry in configs {
+        let type_name = entry.0.kind.type_name();
+        match groups.iter_mut().find(|(name, _)| *name == type_name) {
+            Some((_, group)) => group.push(entry),
+            None => groups.push((type_name, vec![entry])),
+        }
+    }
+    for (_, group) in groups {
+        for (config, debuggable) in group {
+            let debuggable = *debuggable;
+            let name = config.name.clone();
+            let controller = controller.clone();
+            menu = menu.submenu(
+                name.clone(),
+                Some(config.icon()),
+                false,
+                move |submenu, _, _| configuration_submenu(submenu, &name, debuggable, &controller),
+            );
+        }
+        menu = menu.separator();
     }
     let edit = controller.clone();
-    menu.separator().item(
-        gpui_kit::component::menu::PopupMenuItem::new("Edit Configurations…").on_click(
-            move |_, window, cx| {
+    menu.item(
+        MenuItem::run_action("editRunConfigurations", "Edit Configurations…", cx).on_click(
+            move |window, cx| {
                 if let Some(controller) = edit.upgrade() {
                     crate::dialog::open_edit_configurations(controller, None, window, cx);
                 }
             },
         ),
     )
+}
+
+/// A configuration row's submenu: Run, Debug, then Edit….
+fn configuration_submenu(
+    submenu: IjMenu,
+    name: &str,
+    debuggable: bool,
+    controller: &WeakEntity<RunController>,
+) -> IjMenu {
+    let run_controller = controller.clone();
+    let run_name = name.to_owned();
+    let submenu = submenu.item(MenuItem::new("Run").icon(icons::run::RUN).on_click(
+        move |window, cx| {
+            if let Some(controller) = run_controller.upgrade() {
+                controller.update(cx, |controller, cx| {
+                    controller.run_named(&run_name, window, cx);
+                });
+            }
+        },
+    ));
+    let submenu = if debuggable {
+        let debug_controller = controller.clone();
+        let debug_name = name.to_owned();
+        submenu.item(
+            MenuItem::new("Debug")
+                .icon(icons::run::DEBUG)
+                .on_click(move |_, cx| {
+                    if let Some(controller) = debug_controller.upgrade() {
+                        controller.update(cx, |controller, cx| {
+                            controller.debug_named(&debug_name, cx);
+                        });
+                    }
+                }),
+        )
+    } else {
+        submenu
+    };
+    let edit_controller = controller.clone();
+    let edit_name = name.to_owned();
+    submenu
+        .separator()
+        .item(MenuItem::new("Edit…").on_click(move |window, cx| {
+            if let Some(controller) = edit_controller.upgrade() {
+                crate::dialog::open_edit_configurations(
+                    controller,
+                    Some(edit_name.clone()),
+                    window,
+                    cx,
+                );
+            }
+        }))
 }
 
 fn cx_popup_width(cx: &App) -> i32 {

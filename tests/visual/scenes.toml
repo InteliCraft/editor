@@ -353,7 +353,7 @@ themes = ["dark", "light"]
 
 [[scene]]
 name = "run-configurations"
-# The Run widget's configuration chooser, three configurations.
+# The Run widget's configuration chooser, three configurations, one submenu open.
 size = "1280x800"
 themes = ["dark", "light"]
 

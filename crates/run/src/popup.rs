@@ -9,9 +9,10 @@ use gpui_kit::base::{Root, RootPlugin};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, DismissEvent, Entity, Focusable as _, IntoElement, Pixels, Point, Render,
-    Subscription, Window, anchored, deferred, div, point,
+    AnyView, App, Context, DismissEvent, Entity, Focusable as _, IntoElement, Pixels, Point,
+    Render, Subscription, Window, anchored, deferred, div, point,
 };
+use ij_ui::{IjMenu, MenuKind};
 
 /// The overlay hosting at most one run popup per window.
 pub struct RunPopupLayer {
@@ -20,7 +21,12 @@ pub struct RunPopupLayer {
 
 struct OpenPopup {
     position: Point<Pixels>,
-    menu: Entity<PopupMenu>,
+    /// A gpui-kit [`PopupMenu`] or an [`IjMenu`].
+    menu: AnyView,
+    /// Set for an [`IjMenu`], to read it back in tests.
+    ij_menu: Option<Entity<IjMenu>>,
+    /// The popup's minimum width, if it has one.
+    min_width: Option<Pixels>,
     _dismiss: Subscription,
 }
 
@@ -34,10 +40,14 @@ impl Render for RunPopupLayer {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         match &self.popup {
             Some(popup) => deferred(
-                anchored()
-                    .position(popup.position)
-                    .snap_to_window()
-                    .child(div().occlude().child(popup.menu.clone())),
+                anchored().position(popup.position).snap_to_window().child(
+                    div()
+                        .occlude()
+                        .flex()
+                        .flex_col()
+                        .when_some(popup.min_width, |this, width| this.min_w(width))
+                        .child(popup.menu.clone()),
+                ),
             )
             .into_any_element(),
             None => div().into_any_element(),
@@ -88,7 +98,60 @@ pub(crate) fn open_menu(
         );
         layer.popup = Some(OpenPopup {
             position,
-            menu,
+            menu: menu.into(),
+            ij_menu: None,
+            min_width: None,
+            _dismiss: dismiss,
+        });
+        cx.notify();
+    });
+}
+
+/// Opens an IntelliJ popup menu ([`IjMenu`]) built by `build` at
+/// `position`, at least `min_width` wide, replacing any open run popup.
+/// The menu takes focus, its actions go to the view focused now, and that
+/// view gets the focus back when the menu closes without choosing an item
+/// that moved it.
+pub(crate) fn open_ij_menu(
+    position: Point<Pixels>,
+    min_width: Option<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+    build: impl FnOnce(IjMenu, &mut Window, &mut Context<IjMenu>) -> IjMenu,
+) {
+    let Some(layer) = layer(window, cx) else {
+        log::warn!("the run popup layer is not installed in this window");
+        return;
+    };
+    let previous = window.focused(cx);
+    let menu = IjMenu::build(MenuKind::Context, window, cx, |menu, window, cx| {
+        let menu = match &previous {
+            Some(focus) => menu.action_context(focus.clone()),
+            None => menu,
+        };
+        build(menu, window, cx)
+    });
+    let focus = menu.read(cx).focus_handle(cx);
+    focus.focus(window, cx);
+    layer.update(cx, |layer, cx| {
+        let dismiss = cx.subscribe_in(
+            &menu,
+            window,
+            move |layer: &mut RunPopupLayer, _, _: &DismissEvent, window, cx| {
+                if focus.contains_focused(window, cx)
+                    && let Some(previous) = &previous
+                {
+                    previous.focus(window, cx);
+                }
+                layer.popup = None;
+                cx.notify();
+            },
+        );
+        layer.popup = Some(OpenPopup {
+            position,
+            menu: menu.clone().into(),
+            ij_menu: Some(menu),
+            min_width,
             _dismiss: dismiss,
         });
         cx.notify();
@@ -98,4 +161,10 @@ pub(crate) fn open_menu(
 /// Whether a run popup is open in `window`.
 pub fn is_popup_open(window: &Window, cx: &App) -> bool {
     layer(window, cx).is_some_and(|layer| layer.read(cx).popup.is_some())
+}
+
+/// The open run popup of `window` when it is an [`IjMenu`], as the run
+/// configurations chooser is.
+pub fn open_popup_menu(window: &Window, cx: &App) -> Option<Entity<IjMenu>> {
+    layer(window, cx)?.read(cx).popup.as_ref()?.ij_menu.clone()
 }

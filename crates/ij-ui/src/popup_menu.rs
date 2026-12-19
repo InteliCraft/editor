@@ -10,10 +10,10 @@ use gpui_kit::base::actions::{Cancel, Confirm, SelectDown, SelectLeft, SelectRig
 use gpui_kit::base::{A11yDisabledExt as _, ElementExt as _, Root, RootPlugin};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action, AnyElement, App, Bounds, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, IntoElement, KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, Render, Role,
-    SharedString, Subscription, TestSupportExt as _, WeakEntity, Window, anchored, deferred, div,
-    point,
+    Action, Anchor, AnyElement, App, Bounds, Context, DismissEvent, Entity, EventEmitter,
+    FocusHandle, Focusable, IntoElement, KeyBinding, MouseButton, MouseDownEvent, Pixels, Point,
+    Render, Role, SharedString, Subscription, TestSupportExt as _, WeakEntity, Window, anchored,
+    deferred, div, point,
 };
 use ij_assets::{IconKey, IconSize, IjIcon, icons};
 use ij_theme::{ActiveIjTheme as _, IjInsets, ij_px, ij_px_f, ij_radius};
@@ -664,28 +664,51 @@ impl IjMenu {
                                 .child(IjIcon::new(icons::general::CHEVRON_RIGHT)),
                         )
                     })
-                    .children(self.render_submenu(ix, outer, cx)),
+                    .children(self.render_submenu(ix, outer, window, cx)),
             );
         row.a11y_disabled(disabled).into_any_element()
     }
 
     /// The open submenu of row `ix`, beside the row and level with it:
-    /// its first item's top on this row's top.
-    fn render_submenu(&self, ix: usize, outer: IjInsets, cx: &App) -> Option<AnyElement> {
+    /// its first item's top on this row's top. It opens on the right, or
+    /// on the left when the window has no room for it on the right, as
+    /// Swing's `JMenu.getPopupMenuOrigin` places it.
+    fn render_submenu(
+        &self,
+        ix: usize,
+        outer: IjInsets,
+        window: &Window,
+        cx: &App,
+    ) -> Option<AnyElement> {
         let open = self.submenu.as_ref().filter(|open| open.ix == ix)?;
         let tokens = cx.ij_tokens().menu();
         let border = match self.kind {
             MenuKind::Main => tokens.main_border_insets(),
             MenuKind::Context => tokens.popup_border_insets(),
         };
+        // The submenu's width is known once it has been laid out; until
+        // then it opens on the right.
+        let width = open.menu.read(cx).bounds.size.width;
+        let on_left = self.bounds.right() + width > window.viewport_size().width
+            && self.bounds.left() - width >= Pixels::ZERO;
+        let anchor = div().absolute().top(-ij_px(border.top + outer.top, cx));
+        let (anchor, corner) = if on_left {
+            (
+                anchor.left(-ij_px(outer.left + border.left, cx)),
+                Anchor::TopRight,
+            )
+        } else {
+            (
+                anchor.right(-ij_px(outer.right + border.right, cx)),
+                Anchor::TopLeft,
+            )
+        };
         Some(
-            div()
-                .absolute()
-                .top(-ij_px(border.top + outer.top, cx))
-                .right(-ij_px(outer.right + border.right, cx))
+            anchor
                 .child(
                     deferred(
                         anchored()
+                            .anchor(corner)
                             .snap_to_window()
                             .child(div().occlude().child(open.menu.clone())),
                     )
@@ -738,7 +761,17 @@ impl Render for IjMenu {
             .text_color(tokens.foreground())
             .children(rows)
             .on_prepaint(move |bounds, _, cx| {
-                _ = entity.update(cx, |menu, _| menu.bounds = bounds);
+                _ = entity.update(cx, |menu, cx| {
+                    if menu.bounds.size == bounds.size {
+                        menu.bounds = bounds;
+                        return;
+                    }
+                    menu.bounds = bounds;
+                    // The parent places this submenu by its width.
+                    if let Some(parent) = menu.parent.as_ref().and_then(WeakEntity::upgrade) {
+                        parent.update(cx, |_, cx| cx.notify());
+                    }
+                });
             })
     }
 }

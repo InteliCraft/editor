@@ -7,7 +7,8 @@
 //! - `project-context-menu`: the Project view's context menu on `store.rs`;
 //! - `main-menu`: the main menu bar expanded from the hamburger, File ›
 //!   New open;
-//! - `run-configurations`: the Run widget's configuration chooser;
+//! - `run-configurations`: the Run widget's configuration chooser, the
+//!   submenu of "Run inventory" open;
 //! - `edit-configurations`: the Run/Debug Configurations dialog;
 //! - `breakpoints-dialog`: the Breakpoints dialog over three breakpoints;
 //! - `branch-popup`: the Git branches popup over the commit fixture.
@@ -142,9 +143,16 @@ pub fn build_run_configurations(window: &mut Window, cx: &mut App) -> AnyView {
     app_with_configurations(window, cx)
 }
 
-/// Clicks the header's Run widget, which opens the chooser under it.
+/// Clicks the header's Run widget, which opens the chooser under it, then
+/// rests the pointer on "Run inventory" so its submenu opens.
 pub fn after_run_configurations(window: &mut Window, cx: &mut App) {
     click(window, cx, point(px(930.), px(20.)), MouseButton::Left);
+    // The widget dispatches its action once the click's effects flush;
+    // the pointer must still be on the widget then, which places the menu.
+    window.defer(cx, |window, cx| {
+        window.draw(cx).clear(cx);
+        hover(window, cx, point(px(930.), px(84.)));
+    });
 }
 
 pub fn after_edit_configurations(window: &mut Window, cx: &mut App) {

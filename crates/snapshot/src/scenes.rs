@@ -322,7 +322,7 @@ pub const SCENES: &[Scene] = &[
     },
     Scene {
         name: "run-configurations",
-        about: "the Run widget's configuration chooser over three configurations",
+        about: "the Run widget's configuration chooser, \"Run inventory\"'s submenu open",
         size: (1280, 800),
         build: crate::popups_scene::build_run_configurations,
         after_draw: Some(crate::popups_scene::after_run_configurations),

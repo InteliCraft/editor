@@ -430,3 +430,86 @@ async fn build_project_runs_cargo_build(cx: &mut TestAppContext) {
         "{text}"
     );
 }
+
+#[gpui_kit::test]
+async fn the_configuration_chooser_lists_configurations_with_run_submenus(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let (window, _) = open(cx, &fixture).await;
+    let runs = controller(cx, window);
+    runs.update(cx, |runs, cx| {
+        runs.add_configuration(shell("Greet", "echo hello"), cx);
+        runs.add_configuration(shell("Wave", "echo wave"), cx);
+    });
+    cx.run_until_parked();
+    let names: Vec<String> = cx.read(|cx| {
+        runs.read(cx)
+            .configurations()
+            .all()
+            .map(|config| config.name.clone())
+            .collect()
+    });
+    assert!(names.iter().any(|name| name == "Greet"), "{names:?}");
+
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.dispatch_action(
+            gpui_kit::Action::boxed_clone(&actions::RunAction::new("ChooseRunConfiguration")),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let menu = win(cx, window, |window, cx| run::open_popup_menu(window, cx))
+        .expect("the chooser is an IntelliJ popup menu");
+    // Every configuration by its plain name (IntelliJ marks none as the
+    // selected one), then Edit Configurations….
+    let mut expected: Vec<String> = names.clone();
+    expected.push("Edit Configurations…".into());
+    let texts: Vec<String> = cx.read(|cx| {
+        menu.read(cx)
+            .item_texts()
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    });
+    assert_eq!(texts, expected);
+
+    // Down to "Greet", Right opens its submenu: Run, then Edit… (shell
+    // scripts cannot be debugged, so no Debug).
+    let greet = texts.iter().position(|text| text == "Greet").unwrap();
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        for _ in 0..=greet {
+            window.press("down", cx);
+        }
+        window.press("right", cx);
+        window.render_frame(cx);
+    });
+    cx.run_until_parked();
+    let submenu = cx
+        .read(|cx| menu.read(cx).open_submenu().cloned())
+        .expect("the configuration's submenu");
+    let texts: Vec<String> = cx.read(|cx| {
+        submenu
+            .read(cx)
+            .item_texts()
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    });
+    assert_eq!(texts, ["Run", "Edit…"]);
+
+    // Enter on Run runs that configuration and closes the chooser.
+    win(cx, window, |window, cx| {
+        window.press("enter", cx);
+    });
+    cx.run_until_parked();
+    assert!(!win(cx, window, |window, cx| run::is_popup_open(
+        window, cx
+    )));
+    let id = cx
+        .read(|cx| runs.read(cx).selected_run())
+        .expect("a run tab");
+    wait_until(cx, &runs, Duration::from_secs(30), "the run", finished(id)).await;
+    let text = cx.read(|cx| runs.read(cx).console_text(id, cx).unwrap());
+    assert!(text.contains("hello"), "{text}");
+}

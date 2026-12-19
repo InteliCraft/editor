@@ -61,7 +61,7 @@ pub use libtest::{
     LibtestParser, StatusTone, Suite, SuiteSummary, TestResult, TestRun, TestStatus,
     format_duration, status_line,
 };
-pub use popup::is_popup_open;
+pub use popup::{is_popup_open, open_popup_menu};
 pub use process::Output;
 pub use services::{SERVICES_TOOL_WINDOW, ServiceGroup, ServiceRun, ServicesView, service_groups};
 pub use tests_view::{TestNodeId, TestResultsEvent, TestResultsView, TestSelection, TestTree};
@@ -123,9 +123,16 @@ pub fn init(cx: &mut App) {
         })
     });
     registry.on_run("ChooseRunConfiguration", |window, cx| {
-        let position =
-            header_position(window, cx).unwrap_or_else(|| popup::default_position(window));
+        // From the Run widget, the popup opens under its selector
+        // (`showUnderneathOf`); from the keyboard, near the window's top.
+        let header = header_position(window, cx);
         with_controller(window, cx, |controller, window, cx| {
+            let position = match header {
+                Some(position) => controller
+                    .run_selector_bounds(cx)
+                    .map_or(position, |bounds| bounds.bottom_left()),
+                None => popup::default_position(window),
+            };
             controller.choose_configuration(position, window, cx)
         })
     });
