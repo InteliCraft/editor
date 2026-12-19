@@ -1,4 +1,4 @@
-//! [`CheckBox`] and [`PushButton`]: IntelliJ's dialog controls
+//! [`CheckBox`], [`PushButton`] and [`OnOffButton`]: IntelliJ's dialog controls
 //! (`DarculaCheckBoxUI`, `DarculaButtonUI`), as the VCS dialogs and the
 //! Settings dialog draw them. Their geometry tokens were measured for the
 //! VCS dialogs and are shared by every dialog.
@@ -225,5 +225,99 @@ impl RenderOnce for PushButton {
                 }
             })
             .child(self.label)
+    }
+}
+
+/// The New UI toggle switch (`OnOffButton` with `DarculaOnOffButtonUI`): a
+/// pill-shaped track with a filled notch at its end when on and a ring at
+/// its start when off. The plugin list and Search Everywhere's toggle
+/// actions show it.
+#[derive(IntoElement)]
+pub struct OnOffButton {
+    id: ElementId,
+    on: bool,
+    on_click: Option<ClickHandler>,
+}
+
+impl OnOffButton {
+    /// A switch, on or off.
+    pub fn new(id: impl Into<ElementId>, on: bool) -> Self {
+        Self {
+            id: id.into(),
+            on,
+            on_click: None,
+        }
+    }
+
+    /// Runs `handler` on a click; the click does not reach the row under
+    /// the switch.
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for OnOffButton {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let plugins = *cx.ij_tokens().plugins();
+        let on = self.on;
+        let on_click = self.on_click;
+        let height = plugins.toggle_height();
+        let (notch, inset) = if on {
+            (
+                plugins.toggle_on_notch(),
+                (height - plugins.toggle_on_notch()) / 2,
+            )
+        } else {
+            (
+                plugins.toggle_off_notch(),
+                (height - plugins.toggle_off_notch()) / 2,
+            )
+        };
+        BaseButton::new(self.id)
+            .accessibility_label(if on { "Enabled" } else { "Disabled" })
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .w(ij_px(plugins.toggle_width(), cx))
+            .h(ij_px(height, cx))
+            .px(ij_px(inset, cx))
+            .rounded_full()
+            .bg(if on {
+                plugins.toggle_on_background()
+            } else {
+                plugins.toggle_off_background()
+            })
+            .map(|this| {
+                if on {
+                    this.justify_end()
+                } else {
+                    this.justify_start()
+                }
+            })
+            .on_click(move |event, window, cx| {
+                cx.stop_propagation();
+                if let Some(handler) = &on_click {
+                    handler(event, window, cx);
+                }
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .size(ij_px(notch, cx))
+                    .rounded_full()
+                    .map(|this| {
+                        if on {
+                            this.bg(plugins.toggle_notch())
+                        } else {
+                            this.border(ij_px(plugins.toggle_off_stroke(), cx))
+                                .border_color(plugins.toggle_notch())
+                        }
+                    }),
+            )
     }
 }

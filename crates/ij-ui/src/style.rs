@@ -35,7 +35,7 @@ pub(crate) fn ui_font_size(offset: i32, cx: &App) -> Pixels {
 /// GPUI centers the line box on the font's own, fractional ascent and
 /// descent, which leaves the baseline a fraction of a pixel higher.
 /// Padding moves a centered box by half its amount.
-pub(crate) fn label_baseline_padding(height: i32, cx: &App) -> Pixels {
+pub fn label_baseline_padding(height: i32, cx: &App) -> Pixels {
     let text = cx.ij_tokens().text();
     let scale = ij_theme::scale(cx);
     let size = ui_font_size(0, cx);

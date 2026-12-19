@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 use ij_assets::{IconSize, IjIcon, icons};
 use ij_theme::{ActiveIjTheme as _, IjColor, ij_px, ij_px_f, ij_radius};
-use ij_ui::{ActionButton, CheckBox, LinkLabel, PushButton, SearchField};
+use ij_ui::{ActionButton, CheckBox, LinkLabel, OnOffButton, PushButton, SearchField};
 use plugin_host::marketplace::{
     Marketplace, MarketplaceIndex, MarketplacePlugin, MarketplaceVersion, Operation, SearchQuery,
 };
@@ -746,7 +746,7 @@ impl PluginsPage {
                 .text_color(text.info_foreground())
                 .child(label)
                 .into_any_element(),
-            RowControl::Enabled(enabled) => Toggle::new(
+            RowControl::Enabled(enabled) => OnOffButton::new(
                 ElementId::from(SharedString::from(format!("plugin-enabled-{id}"))),
                 enabled,
             )
@@ -1458,96 +1458,6 @@ fn set_option(search: &Entity<InputState>, option: &str, window: &mut Window, cx
     words.insert(0, option);
     let text = words.join(" ");
     search.update(cx, |search, cx| search.set_value(text, window, cx));
-}
-
-/// The New UI toggle switch (`OnOffButton` with `DarculaOnOffButtonUI`): a
-/// pill-shaped track with a filled notch at its end when on and a ring at
-/// its start when off.
-#[derive(IntoElement)]
-struct Toggle {
-    id: ElementId,
-    on: bool,
-    on_click: Option<ClickHandler>,
-}
-
-impl Toggle {
-    fn new(id: impl Into<ElementId>, on: bool) -> Self {
-        Self {
-            id: id.into(),
-            on,
-            on_click: None,
-        }
-    }
-
-    fn on_click(
-        mut self,
-        handler: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_click = Some(Box::new(handler));
-        self
-    }
-}
-
-impl RenderOnce for Toggle {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let plugins = *cx.ij_tokens().plugins();
-        let on = self.on;
-        let on_click = self.on_click;
-        let height = plugins.toggle_height();
-        let (notch, inset) = if on {
-            (
-                plugins.toggle_on_notch(),
-                (height - plugins.toggle_on_notch()) / 2,
-            )
-        } else {
-            (
-                plugins.toggle_off_notch(),
-                (height - plugins.toggle_off_notch()) / 2,
-            )
-        };
-        BaseButton::new(self.id)
-            .accessibility_label(if on { "Enabled" } else { "Disabled" })
-            .flex()
-            .flex_row()
-            .flex_none()
-            .items_center()
-            .w(ij_px(plugins.toggle_width(), cx))
-            .h(ij_px(height, cx))
-            .px(ij_px(inset, cx))
-            .rounded_full()
-            .bg(if on {
-                plugins.toggle_on_background()
-            } else {
-                plugins.toggle_off_background()
-            })
-            .map(|this| {
-                if on {
-                    this.justify_end()
-                } else {
-                    this.justify_start()
-                }
-            })
-            .on_click(move |event, window, cx| {
-                cx.stop_propagation();
-                if let Some(handler) = &on_click {
-                    handler(event, window, cx);
-                }
-            })
-            .child(
-                div()
-                    .flex_none()
-                    .size(ij_px(notch, cx))
-                    .rounded_full()
-                    .map(|this| {
-                        if on {
-                            this.bg(plugins.toggle_notch())
-                        } else {
-                            this.border(ij_px(plugins.toggle_off_stroke(), cx))
-                                .border_color(plugins.toggle_notch())
-                        }
-                    }),
-            )
-    }
 }
 
 /// The count badge (`Counter.*`): updates on the Installed tab and the
