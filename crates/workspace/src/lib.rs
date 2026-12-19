@@ -25,6 +25,7 @@
 mod editor_area;
 mod editor_item;
 mod header;
+pub mod macros;
 mod main_menu;
 mod notifications;
 mod persistence;
@@ -132,6 +133,7 @@ fn register_handlers(cx: &mut App) {
     use workspace::with_workspace;
 
     let registry = ActionRegistry::global_mut(cx);
+    macros::register(registry);
     registry.on_run("HideActiveWindow", |window, cx| {
         with_workspace(window, cx, |this, window, cx| {
             let manager = this.tool_windows().clone();
@@ -148,6 +150,27 @@ fn register_handlers(cx: &mut App) {
                 .clone()
                 .update(cx, |manager, cx| manager.hide_all(window, cx));
             this.focus_editor_area(window, cx);
+        });
+    });
+    registry.on_run("StoreDefaultLayout", |window, cx| {
+        with_workspace(window, cx, |this, _, cx| {
+            this.tool_windows()
+                .clone()
+                .update(cx, |manager, _| manager.store_current_layout());
+        });
+    });
+    registry.on_run("RestoreDefaultLayout", |window, cx| {
+        with_workspace(window, cx, |this, window, cx| {
+            this.tool_windows()
+                .clone()
+                .update(cx, |manager, cx| manager.restore_current_layout(window, cx));
+        });
+    });
+    registry.on_run("RestoreFactoryDefaultLayout", |window, cx| {
+        with_workspace(window, cx, |this, window, cx| {
+            this.tool_windows()
+                .clone()
+                .update(cx, |manager, cx| manager.restore_default_layout(window, cx));
         });
     });
     registry.on_run("JumpToLastWindow", |window, cx| {

@@ -16,10 +16,14 @@ enum Entry {
     Action(&'static str, &'static str),
     /// A nested popup group (`popup="true"`), by its text and entries.
     Submenu(&'static str, &'static [Entry]),
+    /// A nested popup group whose main menu text differs from its own
+    /// (`<override-text place="MainMenu"/>`): the menu text, the group's
+    /// text that Find Action shows in group paths, and the entries.
+    Renamed(&'static str, &'static str, &'static [Entry]),
     Separator,
 }
 
-use Entry::{Action, Separator, Submenu};
+use Entry::{Action, Renamed, Separator, Submenu};
 
 /// Edit › Find (`FindMenuGroup` in PlatformActions.xml).
 const FIND_MENU: &[Entry] = &[
@@ -33,6 +37,10 @@ const FIND_MENU: &[Entry] = &[
     Action("SelectAllOccurrences", "Select All Occurrences"),
     Action("SelectNextOccurrence", "Add Selection for Next Occurrence"),
     Action("UnselectPreviousOccurrence", "Unselect Occurrence"),
+    Action(
+        "ToggleScrollToResultsDuringTypingAction",
+        "Scroll to Results During Typing",
+    ),
     Separator,
     Action("FindWordAtCaret", "Next Occurrence of the Word at Caret"),
     Action(
@@ -60,6 +68,27 @@ const FIND_USAGES_MENU: &[Entry] = &[
     ),
 ];
 
+/// Edit › Macros (`Macros` in the macros plugin): the standard macro
+/// actions.
+const MACROS_MENU: &[Entry] = &[
+    Action("PlaybackLastMacro", "Play Back Last Macro"),
+    Action("StartStopMacroRecording", "Start/Stop Macro Recording"),
+];
+
+/// File › Manage IDE Settings (`ExportImportGroup`).
+const MANAGE_SETTINGS_MENU: &[Entry] = &[Action(
+    "RestoreDefaultSettings",
+    "Restore Default Settings…",
+)];
+
+/// Window › Layouts (`LayoutsGroup`, "Tool Window Layouts").
+const LAYOUTS_MENU: &[Entry] = &[
+    Action("RestoreFactoryDefaultLayout", "Default"),
+    Separator,
+    Action("RestoreDefaultLayout", "Restore Current Layout"),
+    Action("StoreDefaultLayout", "Save Changes in Current Layout"),
+];
+
 /// File › New (`NewGroup` in PlatformActions.xml).
 const NEW_MENU: &[Entry] = &[
     Action("NewProject", "Project…"),
@@ -84,6 +113,8 @@ const GROUPS: &[(&str, &[Entry])] = &[
             Action("Synchronize", "Reload All from Disk"),
             Action("InvalidateCaches", "Invalidate Caches…"),
             Separator,
+            Submenu("Manage IDE Settings", MANAGE_SETTINGS_MENU),
+            Separator,
             Action("Exit", "Exit"),
         ],
     ),
@@ -105,6 +136,8 @@ const GROUPS: &[(&str, &[Entry])] = &[
             Separator,
             Action("EditorJoinLines", "Join Lines"),
             Action("EditorDuplicate", "Duplicate Line or Selection"),
+            Separator,
+            Submenu("Macros", MACROS_MENU),
         ],
     ),
     (
@@ -222,8 +255,7 @@ const GROUPS: &[(&str, &[Entry])] = &[
     (
         "Window",
         &[
-            Action("StoreDefaultLayout", "Store Current Layout as Default"),
-            Action("RestoreDefaultLayout", "Restore Default Layout"),
+            Renamed("Layouts", "Tool Window Layouts", LAYOUTS_MENU),
             Separator,
             Action("HideAllWindows", "Hide All Tool Windows"),
             Action("JumpToLastWindow", "Jump to Last Tool Window"),
@@ -263,7 +295,27 @@ fn flatten(entries: &'static [Entry], out: &mut Vec<(&'static str, &'static str)
     for entry in entries {
         match entry {
             Action(id, text) => out.push((id, text)),
-            Submenu(_, entries) => flatten(entries, out),
+            Submenu(_, entries) | Renamed(_, _, entries) => flatten(entries, out),
+            Separator => {}
+        }
+    }
+}
+
+/// The actions of `entries` and their submenus with the group path of
+/// each: `path`, then the submenus' texts (a renamed group's own text).
+fn group_paths(
+    entries: &'static [Entry],
+    path: &mut Vec<&'static str>,
+    out: &mut Vec<(&'static str, Vec<&'static str>)>,
+) {
+    for entry in entries {
+        match entry {
+            Action(id, _) => out.push((id, path.clone())),
+            Submenu(name, entries) | Renamed(_, name, entries) => {
+                path.push(name);
+                group_paths(entries, path, out);
+                path.pop();
+            }
             Separator => {}
         }
     }
@@ -294,14 +346,21 @@ pub(crate) fn register_specs(cx: &mut App) {
             registry.register(ActionSpec::new(id, text));
         }
     }
+    // Find Action shows where each action is in the main menu.
+    let mut paths = Vec::new();
+    for (name, entries) in GROUPS {
+        group_paths(entries, &mut vec![*name], &mut paths);
+    }
+    for (id, path) in paths {
+        if registry.group_path(id).is_none() {
+            registry.set_group_path(id, path);
+        }
+    }
 }
 
-/// The text of `id`: the registered spec's, else the id.
+/// The text of `id` now (see [`actions::action_text`]), else the id.
 fn action_text(id: &str, cx: &App) -> SharedString {
-    ActionRegistry::global(cx)
-        .spec(id)
-        .map(|spec| spec.text().clone())
-        .unwrap_or_else(|| SharedString::from(id.to_owned()))
+    actions::action_text(id, cx).unwrap_or_else(|| SharedString::from(id.to_owned()))
 }
 
 /// What the main menu enables: the key contexts on the focus path of the
@@ -368,11 +427,16 @@ fn action_icon(id: &str) -> Option<IconKey> {
 }
 
 /// The item for `id`, greyed out and inert when it is not enabled, as
-/// IntelliJ shows actions whose `update` disables them.
+/// IntelliJ shows actions whose `update` disables them; a toggle action
+/// shows its state as a check mark.
 fn action_item(id: &str, text: SharedString, target: &MenuTarget, cx: &App) -> MenuItem {
-    MenuItem::run_action(id, text, cx)
+    let item = MenuItem::run_action(id, text, cx)
         .icon(action_icon(id))
-        .disabled(!target.is_enabled(id, cx))
+        .disabled(!target.is_enabled(id, cx));
+    match actions::toggle_state(id, cx) {
+        Some(on) => item.checked(on),
+        None => item,
+    }
 }
 
 /// Fills the popup of the main menu group `group` (an index into
@@ -405,7 +469,7 @@ pub(crate) fn build_group(
     let items = if let Some(registry) = registry {
         registry.arrange_group(actions::TOOLS_MENU, entries.to_vec(), |entry| match entry {
             Action(id, _) => Some(*id),
-            Submenu(..) | Separator => None,
+            Submenu(..) | Renamed(..) | Separator => None,
         })
     } else {
         entries.iter().copied().map(GroupItem::Own).collect()
@@ -432,9 +496,12 @@ fn add_entry(
     cx: &mut Context<IjMenu>,
 ) -> IjMenu {
     match entry {
-        Action(id, text) => menu.item(action_item(id, text.into(), target, cx)),
+        Action(id, text) => {
+            let text = actions::action_text(id, cx).unwrap_or_else(|| text.into());
+            menu.item(action_item(id, text, target, cx))
+        }
         Separator => menu.separator(),
-        Submenu(name, entries) => {
+        Submenu(name, entries) | Renamed(name, _, entries) => {
             let target = target.clone();
             menu.submenu(name, None, false, move |mut submenu, window, cx| {
                 for entry in entries {

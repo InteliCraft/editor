@@ -639,3 +639,62 @@ async fn header_widgets_follow_live_branch_and_run_state(cx: &mut TestAppContext
         Some("Run app".into())
     );
 }
+
+#[gpui_kit::test]
+async fn layouts_save_and_restore_the_open_tool_windows(cx: &mut TestAppContext) {
+    setup(cx);
+    let (handle, workspace) = open(cx, None).await;
+    let visible = |cx: &mut TestAppContext| {
+        cx.read(|cx| workspace.read(cx).tool_windows().read(cx).visible_ids())
+    };
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        window.click("stripe-Run", cx);
+    });
+    assert_eq!(visible(cx), ["Project", "Run"]);
+
+    // Until a layout is saved, the current layout is the default one.
+    run(cx, handle, "RestoreDefaultLayout");
+    assert_eq!(visible(cx), ["Project"]);
+
+    // Save Changes in Current Layout, then change the layout and restore.
+    win(cx, handle, |window, cx| window.click("stripe-Terminal", cx));
+    run(cx, handle, "StoreDefaultLayout");
+    win(cx, handle, |window, cx| {
+        window.click("stripe-Project", cx);
+        window.click("stripe-Terminal", cx);
+    });
+    assert!(visible(cx).is_empty());
+    run(cx, handle, "RestoreDefaultLayout");
+    assert_eq!(visible(cx), ["Project", "Terminal"]);
+
+    // Layouts › Default is always the default layout.
+    run(cx, handle, "RestoreFactoryDefaultLayout");
+    assert_eq!(visible(cx), ["Project"]);
+}
+
+#[gpui_kit::test]
+async fn a_recorded_macro_plays_its_keystrokes_back(cx: &mut TestAppContext) {
+    setup(cx);
+    let (handle, _) = open(cx, None).await;
+    let text = |cx: &TestAppContext| {
+        cx.read(|cx| actions::action_text(workspace::macros::START_STOP_MACRO_RECORDING, cx))
+    };
+    assert_eq!(text(cx).as_deref(), Some("Start Macro Recording"));
+    run(cx, handle, workspace::macros::START_STOP_MACRO_RECORDING);
+    assert!(cx.read(workspace::macros::is_recording));
+    assert_eq!(text(cx).as_deref(), Some("Stop Macro Recording"));
+    win(cx, handle, |window, cx| {
+        window.press("a", cx);
+        window.press("shift-b", cx);
+    });
+    run(cx, handle, workspace::macros::START_STOP_MACRO_RECORDING);
+    assert!(!cx.read(workspace::macros::is_recording));
+    let keys: Vec<String> = cx.read(|cx| {
+        workspace::macros::last_macro(cx)
+            .iter()
+            .map(|keystroke| keystroke.key.clone())
+            .collect()
+    });
+    assert_eq!(keys, ["a", "b"]);
+}

@@ -214,6 +214,17 @@ pub struct ToolWindowManager {
     /// registers.
     restored_visible: Option<Vec<SharedString>>,
     last_active: Option<SharedString>,
+    /// The current layout as Window | Layouts saved it (`StoreDefaultLayout`):
+    /// the open tool windows and the weights. `None` is the default layout.
+    stored_layout: Option<StoredLayout>,
+}
+
+/// A tool window layout: which tool windows are open and how much of the
+/// pane each side takes (`ToolWindowLayout`'s window infos).
+#[derive(Clone, Debug, PartialEq)]
+struct StoredLayout {
+    visible: Vec<SharedString>,
+    weights: HashMap<ToolWindowAnchor, f32>,
 }
 
 impl EventEmitter<ToolWindowEvent> for ToolWindowManager {}
@@ -279,6 +290,7 @@ impl ToolWindowManager {
             weights: HashMap::new(),
             restored_visible: None,
             last_active: None,
+            stored_layout: None,
         }
     }
 
@@ -524,6 +536,58 @@ impl ToolWindowManager {
     /// The tool window most recently activated, for `JumpToLastWindow`.
     pub fn last_active(&self) -> Option<&SharedString> {
         self.last_active.as_ref()
+    }
+
+    /// Window | Layouts | Save Changes in Current Layout
+    /// (`StoreDefaultLayout`): remembers the open tool windows and the
+    /// weights as the current layout.
+    pub fn store_current_layout(&mut self) {
+        self.stored_layout = Some(StoredLayout {
+            visible: self.visible_ids(),
+            weights: self.weights.clone(),
+        });
+    }
+
+    /// Window | Layouts | Restore Current Layout (`RestoreDefaultLayout`):
+    /// opens and closes the tool windows and sets the weights as the
+    /// current layout has them; the default layout until one was saved.
+    pub fn restore_current_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.stored_layout.clone() {
+            Some(layout) => self.apply_layout(&layout.visible, layout.weights, window, cx),
+            None => self.restore_default_layout(window, cx),
+        }
+    }
+
+    /// Window | Layouts | Default (`RestoreFactoryDefaultLayout`): the
+    /// tool windows open by default, at the default weights.
+    pub fn restore_default_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let visible: Vec<SharedString> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.descriptor.default_visible)
+            .map(|entry| entry.descriptor.id.clone())
+            .collect();
+        self.apply_layout(&visible, HashMap::new(), window, cx);
+    }
+
+    fn apply_layout(
+        &mut self,
+        visible: &[SharedString],
+        weights: HashMap<ToolWindowAnchor, f32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for id in self.visible_ids() {
+            if !visible.contains(&id) {
+                self.set_visible(&id, false, window, cx);
+            }
+        }
+        for id in visible {
+            self.set_visible(id, true, window, cx);
+        }
+        self.weights = weights;
+        cx.emit(ToolWindowEvent::LayoutChanged);
+        cx.notify();
     }
 
     /// Closes every tool window (`HideAllWindows`).
