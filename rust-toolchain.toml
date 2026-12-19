@@ -1,4 +1,4 @@
 # gpui-macros 0.3 uses str::trim_prefix, stable since Rust 1.100.
 [toolchain]
 channel = "1.100"
-components = ["rustfmt", "clippy"]
+components = ["rustfmt", "clippy", "rust-analyzer"]
