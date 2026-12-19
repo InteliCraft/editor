@@ -242,7 +242,11 @@ name = "blame"
 size = "1280x800"
 themes = ["dark", "light"]
 
-# Refactoring and code insight (milestone 4). No IntelliJ references yet.
+# Refactoring and code insight (milestone 4). IntelliJ IDEA Community has
+# no Rust support, so ij-look/{show-usages,find-usages,call-hierarchy,
+# parameter-info,rename-inplace,intentions}-dark.png were captured on a Java
+# copy of the inventory fixture (class Store, Main calling it): compared by
+# eye for layout, not by pixel.
 [[scene]]
 name = "rename-inplace"
 size = "1000x700"
@@ -294,8 +298,9 @@ name = "plugins-detail"
 size = "900x700"
 themes = ["dark", "light"]
 
-# Settings pages backed by features (milestone 4). No IntelliJ references
-# yet. In memory: nothing is read from or written to the user's settings.
+# Settings pages backed by features (milestone 4). Our pages show only the
+# options that work, so ij-look/settings-*-dark.png (IntelliJ 2026.3) are
+# compared by eye. In memory: nothing is read from or written to the user's settings.
 [[scene]]
 name = "settings-editor-general"
 size = "900x700"
