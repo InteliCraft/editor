@@ -11,6 +11,9 @@ use crate::{ActionId, ActionSpec};
 /// What runs when an action is performed.
 pub type ActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Reads an action's current state, for example whether a toggle is on.
+pub type ActionState<T> = Rc<dyn Fn(&App) -> T>;
+
 /// The GPUI action every keymap binding and menu item dispatches: run the
 /// registered action with this id.
 ///
@@ -56,6 +59,13 @@ pub struct ActionRegistry {
     /// The ids views handle themselves through their own [`RunAction`]
     /// listener, by the views' key context identifier.
     view_actions: IndexMap<SharedString, Vec<ActionId>>,
+    /// The main menu groups each action is in, outermost first.
+    group_paths: IndexMap<ActionId, Vec<SharedString>>,
+    /// The state of the toggle actions (IntelliJ's `ToggleAction`).
+    toggles: IndexMap<ActionId, ActionState<bool>>,
+    /// The texts that replace a spec's text while the action shows
+    /// (`AnAction.update` changing the presentation).
+    texts: IndexMap<ActionId, ActionState<SharedString>>,
 }
 
 impl Global for ActionRegistry {}
@@ -79,6 +89,9 @@ impl ActionRegistry {
     /// Removes an action's spec and handler, returning the spec.
     pub fn unregister(&mut self, id: &str) -> Option<ActionSpec> {
         self.handlers.shift_remove(id);
+        self.group_paths.shift_remove(id);
+        self.toggles.shift_remove(id);
+        self.texts.shift_remove(id);
         for added in self.groups.values_mut() {
             added.retain(|(action, _)| action.as_str() != id);
         }
@@ -158,6 +171,57 @@ impl ActionRegistry {
         })
     }
 
+    /// Records that `id` is in the menu group `path` (outermost first, for
+    /// example `["Edit", "Find"]`). Find Action shows the path beside the
+    /// action, as IntelliJ's `GotoActionModel` does with its group
+    /// mapping.
+    pub fn set_group_path(
+        &mut self,
+        id: impl Into<ActionId>,
+        path: impl IntoIterator<Item = impl Into<SharedString>>,
+    ) {
+        self.group_paths
+            .insert(id.into(), path.into_iter().map(Into::into).collect());
+    }
+
+    /// The menu group path of `id`, if it is in one.
+    pub fn group_path(&self, id: &str) -> Option<&[SharedString]> {
+        self.group_paths.get(id).map(Vec::as_slice)
+    }
+
+    /// Makes `id` a toggle action whose state `is_selected` reads
+    /// (IntelliJ's `ToggleAction.isSelected`): Find Action shows a switch
+    /// for it.
+    pub fn on_toggle_state(
+        &mut self,
+        id: impl Into<ActionId>,
+        is_selected: impl Fn(&App) -> bool + 'static,
+    ) {
+        self.toggles.insert(id.into(), Rc::new(is_selected));
+    }
+
+    /// How to read the state of `id`, if it is a toggle action.
+    pub fn toggle_state(&self, id: &str) -> Option<ActionState<bool>> {
+        self.toggles.get(id).cloned()
+    }
+
+    /// Gives `id` a text that depends on the application's state, shown
+    /// instead of the spec's text, as an action's `update` changes its
+    /// presentation in IntelliJ. Find Action still matches the spec's
+    /// text (the template presentation).
+    pub fn on_update_text(
+        &mut self,
+        id: impl Into<ActionId>,
+        text: impl Fn(&App) -> SharedString + 'static,
+    ) {
+        self.texts.insert(id.into(), Rc::new(text));
+    }
+
+    /// How to read the current text of `id`, if it changes.
+    pub fn text_state(&self, id: &str) -> Option<ActionState<SharedString>> {
+        self.texts.get(id).cloned()
+    }
+
     /// Adds `action` to the group `group` (for example
     /// [`TOOLS_MENU`](crate::TOOLS_MENU)), or moves it to `anchor` when it
     /// is there already. Unregistering the action removes it again.
@@ -215,6 +279,22 @@ pub fn run_action(id: &str, window: &mut Window, cx: &mut App) -> bool {
     };
     handler(window, cx);
     true
+}
+
+/// The text `id` shows now: the one [`ActionRegistry::on_update_text`]
+/// gives, else its spec's text.
+pub fn action_text(id: &str, cx: &App) -> Option<SharedString> {
+    let registry = cx.try_global::<ActionRegistry>()?;
+    match registry.text_state(id) {
+        Some(text) => Some(text(cx)),
+        None => registry.spec(id).map(|spec| spec.text().clone()),
+    }
+}
+
+/// Whether the toggle action `id` is on; `None` when it is not a toggle.
+pub fn toggle_state(id: &str, cx: &App) -> Option<bool> {
+    let state = cx.try_global::<ActionRegistry>()?.toggle_state(id)?;
+    Some(state(cx))
 }
 
 /// Whether `id` can run with the window's current focus: see

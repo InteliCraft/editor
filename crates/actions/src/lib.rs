@@ -39,7 +39,8 @@ pub use group::{EDITOR_POPUP_MENU, GroupAnchor, GroupItem, PROJECT_VIEW_POPUP_ME
 pub use install::{ActiveKeymap, InstallReport, install_keymap};
 pub use keymap::{Keymap, KeymapLibrary, LINUX_DEFAULT_KEYMAP, ResolvedKeymap, ShortcutWarning};
 pub use registry::{
-    ActionHandler, ActionRegistry, RunAction, handle_run_action, is_action_enabled, run_action,
+    ActionHandler, ActionRegistry, ActionState, RunAction, action_text, handle_run_action,
+    is_action_enabled, run_action, toggle_state,
 };
 pub use shortcut::{
     KeyStroke, KeyboardShortcut, ModifierKey, ModifierSet, MouseShortcut, Shortcut, ShortcutError,
