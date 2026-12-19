@@ -69,7 +69,9 @@ token_group! {
         dialog_size: IjSize,
         /// The width of the dialog's configuration tree.
         dialog_tree_width: i32,
-        /// The width of the form's label column.
+        /// The width of the form's label column: the widest label
+        /// ("Application parameters:", about 150) and the gap before the
+        /// fields, as IntelliJ aligns a form's fields after its widest label.
         form_label_width: i32,
         /// Between form rows (`UI.PanelFactory` vertical gap).
         form_row_gap: i32,
@@ -127,7 +129,7 @@ impl Source<'_> {
             status_ignored: self.color(&["Label.warningForeground"], self.pick(0xA46704, 0xBA9752)),
             dialog_size: IjSize::new(860, 560),
             dialog_tree_width: 240,
-            form_label_width: 140,
+            form_label_width: 166,
             form_row_gap: 8,
             dialog_insets: IjInsets::new(10, 12, 10, 12),
             popup_width: 300,

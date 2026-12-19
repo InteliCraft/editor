@@ -18,6 +18,7 @@ mod editor_scene;
 mod find_scene;
 mod git_extras_scene;
 mod plugins_scene;
+mod popups_scene;
 mod project_scene;
 mod refactoring_scene;
 mod run_console_scene;
@@ -147,6 +148,12 @@ fn main() -> Result<()> {
     cx.run_until_parked();
     cx.update_window(window.into(), |_, window, _| window.refresh())?;
     cx.run_until_parked();
+    if let Some(after_draw) = scene.after_draw() {
+        cx.update_window(window.into(), |_, window, cx| after_draw(window, cx))?;
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, _| window.refresh())?;
+        cx.run_until_parked();
+    }
     let image = cx.capture_screenshot(window.into())?;
     image.save(&options.out)?;
     println!(

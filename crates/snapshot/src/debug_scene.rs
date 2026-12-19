@@ -149,3 +149,14 @@ pub fn build_empty(window: &mut Window, cx: &mut App) -> AnyView {
     });
     workspace.into()
 }
+
+/// The `evaluate-dialog` scene: the `debug` scene with Evaluate Expression
+/// (Alt+F8) open on `items`, evaluated in the stopped frame.
+pub fn after_evaluate(window: &mut Window, cx: &mut App) {
+    let Some(session) = Intelicraft::session(window.window_handle(), cx) else {
+        return;
+    };
+    let debugger = session.read(cx).debugger().clone();
+    let dialog = debugger::open_evaluate(debugger, Some("items".to_owned()), window, cx);
+    dialog.update(cx, |dialog, cx| dialog.evaluate(cx));
+}

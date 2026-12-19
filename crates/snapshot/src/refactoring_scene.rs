@@ -5,6 +5,8 @@
 //!   selected in both of its occurrences, the one at the caret boxed.
 //! - `parameter-info`: Ctrl+P in `store.put("answer", b"42")`, on the
 //!   second argument.
+//! - `intentions`: Alt+Enter on `entry` in `Store::put`: the intentions
+//!   popup with rust-analyzer's assists.
 //! - `call-hierarchy`: the IDE frame with the Hierarchy tool window on the
 //!   callers of `Store::put`.
 
@@ -22,9 +24,10 @@ use lang_api::{
     Capability, DocumentChange, DocumentId, DocumentSnapshot, LangFuture, LanguageService,
 };
 use lsp_types::{
-    CallHierarchyIncomingCall, CallHierarchyItem, DocumentHighlight, DocumentHighlightKind,
-    ParameterInformation, ParameterLabel, Position, PrepareRenameResponse, Range, SignatureHelp,
-    SignatureHelpContext, SignatureInformation, SymbolKind,
+    CallHierarchyIncomingCall, CallHierarchyItem, CodeAction, CodeActionContext, CodeActionKind,
+    CodeActionOrCommand, DocumentHighlight, DocumentHighlightKind, ParameterInformation,
+    ParameterLabel, Position, PrepareRenameResponse, Range, SignatureHelp, SignatureHelpContext,
+    SignatureInformation, SymbolKind,
 };
 
 /// About sixty lines of ordinary Rust.
@@ -99,6 +102,7 @@ impl LanguageService for SampleService {
                 | Capability::DocumentHighlight
                 | Capability::SignatureHelp
                 | Capability::CallHierarchy
+                | Capability::CodeActions
         )
     }
 
@@ -167,6 +171,34 @@ impl LanguageService for SampleService {
         }))
     }
 
+    fn code_actions(
+        &self,
+        _: &DocumentId,
+        _: Range,
+        _: CodeActionContext,
+    ) -> LangFuture<Vec<CodeActionOrCommand>> {
+        let action = |title: &str, kind: CodeActionKind| {
+            CodeActionOrCommand::CodeAction(CodeAction {
+                title: title.to_owned(),
+                kind: Some(kind),
+                ..CodeAction::default()
+            })
+        };
+        ready(vec![
+            action("Inline variable", CodeActionKind::REFACTOR_INLINE),
+            action("Extract into variable", CodeActionKind::REFACTOR_EXTRACT),
+            action("Extract into function", CodeActionKind::REFACTOR_EXTRACT),
+            action(
+                "Add explicit type `Entry`",
+                CodeActionKind::REFACTOR_REWRITE,
+            ),
+            action(
+                "Convert to guarded return",
+                CodeActionKind::REFACTOR_REWRITE,
+            ),
+        ])
+    }
+
     fn prepare_call_hierarchy(
         &self,
         _: &DocumentId,
@@ -231,6 +263,11 @@ fn editor_scene(caret: usize, action: &'static str, window: &mut Window, cx: &mu
 pub fn build_rename_inplace(window: &mut Window, cx: &mut App) -> AnyView {
     let caret = offset(word("self.log.push(entry)", "entry", 0).start) + 2;
     editor_scene(caret, "RenameElement", window, cx)
+}
+
+pub fn build_intentions(window: &mut Window, cx: &mut App) -> AnyView {
+    let caret = offset(word("let entry", "entry", 0).start) + 2;
+    editor_scene(caret, "ShowIntentionActions", window, cx)
 }
 
 pub fn build_parameter_info(window: &mut Window, cx: &mut App) -> AnyView {

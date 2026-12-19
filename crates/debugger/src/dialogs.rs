@@ -210,7 +210,7 @@ impl Render for EvaluateDialog {
 
 /// Opens the Evaluate Expression dialog over `window`, with `expression`
 /// in its field.
-pub(crate) fn open_evaluate(
+pub fn open_evaluate(
     controller: Entity<DebuggerController>,
     expression: Option<String>,
     window: &mut Window,
@@ -565,7 +565,7 @@ impl Render for BreakpointsDialog {
 }
 
 /// Opens the Breakpoints dialog over `window`.
-pub(crate) fn open_breakpoints(
+pub fn open_breakpoints(
     controller: Entity<DebuggerController>,
     window: &mut Window,
     cx: &mut App,

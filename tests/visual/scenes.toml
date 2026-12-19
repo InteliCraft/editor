@@ -310,3 +310,67 @@ themes = ["dark", "light"]
 name = "settings-commit"
 size = "900x700"
 themes = ["dark", "light"]
+
+# Popups, menus and dialogs (milestone 4). No IntelliJ references: they
+# are checked by eye. Menus and popups open in the scene's `after_draw`,
+# once the frame is laid out.
+
+[[scene]]
+name = "recent-files"
+# Recent Files (Ctrl+E) over the app scene, both files listed.
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "editor-context-menu"
+# The editor's context menu, right-clicked in store.rs.
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "project-context-menu"
+# The Project view's context menu on the src folder.
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "main-menu"
+# The main menu under the hamburger button, File open.
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "intentions"
+# Alt+Enter on `entry`: the intentions popup with five assists.
+size = "1000x700"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "run-configurations"
+# The Run widget's configuration chooser, three configurations.
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "edit-configurations"
+# The Run/Debug Configurations dialog on 'Run inventory'.
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "breakpoints-dialog"
+# The Breakpoints dialog on a conditional breakpoint.
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "evaluate-dialog"
+# The debug scene with Evaluate Expression on `items`, evaluated.
+size = "1280x800"
+themes = ["dark", "light"]
+
+[[scene]]
+name = "branch-popup"
+# The Git branches popup over the commit fixture.
+size = "1280x800"
+themes = ["dark", "light"]

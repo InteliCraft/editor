@@ -67,7 +67,7 @@ use run::RunConfiguration;
 pub use breakpoints::{BreakpointStore, BreakpointSync, LineBreakpoint};
 pub use cargo::{Artifact, BuildOutput, build_spec, parse_build_output, pick_executable};
 pub use controller::{DEBUG_TOOL_WINDOW, DebuggerController, DebuggerEvent, FileOpener};
-pub use dialogs::{BreakpointsDialog, EvaluateDialog};
+pub use dialogs::{BreakpointsDialog, EvaluateDialog, open_breakpoints, open_evaluate};
 pub use session::{
     DebugSession, DebugSessionEvent, NodeKind, NodePath, SessionId, SessionState, VariableNode,
     VariableRow,
