@@ -785,6 +785,15 @@ token_group! {
         /// `Popup.Advertiser.borderInsets`, default 6,20 in the New UI (JBUI
         /// `Advertiser.borderInsets`).
         advertiser_insets: IjInsets,
+        /// The drop shadow around a big popup's window, measured on the
+        /// Search Everywhere references: black at 28%, blurred over 5px and
+        /// moved 1px right and down, so it fades over 4px above and left of
+        /// the popup and over 5px below and right.
+        shadow_color: IjColor,
+        /// See [`shadow_color`](Self::shadow_color).
+        shadow_blur: i32,
+        /// See [`shadow_color`](Self::shadow_color).
+        shadow_offset: i32,
     }
 }
 
@@ -2338,6 +2347,9 @@ impl Source<'_> {
             ),
             advertiser_insets: self
                 .insets("Popup.Advertiser.borderInsets", IjInsets::new(6, 20, 6, 20)),
+            shadow_color: IjColor::from_rgba(0, 0, 0, 56),
+            shadow_blur: 4,
+            shadow_offset: 1,
         }
     }
 
@@ -3065,11 +3077,16 @@ token_group! {
         single_contributor_limit: i32,
         /// The New UI header row (`SePopupHeaderPane`): `Header.insets`
         /// 2,4,0,9 around the 28px tab pills and the toolbar, 41 high in
-        /// 2026.3.
+        /// 2026.3, above its 1px line.
         header_height: i32,
         /// The header's left inset to the first pill: 7 inside the border.
         header_left_inset: i32,
-        /// The header's right inset after the toolbar: 21.
+        /// Above the header's centered content: `Header.insets` puts 2 above
+        /// and none below, and Swing floors the centering in the 39px left;
+        /// centering in 40 under 1 gives the same pixels.
+        header_top_inset: i32,
+        /// The header's right inset after the toolbar: 19, measured on the
+        /// 2026.3.1 references.
         header_right_inset: i32,
         /// A tab pill's height (`SeTabsPane`): 28.
         tab_pill_height: i32,
@@ -3126,6 +3143,28 @@ token_group! {
         footer_height: i32,
         /// The footer's horizontal text inset: 10.
         footer_padding: i32,
+        /// The footer's inset after "Open In Right Split": 16, measured
+        /// (the link panel's `BorderLayout(2, 0)` and its empty shortcut
+        /// label).
+        footer_right_padding: i32,
+        /// The footer path's font (`ExtendedInfoComponent`: the label font
+        /// scaled by `Popup.Advertiser.fontSizeOffset`): one point under
+        /// the label font, measured.
+        footer_font_size_offset: i32,
+        /// The longest footer path: `StringUtil.shortenTextWithEllipsis(
+        /// leftText, 80, 0)` keeps 77 characters and adds "...".
+        footer_text_max_length: i32,
+        /// A text result's gap between its icon and the line
+        /// (`TextSearchListAgnosticRenderer`, a `ColoredListCellRenderer`:
+        /// `SimpleColoredComponent.myIconTextGap` 2).
+        text_icon_gap: i32,
+        /// A text result's file and line end this much before the other
+        /// rows' right column (the renderer's `ipad` and its
+        /// `SelectablePanel`): 7, measured.
+        text_trailing_inset: i32,
+        /// A toggle action's switch stops 2 before the right column's end
+        /// (`SeActionItemPresentationRenderer`: `JBUI.Borders.empty(0, 2)`).
+        switch_right_inset: i32,
         /// The popup's height with results: the 2026.3 popup opens at
         /// 700×600 (`SePopupContentPane` preferred size).
         popup_height: i32,
@@ -3395,7 +3434,8 @@ impl Source<'_> {
             single_contributor_limit: 30,
             header_height: 41,
             header_left_inset: 7,
-            header_right_inset: 21,
+            header_top_inset: 1,
+            header_right_inset: 19,
             tab_pill_height: 28,
             tab_pill_arc: 10,
             tab_pill_padding: 11,
@@ -3436,6 +3476,12 @@ impl Source<'_> {
             ),
             footer_height: 32,
             footer_padding: 10,
+            footer_right_padding: 16,
+            footer_font_size_offset: -1,
+            footer_text_max_length: 80,
+            text_icon_gap: 2,
+            text_trailing_inset: 7,
+            switch_right_inset: 2,
             popup_height: 600,
         }
     }

@@ -460,3 +460,140 @@ async fn text_and_files_show_in_one_list_with_the_project(cx: &mut TestAppContex
         assert!(window.try_find("se-open-in-right-split").is_some());
     });
 }
+
+/// A project whose two files are open, `b.rs` selected.
+struct OpenFiles {
+    root: std::path::PathBuf,
+}
+
+impl OpenFiles {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir()
+            .join(format!("intelicraft-search-test-{}", std::process::id()))
+            .join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.rs"), "store a1\nstore a2\nstore a3\n").unwrap();
+        std::fs::write(root.join("b.rs"), "store b1\nstore b2\n").unwrap();
+        std::fs::write(root.join("c.rs"), "store c1\n").unwrap();
+        Self { root }
+    }
+}
+
+impl Drop for OpenFiles {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.root).ok();
+    }
+}
+
+impl search::FileProvider for OpenFiles {
+    fn files(&self, _: &App) -> std::sync::Arc<[search::FileEntry]> {
+        ["a.rs", "b.rs", "c.rs"]
+            .map(|name| search::FileEntry::new(self.root.join(name), ""))
+            .to_vec()
+            .into()
+    }
+
+    fn recent_files(&self, _: &App) -> Vec<search::FileEntry> {
+        Vec::new()
+    }
+
+    fn open_files(&self, _: &App) -> Vec<std::path::PathBuf> {
+        vec![self.root.join("b.rs"), self.root.join("a.rs")]
+    }
+
+    fn open(&self, _: &std::path::Path, _: &mut Window, _: &mut App) {}
+}
+
+#[gpui_kit::test]
+async fn text_reads_the_open_files_first_one_line_of_each_in_turn(cx: &mut TestAppContext) {
+    setup(cx);
+    let project = Rc::new(OpenFiles::new("open-files"));
+    cx.update(|cx| search::set_file_provider(project.clone(), cx));
+    let handle = open_window(cx).await;
+    win(cx, handle, |window, cx| {
+        search::open_search_with_query(SearchTab::Text, "store", window, cx);
+    });
+    settle(cx);
+    let view = popup(cx, handle).expect("popup is open");
+    assert_eq!(
+        cx.read(|cx| view.read(cx).rows()),
+        [
+            "store b1", "store a1", "store b2", "store a2", "store a3", "store c1"
+        ]
+        .map(SharedString::from)
+    );
+}
+
+#[gpui_kit::test]
+async fn the_all_tab_mixes_files_actions_and_text_by_weight(cx: &mut TestAppContext) {
+    setup(cx);
+    let scroll = Rc::new(Cell::new(true));
+    cx.update(|cx| {
+        let registry = ActionRegistry::global_mut(cx);
+        for (id, text, path) in [
+            (
+                "RestoreDefaultLayout",
+                "Restore Current Layout",
+                ["Window", "Tool Window Layouts"],
+            ),
+            (
+                "StartStopMacroRecording",
+                "Start/Stop Macro Recording",
+                ["Edit", "Macros"],
+            ),
+            (
+                "ToggleScroll",
+                "Scroll to Results During Typing",
+                ["Edit", "Find"],
+            ),
+        ] {
+            registry.register(ActionSpec::new(id, text));
+            registry.set_group_path(id, path);
+            registry.on_run(id, |_, _| {});
+        }
+        // The spec's text is matched; the updated text is shown.
+        registry.on_update_text("StartStopMacroRecording", |_| {
+            "Start Macro Recording".into()
+        });
+        let state = scroll.clone();
+        registry.on_toggle_state("ToggleScroll", move |_| state.get());
+        let state = scroll.clone();
+        registry.on_run("ToggleScroll", move |_, _| state.set(!state.get()));
+    });
+    let project = Rc::new(TempProject::new("mixed"));
+    cx.update(|cx| search::set_file_provider(project.clone(), cx));
+    let handle = open_window(cx).await;
+    win(cx, handle, |window, cx| {
+        search::open_search_with_query(SearchTab::All, "store", window, cx);
+    });
+    settle(cx);
+    let view = popup(cx, handle).expect("popup is open");
+    // The file (a word-start match from the name's start), the actions by
+    // their matching degree, ties alphabetically, then what weighs nothing:
+    // an action its description matches ("Show The files Opened REcently"),
+    // before the text, as the actions provider outranks the text one.
+    assert_eq!(
+        cx.read(|cx| view.read(cx).rows()),
+        [
+            "store.rs",
+            "Edit | Find: Scroll to Results During Typing",
+            "Start Macro Recording",
+            "Restore Current Layout",
+            "Recent Files",
+            "# A key-value STORE",
+            "struct Store;",
+            "fn store() {}",
+        ]
+        .map(SharedString::from)
+    );
+
+    // Enter on a toggle action flips it in place: the popup stays.
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    });
+    settle(cx);
+    assert!(!scroll.get());
+    assert!(popup(cx, handle).is_some(), "the popup stays open");
+}

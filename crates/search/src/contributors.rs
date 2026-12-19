@@ -13,7 +13,7 @@ use lang_api::{SymbolIndex, SymbolQuery, uri_to_path};
 
 use crate::contributor::{SearchContributor, SearchFuture};
 use crate::item::{SearchItem, SearchQuery, SearchTab, SearchTarget};
-use crate::matcher::{match_name, match_path};
+use crate::matcher::{match_name, match_path, matching_degree};
 
 /// Group order in the All tab, as IntelliJ lists them.
 mod order {
@@ -37,15 +37,45 @@ fn rank(mut items: Vec<SearchItem>, limit: usize) -> Vec<SearchItem> {
     items
 }
 
+/// Orders actions as `GotoActionModel.MatchedValue.compareWeights` does:
+/// the matching degree, then enabled before disabled, then the text
+/// alphabetically (ignoring a trailing ellipsis and case), then the shorter
+/// text; keeps `limit`.
+fn rank_actions(mut items: Vec<SearchItem>, limit: usize) -> Vec<SearchItem> {
+    fn key(item: &SearchItem) -> String {
+        item.name()
+            .trim_end_matches("...")
+            .trim_end_matches('…')
+            .to_lowercase()
+    }
+    items.sort_by(|a, b| {
+        b.weight()
+            .cmp(&a.weight())
+            .then_with(|| b.score().cmp(&a.score()))
+            .then_with(|| key(a).cmp(&key(b)))
+            .then_with(|| a.name().len().cmp(&b.name().len()))
+    });
+    items.truncate(limit);
+    items
+}
+
 // MARK: Actions
 
 /// What Find Action knows about one action, captured on the UI thread.
 struct ActionRow {
     id: ActionId,
+    /// The spec's text, which the pattern is matched against (IntelliJ's
+    /// template presentation).
     text: SharedString,
+    /// The text shown now (the updated presentation).
+    shown: SharedString,
     description: Option<SharedString>,
     icon: Option<IconKey>,
     shortcut: Option<SharedString>,
+    /// The main menu groups, joined as IntelliJ's `GroupMapping` shows them.
+    group: Option<SharedString>,
+    /// The state of a toggle action.
+    toggle: Option<bool>,
     enabled: bool,
 }
 
@@ -72,15 +102,26 @@ impl ActionsContributor {
         let keymap = ActiveKeymap::get(cx);
         registry
             .specs()
-            .map(|spec| ActionRow {
-                id: spec.id().clone(),
-                text: spec.text().clone(),
-                description: spec.description().cloned(),
-                icon: spec.icon().and_then(|name| IconKey::from_name(name)),
-                shortcut: keymap
-                    .and_then(|keymap| keymap.shortcuts(spec.id().as_str()).first())
-                    .map(|shortcut| display_shortcut(shortcut).into()),
-                enabled: registry.is_enabled(spec.id().as_str(), contexts),
+            .map(|spec| {
+                let id = spec.id().as_str();
+                ActionRow {
+                    id: spec.id().clone(),
+                    text: spec.text().clone(),
+                    shown: registry
+                        .text_state(id)
+                        .map_or_else(|| spec.text().clone(), |text| text(cx)),
+                    description: spec.description().cloned(),
+                    icon: spec.icon().and_then(|name| IconKey::from_name(name)),
+                    shortcut: keymap
+                        .and_then(|keymap| keymap.shortcuts(id).first())
+                        .map(|shortcut| display_shortcut(shortcut).into()),
+                    group: registry
+                        .group_path(id)
+                        .filter(|path| !path.is_empty())
+                        .map(|path| path.join(" | ").into()),
+                    toggle: registry.toggle_state(id).map(|state| state(cx)),
+                    enabled: registry.is_enabled(id, contexts),
+                }
             })
             .collect()
     }
@@ -119,33 +160,48 @@ impl SearchContributor for ActionsContributor {
                 if !row.enabled && !query.is_everywhere() {
                     continue;
                 }
-                let (score, matches) = match match_name(pattern, &row.text) {
-                    Some(found) => found.into_parts(),
-                    // A description match ranks under every name match
-                    // (`GotoActionModel` weighs them the same way).
+                // `calcElementWeight`: the matching degree of the spec's
+                // text. A description match weighs 0, under every name
+                // match.
+                let (weight, matches) = match match_name(pattern, &row.text) {
+                    Some(found) => {
+                        let degree = matching_degree(pattern, &row.text, found.positions());
+                        // The highlight marks the text shown.
+                        let shown = match_name(pattern, &row.shown)
+                            .map(|found| found.into_parts().1)
+                            .unwrap_or_default();
+                        (degree.max(0), shown)
+                    }
                     None => match row
                         .description
                         .as_deref()
                         .and_then(|description| match_name(pattern, description))
                     {
-                        Some(found) => (found.score() - 100, Vec::new()),
+                        Some(_) => (0, Vec::new()),
                         None => continue,
                     },
                 };
                 let mut item = SearchItem::new(
                     row.id.as_shared().clone(),
-                    row.text.clone(),
+                    row.shown.clone(),
                     SearchTarget::Action(row.id.clone()),
                 )
                 .with_icon(row.icon)
                 .with_name_matches(matches)
-                .with_score(score);
+                .with_score(if row.enabled { 0 } else { -1 })
+                .with_weight(weight);
                 if let Some(shortcut) = row.shortcut {
                     item = item.with_trailing(shortcut);
                 }
+                if let Some(group) = row.group {
+                    item = item.with_location(group);
+                }
+                if let Some(on) = row.toggle {
+                    item = item.with_switch(on);
+                }
                 items.push(item);
             }
-            rank(items, query.limit())
+            rank_actions(items, query.limit())
         })
     }
 
@@ -265,7 +321,7 @@ impl FileEntry {
         match self.project_name().filter(|_| self.in_project) {
             Some(project) => item
                 .with_trailing(project)
-                .with_trailing_icon(icons::nodes::IDEA_PROJECT),
+                .with_trailing_icon(icons::nodes::MODULE),
             None => item,
         }
     }
@@ -280,6 +336,14 @@ pub trait FileProvider: 'static {
 
     /// Recently opened files, most recent first.
     fn recent_files(&self, cx: &App) -> Vec<FileEntry>;
+
+    /// The files open in editors, the selected one first. The text search
+    /// reads them before the other files, as IntelliJ's
+    /// `FindInProjectTask` does. None by default.
+    fn open_files(&self, cx: &App) -> Vec<PathBuf> {
+        let _ = cx;
+        Vec::new()
+    }
 
     /// Opens `path` in an editor.
     fn open(&self, path: &Path, window: &mut Window, cx: &mut App);
@@ -391,8 +455,15 @@ impl SearchContributor for FilesContributor {
                     continue;
                 }
                 if let Some(found) = match_path(pattern, &file.directory, &file.name) {
+                    let file_pattern = pattern.rsplit('/').next().unwrap_or(pattern);
+                    let weight = matching_degree(file_pattern, &file.name, found.positions());
                     let (score, matches) = found.into_parts();
-                    items.push(file.item().with_name_matches(matches).with_score(score));
+                    items.push(
+                        file.item()
+                            .with_name_matches(matches)
+                            .with_score(score)
+                            .with_weight(weight),
+                    );
                 }
             }
             rank(items, query.limit())
@@ -575,6 +646,7 @@ impl SearchContributor for SymbolsContributor {
                     location.range.start.line,
                     symbol.name()
                 );
+                let weight = matching_degree(pattern, symbol.name(), matched.positions());
                 let (score, matches) = matched.into_parts();
                 let mut item = SearchItem::new(
                     id,
@@ -583,7 +655,8 @@ impl SearchContributor for SymbolsContributor {
                 )
                 .with_icon(Some(symbol_icon(symbol.kind())))
                 .with_name_matches(matches)
-                .with_score(score);
+                .with_score(score)
+                .with_weight(weight);
                 if let Some(container) = symbol.container() {
                     item = item.with_location(container.clone());
                 }
@@ -610,8 +683,9 @@ impl SearchContributor for SymbolsContributor {
 const TEXT_SEARCH_MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Text: the lines of the project's files that contain the pattern,
-/// ignoring case (`TextSearchContributor`). Each row shows the line and its
-/// file and line number; Enter opens the file at the line.
+/// ignoring case (`TextSearchContributor`): the open files' first, then
+/// the others (see [`FileProvider::open_files`]). Each row shows the line
+/// and its file and line number; Enter opens the file at the line.
 pub struct TextContributor {
     provider: Rc<dyn FileProvider>,
 }
@@ -621,6 +695,43 @@ impl TextContributor {
     pub fn new(provider: Rc<dyn FileProvider>) -> Self {
         Self { provider }
     }
+}
+
+/// The lines of `file` that contain `pattern` (lowercase), as text items.
+fn text_lines(
+    file: &FileEntry,
+    pattern: &str,
+    names: &std::collections::HashMap<&str, usize>,
+) -> Vec<SearchItem> {
+    let too_big = std::fs::metadata(&file.path)
+        .map(|meta| meta.len() > TEXT_SEARCH_MAX_FILE_BYTES)
+        .unwrap_or(true);
+    if too_big {
+        return Vec::new();
+    }
+    let Ok(text) = std::fs::read_to_string(&file.path) else {
+        return Vec::new();
+    };
+    let shown = if names.get(file.name.as_ref()).copied().unwrap_or(0) > 1 {
+        file.relative_path()
+    } else {
+        file.name.to_string()
+    };
+    text.lines()
+        .enumerate()
+        .filter(|(_, content)| content.to_lowercase().contains(pattern))
+        .map(|(line, content)| {
+            let line = line as u32;
+            let content = content.replace('\t', "    ");
+            SearchItem::new(
+                format!("{}:{line}", file.path.display()),
+                content.trim_end().to_owned(),
+                SearchTarget::Line(file.path.clone(), line),
+            )
+            .with_icon(Some(icons::nodes::TEXT_AREA))
+            .with_trailing(format!("{shown} {}", line + 1))
+        })
+        .collect()
 }
 
 impl SearchContributor for TextContributor {
@@ -642,6 +753,7 @@ impl SearchContributor for TextContributor {
 
     fn search(&self, query: &SearchQuery, cx: &App) -> SearchFuture {
         let files = self.provider.files(cx);
+        let open = self.provider.open_files(cx);
         let query = query.clone();
         Box::pin(async move {
             let pattern = query.text().to_lowercase();
@@ -653,47 +765,49 @@ impl SearchContributor for TextContributor {
             for file in files.iter() {
                 *names.entry(file.name.as_ref()).or_default() += 1;
             }
+            let searched: Vec<&FileEntry> = files
+                .iter()
+                .filter(|file| file.in_project || query.is_everywhere())
+                .collect();
+            // `FindInProjectTask` scans the open files first, each on its own
+            // worker, so their lines arrive interleaved: one line of each in
+            // turn here. The other files follow in project order.
+            let (mut first, rest): (Vec<&FileEntry>, Vec<&FileEntry>) = searched
+                .into_iter()
+                .partition(|file| open.contains(&file.path));
+            first.sort_by_key(|file| open.iter().position(|path| *path == file.path));
             let mut items = Vec::new();
-            'files: for file in files.iter() {
+            let mut lines: Vec<std::vec::IntoIter<SearchItem>> = Vec::new();
+            for file in first {
                 if query.is_cancelled() {
                     return Vec::new();
                 }
-                if !file.in_project && !query.is_everywhere() {
-                    continue;
-                }
-                let too_big = std::fs::metadata(&file.path)
-                    .map(|meta| meta.len() > TEXT_SEARCH_MAX_FILE_BYTES)
-                    .unwrap_or(true);
-                if too_big {
-                    continue;
-                }
-                let Ok(text) = std::fs::read_to_string(&file.path) else {
-                    continue;
-                };
-                let shown = if names.get(file.name.as_ref()).copied().unwrap_or(0) > 1 {
-                    file.relative_path()
-                } else {
-                    file.name.to_string()
-                };
-                for (line, content) in text.lines().enumerate() {
-                    if !content.to_lowercase().contains(&pattern) {
-                        continue;
-                    }
-                    let line = line as u32;
-                    let content = content.replace('\t', "    ");
-                    items.push(
-                        SearchItem::new(
-                            format!("{}:{line}", file.path.display()),
-                            content.trim_end().to_owned(),
-                            SearchTarget::Line(file.path.clone(), line),
-                        )
-                        .with_icon(Some(icons::nodes::TEXT_AREA))
-                        .with_trailing(format!("{shown} {}", line + 1)),
-                    );
-                    if items.len() >= query.limit() {
-                        break 'files;
+                lines.push(text_lines(file, &pattern, &names).into_iter());
+            }
+            'open: loop {
+                let mut any = false;
+                for file in &mut lines {
+                    if let Some(item) = file.next() {
+                        any = true;
+                        items.push(item);
+                        if items.len() >= query.limit() {
+                            break 'open;
+                        }
                     }
                 }
+                if !any {
+                    break;
+                }
+            }
+            for file in rest {
+                if items.len() >= query.limit() {
+                    break;
+                }
+                if query.is_cancelled() {
+                    return Vec::new();
+                }
+                let room = query.limit() - items.len();
+                items.extend(text_lines(file, &pattern, &names).into_iter().take(room));
             }
             items
         })

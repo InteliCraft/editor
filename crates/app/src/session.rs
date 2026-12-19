@@ -389,6 +389,32 @@ impl ProjectSession {
         self.workspace.upgrade()
     }
 
+    /// The files open in the workspace's editors, the selected one first,
+    /// then in tab order.
+    pub fn open_files(&self, cx: &gpui_kit::App) -> Vec<PathBuf> {
+        let Some(workspace) = self.workspace() else {
+            return Vec::new();
+        };
+        let workspace = workspace.read(cx);
+        let path_of = |item: &dyn workspace::EditorItem| {
+            crate::file_tab::FileTab::of(item)
+                .and_then(|tab| tab.read(cx).editor().read(cx).path().map(Path::to_path_buf))
+        };
+        let mut paths: Vec<PathBuf> = workspace
+            .active_item(cx)
+            .and_then(|item| path_of(item.as_ref()))
+            .into_iter()
+            .collect();
+        for (_, item) in workspace.items(cx) {
+            if let Some(path) = path_of(item.as_ref())
+                && !paths.contains(&path)
+            {
+                paths.push(path);
+            }
+        }
+        paths
+    }
+
     /// Opens `path` in an editor tab of this window, or activates the tab
     /// that already shows it, and records it in the recent files.
     pub fn open_file(

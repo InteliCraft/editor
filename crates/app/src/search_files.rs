@@ -67,6 +67,12 @@ impl FileProvider for ProjectFiles {
             .collect()
     }
 
+    fn open_files(&self, cx: &App) -> Vec<PathBuf> {
+        Self::active_session(cx)
+            .map(|session| session.read(cx).open_files(cx))
+            .unwrap_or_default()
+    }
+
     fn edited_files(&self, cx: &App) -> Vec<FileEntry> {
         let Some(session) = Self::active_session(cx) else {
             return Vec::new();

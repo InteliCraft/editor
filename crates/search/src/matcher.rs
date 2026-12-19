@@ -121,6 +121,144 @@ pub fn match_name(pattern: &str, name: &str) -> Option<NameMatch> {
     Some(NameMatch { score, positions })
 }
 
+/// IntelliJ's matching degree of a match (`MinusculeMatcher.matchingDegree`
+/// for `*pattern`, as `NameUtil.buildMatcher("*" + pattern)` builds it):
+/// 1000 for a match that starts a word, adjusted by case agreement, the
+/// number of fragments, skipped humps and whether the match starts or ends
+/// the name. Search Everywhere's All tab mixes the results of all
+/// contributors by it.
+///
+/// `positions` are the matched character indices of `name`, as
+/// [`match_name`] gives them; consecutive ones form a fragment.
+pub fn matching_degree(pattern: &str, name: &str, positions: &[usize]) -> i32 {
+    let pattern: Vec<char> = std::iter::once('*')
+        .chain(pattern.chars().filter(|c| !c.is_whitespace()))
+        .collect();
+    let chars: Vec<char> = name.chars().collect();
+    let mut fragments: Vec<std::ops::Range<usize>> = Vec::new();
+    for &position in positions {
+        match fragments.last_mut() {
+            Some(last) if last.end == position => last.end += 1,
+            _ => fragments.push(position..position + 1),
+        }
+    }
+    let Some(first) = fragments.first().cloned() else {
+        return 0;
+    };
+    if first.end > chars.len() || fragments.iter().any(|f| f.end > chars.len()) {
+        return 0;
+    }
+    let mut matching_case = 0;
+    let mut p: Option<usize> = None;
+    let mut skipped_humps = 0;
+    let mut next_hump_start = 0;
+    let mut hump_start_matched_upper_case = false;
+    'fragments: for (index, range) in fragments.iter().enumerate() {
+        for i in range.clone() {
+            let after_gap = i == range.start && index > 0;
+            let mut is_hump_start = false;
+            while next_hump_start <= i {
+                if next_hump_start == i {
+                    is_hump_start = true;
+                } else if after_gap {
+                    skipped_humps += 1;
+                }
+                next_hump_start =
+                    if next_hump_start < chars.len() && chars[next_hump_start].is_ascii_digit() {
+                        next_hump_start + 1
+                    } else {
+                        next_word(&chars, next_hump_start)
+                    };
+            }
+            let c = chars[i];
+            let from = p.map_or(0, |p| p + 1);
+            let Some(found) = (from..pattern.len()).find(|&k| chars_eq(pattern[k], c)) else {
+                break 'fragments;
+            };
+            p = Some(found);
+            let wanted = pattern[found];
+            if is_hump_start {
+                hump_start_matched_upper_case = c == wanted && wanted.is_uppercase();
+            }
+            matching_case += if after_gap && is_hump_start && wanted.is_lowercase() {
+                -10
+            } else if c == wanted {
+                if wanted.is_uppercase() {
+                    50
+                } else if is_hump_start {
+                    1
+                } else {
+                    0
+                }
+            } else if is_hump_start || (wanted.is_lowercase() && hump_start_matched_upper_case) {
+                -1
+            } else {
+                0
+            };
+        }
+    }
+    let start = first.start;
+    let word_start =
+        start == 0 || (is_word_start(&chars, start) && !is_word_start(&chars, start - 1));
+    let final_match = fragments.last().is_some_and(|last| last.end == chars.len());
+    (if word_start { 1000 } else { 0 }) + matching_case
+        - fragments.len() as i32
+        - skipped_humps * 10
+        // No hard separators: `afterSeparator` is false.
+        + 2
+        + i32::from(start == 0)
+        + i32::from(final_match)
+}
+
+/// `NameUtilCore.isWordStart`.
+fn is_word_start(chars: &[char], i: usize) -> bool {
+    let current = chars[i];
+    let previous = i.checked_sub(1).map(|j| chars[j]);
+    if current.is_uppercase() {
+        if previous.is_some_and(char::is_uppercase) {
+            return chars.get(i + 1).is_some_and(|next| next.is_lowercase());
+        }
+        return true;
+    }
+    if current.is_ascii_digit() {
+        return true;
+    }
+    if !current.is_alphabetic() {
+        return false;
+    }
+    previous.is_none_or(|previous| !previous.is_alphanumeric())
+}
+
+/// `NameUtilCore.nextWord`: where the hump after the one at `start` begins.
+fn next_word(chars: &[char], start: usize) -> usize {
+    if !chars[start].is_alphanumeric() {
+        return start + 1;
+    }
+    let mut i = start;
+    while i < chars.len() && chars[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i > start {
+        return i;
+    }
+    while i < chars.len() && chars[i].is_uppercase() {
+        i += 1;
+    }
+    if i > start + 1 {
+        if i == chars.len() || !chars[i].is_alphabetic() {
+            return i;
+        }
+        return i - 1;
+    }
+    if i == start {
+        i += 1;
+    }
+    while i < chars.len() && chars[i].is_alphabetic() && !is_word_start(chars, i) {
+        i += 1;
+    }
+    i
+}
+
 /// Matches a file `pattern` against a file: the name, or with `/` in the
 /// pattern, the directories too (`work/lib` finds `workspace/src/lib.rs`).
 /// The positions are indices into `name`.
@@ -224,6 +362,23 @@ mod tests {
         assert_eq!(found.positions(), [0, 1, 2]);
         assert!(match_path("ed/lib", "crates/workspace/src", "lib.rs").is_none());
         assert!(match_path("lib", "anything", "lib.rs").is_some());
+    }
+
+    fn degree(pattern: &str, name: &str) -> i32 {
+        let found = match_name(pattern, name).expect("matches");
+        matching_degree(pattern, name, found.positions())
+    }
+
+    #[test]
+    fn matching_degree_follows_minuscule_matcher() {
+        // A word-start match: 1000, minus the skipped humps and fragments.
+        assert_eq!(degree("store", "Scroll to Results During Typing"), 959);
+        assert_eq!(degree("store", "Start/Stop Macro Recording"), 959);
+        // Inside a word: no word-start bonus.
+        assert_eq!(degree("store", "Restore Current Layout"), 1);
+        assert_eq!(degree("store", "Restore Default Settings…"), 1);
+        // A file name that starts with the pattern ranks above all of them.
+        assert_eq!(degree("store", "store.rs"), 1003);
     }
 
     #[test]

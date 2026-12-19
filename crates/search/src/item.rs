@@ -212,7 +212,9 @@ pub struct SearchItem {
     location: Option<SharedString>,
     trailing: Option<SharedString>,
     trailing_icon: Option<IconKey>,
+    switch: Option<bool>,
     score: i32,
+    weight: i32,
     target: SearchTarget,
 }
 
@@ -232,7 +234,9 @@ impl SearchItem {
             location: None,
             trailing: None,
             trailing_icon: None,
+            switch: None,
             score: 0,
+            weight: 0,
             target,
         }
     }
@@ -271,6 +275,21 @@ impl SearchItem {
     /// The rank; higher is better.
     pub fn with_score(mut self, score: i32) -> Self {
         self.score = score;
+        self
+    }
+
+    /// The weight the All tab mixes results by, higher first: IntelliJ's
+    /// matching degree for names (see [`crate::matcher::matching_degree`]),
+    /// 0 for text. Items of equal weight keep their contributors' order.
+    pub fn with_weight(mut self, weight: i32) -> Self {
+        self.weight = weight;
+        self
+    }
+
+    /// Shows a switch in the given state at the right edge, as for a
+    /// toggle action.
+    pub fn with_switch(mut self, on: bool) -> Self {
+        self.switch = Some(on);
         self
     }
 
@@ -322,6 +341,16 @@ impl SearchItem {
     /// The rank.
     pub fn score(&self) -> i32 {
         self.score
+    }
+
+    /// The weight the All tab mixes results by.
+    pub fn weight(&self) -> i32 {
+        self.weight
+    }
+
+    /// The switch state of a toggle action, if the item shows one.
+    pub fn switch(&self) -> Option<bool> {
+        self.switch
     }
 
     /// What activating the item does.

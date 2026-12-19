@@ -189,6 +189,16 @@ pub fn open_search_with_query(
             .close_button(false)
             .entrance(DialogEntrance::None)
             .p_0()
+            .shadow(vec![gpui_kit::BoxShadow {
+                color: popup.shadow_color().into(),
+                offset: gpui_kit::point(
+                    ij_px(popup.shadow_offset(), cx),
+                    ij_px(popup.shadow_offset(), cx),
+                ),
+                blur_radius: ij_px(popup.shadow_blur(), cx),
+                spread_radius: gpui_kit::px(0.),
+                inset: false,
+            }])
             .bg(popup.background())
             .border(ij_px_f(popup.border_width(), cx))
             .border_color(popup.border_color())

@@ -19,7 +19,7 @@ use gpui_kit::{
 use ij_assets::{IjIcon, icons};
 use ij_theme::tokens::UI_FONT_SIZE;
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f, ij_radius};
-use ij_ui::ActionButton;
+use ij_ui::{ActionButton, OnOffButton, label_baseline_padding};
 
 use crate::contributor::{SearchContributor, SearchContributors};
 use crate::item::{CancelFlag, SearchItem, SearchQuery, SearchTab, SearchTarget};
@@ -219,6 +219,25 @@ impl SearchEverywhere {
             .collect()
     }
 
+    /// The rows in list order: each item's name, and "... more" for a
+    /// "more" row. A toggle action's name has its group path before it, as
+    /// the row shows it.
+    pub fn rows(&self) -> Vec<SharedString> {
+        self.rows
+            .iter()
+            .map(|row| match row {
+                RowKey::Item(group, item) => self
+                    .find_item(group, item)
+                    .map(|(_, item)| match (item.switch(), item.location()) {
+                        (Some(_), Some(group)) => format!("{group}: {}", item.name()).into(),
+                        _ => item.name().clone(),
+                    })
+                    .unwrap_or_default(),
+                RowKey::More(_) => "... more".into(),
+            })
+            .collect()
+    }
+
     /// The name of the selected item, if an item is selected.
     pub fn selected_name(&self) -> Option<SharedString> {
         let RowKey::Item(group, item) = self.selected.as_ref()? else {
@@ -365,19 +384,24 @@ impl SearchEverywhere {
                 }
             })
             .collect();
-        let mut rows = Vec::new();
-        for group in &groups {
-            let id = group.contributor.id();
-            rows.extend(
-                group
-                    .items
-                    .iter()
-                    .map(|item| RowKey::Item(id.clone(), item.id().clone())),
-            );
-            if group.has_more {
-                rows.push(RowKey::More(id));
+        let rows = if self.tab == SearchTab::All {
+            mixed_rows(&groups)
+        } else {
+            let mut rows = Vec::new();
+            for group in &groups {
+                let id = group.contributor.id();
+                rows.extend(
+                    group
+                        .items
+                        .iter()
+                        .map(|item| RowKey::Item(id.clone(), item.id().clone())),
+                );
+                if group.has_more {
+                    rows.push(RowKey::More(id));
+                }
             }
-        }
+            rows
+        };
         let previous = self.selected.take();
         self.selected = if select_first {
             rows.first().cloned()
@@ -482,6 +506,30 @@ impl SearchEverywhere {
     /// Opens an item, or loads more items for a "more" row.
     fn activate(&mut self, row: &RowKey, window: &mut Window, cx: &mut Context<Self>) {
         match row {
+            RowKey::More(group) if group == MIXED_MORE => {
+                // The All tab's one "more" row asks every contributor that
+                // has more for more.
+                if let Some(last) = self.rows.iter().rev().find_map(|row| match row {
+                    RowKey::Item(..) => Some(row.clone()),
+                    RowKey::More(_) => None,
+                }) {
+                    self.selected = Some(last);
+                }
+                let base = cx
+                    .ij_tokens()
+                    .search_everywhere()
+                    .multiple_contributors_limit();
+                let more: Vec<SharedString> = self
+                    .groups
+                    .iter()
+                    .filter(|group| group.has_more)
+                    .map(|group| group.contributor.id())
+                    .collect();
+                for group in more {
+                    *self.extra.entry(group).or_default() += base.max(1) as usize;
+                }
+                self.start_search(false, false, cx);
+            }
             RowKey::More(group) => {
                 let found = self
                     .groups
@@ -509,6 +557,12 @@ impl SearchEverywhere {
                 let Some((contributor, item)) = self.find_item(group, item) else {
                     return;
                 };
+                if item.switch().is_some() {
+                    // A toggle action changes in place and the popup stays
+                    // (`SeActionsProvider.processSelectedItem`).
+                    self.toggle(row, window, cx);
+                    return;
+                }
                 let (contributor, item) = (contributor.clone(), item.clone());
                 let origin = self.origin.clone();
                 self.close(window, cx);
@@ -526,6 +580,53 @@ impl SearchEverywhere {
     }
 }
 
+/// The group id of the All tab's single "more" row.
+const MIXED_MORE: &str = "all";
+
+/// The All tab's rows: every contributor's items in one list, by weight
+/// (IntelliJ's `SeResultListModel` inserts each result before the first
+/// one it outweighs; equal weights go by the providers' priorities,
+/// `platformProviderPriority`: recent files, classes, files, symbols,
+/// actions, then text, which is the contributors' order), then one "more"
+/// row when any contributor has more.
+fn mixed_rows(groups: &[ResultGroup]) -> Vec<RowKey> {
+    let mut items: Vec<(i32, RowKey)> = groups
+        .iter()
+        .flat_map(|group| {
+            let id = group.contributor.id();
+            group
+                .items
+                .iter()
+                .map(move |item| (item.weight(), RowKey::Item(id.clone(), item.id().clone())))
+        })
+        .collect();
+    // A stable sort: ties keep the contributors' order.
+    items.sort_by_key(|item| std::cmp::Reverse(item.0));
+    let mut rows: Vec<RowKey> = items.into_iter().map(|(_, row)| row).collect();
+    if groups.iter().any(|group| group.has_more) {
+        rows.push(RowKey::More(MIXED_MORE.into()));
+    }
+    rows
+}
+
+impl SearchEverywhere {
+    /// Runs the toggle action of `row` and searches again, so its switch
+    /// shows the new state.
+    fn toggle(&mut self, row: &RowKey, window: &mut Window, cx: &mut Context<Self>) {
+        let RowKey::Item(group, item) = row else {
+            return;
+        };
+        let Some((contributor, item)) = self.find_item(group, item) else {
+            return;
+        };
+        let (contributor, item) = (contributor.clone(), item.clone());
+        self.selected = Some(row.clone());
+        contributor.activate(&item, window, cx);
+        self.start_search(false, false, cx);
+        cx.notify();
+    }
+}
+
 fn placeholder(tab: SearchTab) -> &'static str {
     match tab {
         SearchTab::Actions => "Type action name",
@@ -538,6 +639,16 @@ fn placeholder(tab: SearchTab) -> &'static str {
 
 fn ui_font(offset: i32, cx: &App) -> gpui_kit::Pixels {
     ij_px(UI_FONT_SIZE + offset, cx)
+}
+
+/// `text` cut to `max` characters with "..." at the end
+/// (`StringUtil.shortenTextWithEllipsis(text, max, 0)`).
+fn shorten(text: &str, max: usize) -> SharedString {
+    if text.chars().count() <= max {
+        return SharedString::from(text.to_owned());
+    }
+    let kept: String = text.chars().take(max.saturating_sub(3)).collect();
+    format!("{kept}...").into()
 }
 
 /// `path` with the home folder shown as `~`, as IntelliJ's footer shows it.
@@ -566,8 +677,10 @@ impl SearchEverywhere {
             .flex_row()
             .items_center()
             .flex_none()
-            .h(ij_px(tokens.header_height(), cx))
+            // The header row, then its 1px line.
+            .h(ij_px(tokens.header_height() + 1, cx))
             .pl(ij_px(tokens.header_left_inset(), cx))
+            .pt(ij_px(tokens.header_top_inset(), cx))
             .pr(ij_px(tokens.header_right_inset(), cx))
             .gap(ij_px(tokens.tab_pill_gap(), cx))
             .bg(tokens.header_background())
@@ -639,7 +752,11 @@ impl SearchEverywhere {
                 }
             })
             .on_click(cx.listener(move |this, _, window, cx| this.set_tab(tab, window, cx)))
-            .child(tab.title())
+            .child(
+                div()
+                    .pt(label_baseline_padding(tokens.tab_pill_height(), cx))
+                    .child(tab.title()),
+            )
             .into_any_element()
     }
 
@@ -729,7 +846,13 @@ impl SearchEverywhere {
 
     /// A selectable row: inset by `Popup.Selection.leftRightInset`, with
     /// the rounded selection and `Popup.Selection.innerInsets` inside.
-    fn row(&self, row: &RowKey, content: Vec<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
+    fn row(
+        &self,
+        row: &RowKey,
+        content: Vec<AnyElement>,
+        gap: gpui_kit::Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let popup = *cx.ij_tokens().popup();
         let list = *cx.ij_tokens().list();
         let selected = self.selected.as_ref() == Some(row);
@@ -739,7 +862,9 @@ impl SearchEverywhere {
             .id(row.element_id())
             .test_support()
             .flex_none()
-            .px(ij_px(popup.selection_inset(), cx))
+            // `Popup.Selection.leftRightInset` counts from the popup's
+            // outer edge, its border included.
+            .px(ij_px(popup.selection_inset(), cx) - ij_px_f(popup.border_width(), cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.selected = Some(key.clone());
                 let key = key.clone();
@@ -753,7 +878,7 @@ impl SearchEverywhere {
                     .h(ij_px(list.row_height(), cx))
                     .pl(ij_px(inner.left, cx))
                     .pr(ij_px(inner.right, cx))
-                    .gap(ij_px(popup.icon_gap(), cx))
+                    .gap(gap)
                     .rounded(ij_radius(popup.selection_arc(), cx))
                     .whitespace_nowrap()
                     .overflow_hidden()
@@ -799,15 +924,42 @@ impl SearchEverywhere {
         } else {
             Vec::new()
         };
-        // An action shows its shortcut after its name and its group at the
-        // right; any other item its location after the name and its
-        // module, file or project at the right.
+        // An action shows its shortcut after its name and its group path at
+        // the right, or a switch when it is a toggle, with the group path
+        // before its name (`SeActionItemPresentationRenderer.getName`). Any
+        // other item shows its location after the name and its module, file
+        // or project at the right.
         let is_action = matches!(item.target(), SearchTarget::Action(_));
-        let (after_name, right) = if is_action {
-            (item.trailing().cloned(), item.location().cloned())
+        let is_line = matches!(item.target(), SearchTarget::Line(..));
+        let switch = item.switch();
+        let (prefix, after_name, right) = if is_action {
+            match switch {
+                Some(_) => (
+                    item.location()
+                        .map(|group| SharedString::from(format!("{group}: "))),
+                    item.trailing().cloned(),
+                    None,
+                ),
+                None => (None, item.trailing().cloned(), item.location().cloned()),
+            }
         } else {
-            (item.location().cloned(), item.trailing().cloned())
+            (None, item.location().cloned(), item.trailing().cloned())
         };
+        let popup = *cx.ij_tokens().popup();
+        // The selected row draws its secondary texts in the selection's
+        // foreground too.
+        let secondary_color = if selected {
+            cx.ij_tokens().list().selection_foreground()
+        } else {
+            text.info_foreground()
+        };
+        let gap = if is_line {
+            ij_px(tokens.text_icon_gap(), cx)
+        } else {
+            ij_px(popup.icon_gap(), cx)
+        };
+        // Swing's baseline in the row (`SimpleColoredComponent`).
+        let baseline = label_baseline_padding(cx.ij_tokens().list().row_height(), cx);
         let mut content = Vec::new();
         // An item without an icon keeps the icon's space, so names align.
         content.push(IjIcon::new(item.icon().unwrap_or(icons::EMPTY)).into_any_element());
@@ -819,10 +971,14 @@ impl SearchEverywhere {
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
-                .gap(ij_px(cx.ij_tokens().popup().icon_gap(), cx))
+                .gap(ij_px(popup.icon_gap(), cx))
+                .pt(baseline)
                 .child(
                     div()
+                        .flex()
+                        .flex_row()
                         .flex_none()
+                        .children(prefix)
                         .child(StyledText::new(item.name().clone()).with_highlights(highlights)),
                 )
                 .when_some(after_name, |this, secondary| {
@@ -831,7 +987,7 @@ impl SearchEverywhere {
                             .min_w_0()
                             .overflow_hidden()
                             .text_ellipsis()
-                            .text_color(text.info_foreground())
+                            .text_color(secondary_color)
                             .when(is_action, |this| {
                                 this.text_size(ui_font(tokens.shortcut_font_size_offset(), cx))
                             })
@@ -840,21 +996,45 @@ impl SearchEverywhere {
                 })
                 .into_any_element(),
         );
-        if right.is_some() || item.trailing_icon().is_some() {
+        if let Some(on) = switch {
+            content.push(
+                div()
+                    .flex_none()
+                    .mr(ij_px(tokens.switch_right_inset(), cx))
+                    .child(
+                        OnOffButton::new(
+                            SharedString::from(format!("se-switch-{}", item.id())),
+                            on,
+                        )
+                        .on_click({
+                            let row = row.clone();
+                            let view = cx.entity().downgrade();
+                            move |_, window, cx| {
+                                view.update(cx, |this, cx| this.toggle(&row, window, cx))
+                                    .ok();
+                            }
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        } else if right.is_some() || item.trailing_icon().is_some() {
             content.push(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .flex_none()
-                    .gap(ij_px(cx.ij_tokens().popup().icon_gap(), cx))
-                    .text_color(text.info_foreground())
-                    .children(right)
+                    .gap(ij_px(popup.icon_gap(), cx))
+                    .when(is_line, |this| {
+                        this.mr(ij_px(tokens.text_trailing_inset(), cx))
+                    })
+                    .text_color(secondary_color)
+                    .children(right.map(|right| div().pt(baseline).child(right)))
                     .children(item.trailing_icon().map(IjIcon::new))
                     .into_any_element(),
             );
         }
-        self.row(row, content, cx)
+        self.row(row, content, gap, cx)
     }
 
     fn render_more(&self, row: &RowKey, cx: &mut Context<Self>) -> AnyElement {
@@ -868,7 +1048,8 @@ impl SearchEverywhere {
                 .child("... more")
                 .into_any_element(),
         ];
-        self.row(row, content, cx)
+        let gap = ij_px(cx.ij_tokens().popup().icon_gap(), cx);
+        self.row(row, content, gap, cx)
     }
 
     /// The selected item's file, if it has one.
@@ -903,7 +1084,8 @@ impl SearchEverywhere {
             .items_center()
             .flex_none()
             .h(ij_px(tokens.footer_height(), cx))
-            .px(ij_px(tokens.footer_padding(), cx))
+            .pl(ij_px(tokens.footer_padding(), cx))
+            .pr(ij_px(tokens.footer_right_padding(), cx))
             .gap(ij_px(tokens.footer_padding(), cx))
             .bg(tokens.footer_background())
             .text_size(ui_font(0, cx))
@@ -914,8 +1096,15 @@ impl SearchEverywhere {
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
+                    .text_size(ui_font(tokens.footer_font_size_offset(), cx))
+                    .pt(label_baseline_padding(tokens.footer_height(), cx))
                     .text_color(tokens.footer_foreground())
-                    .children(path.as_deref().map(display_path)),
+                    .children(path.as_deref().map(|path| {
+                        shorten(
+                            &display_path(path),
+                            tokens.footer_text_max_length().max(4) as usize,
+                        )
+                    })),
             )
             .when(has_path, |this| {
                 this.child(
@@ -926,6 +1115,7 @@ impl SearchEverywhere {
                         .cursor_pointer()
                         .text_color(text.link_foreground())
                         .hover(|style| style.text_color(text.link_hover_foreground()))
+                        .pt(label_baseline_padding(tokens.footer_height(), cx))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.open_in_right_split(window, cx)),
                         )
@@ -987,7 +1177,15 @@ fn check_box(
                     )
                 }),
         )
-        .child(label)
+        .child(
+            div()
+                // Centered on the header's line, as the pills' text.
+                .pt(label_baseline_padding(
+                    cx.ij_tokens().search_everywhere().tab_pill_height(),
+                    cx,
+                ))
+                .child(label),
+        )
         .into_any_element()
 }
 
