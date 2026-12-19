@@ -36,6 +36,7 @@ jobs:
       - run: cargo xtask setup-zig
       # Debug adapters for the debugger tests (pinned, sha256-checked).
       - run: cargo xtask setup-tools
+      - run: cargo xtask progress --check
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace

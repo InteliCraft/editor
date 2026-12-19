@@ -13,6 +13,63 @@ A native, JVM-free IDE whose interface matches the IntelliJ Community "New UI"
 Intelicraft is an independent project, not affiliated with or endorsed by
 JetBrains.
 
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/showcase-light.png">
+  <img alt="Intelicraft with a Rust project open, Islands Dark" src="docs/showcase-dark.png">
+</picture>
+
+## Status
+
+Every tile is a unit of work. Solid tiles are built: green works as in
+IntelliJ, amber is partly there, orange is in the UI but does nothing yet.
+Outlined tiles are planned, coloured by milestone. Hover over a tile to see
+what it stands for.
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/progress-light.svg">
+  <img alt="Progress map: what Intelicraft implements and what is planned" src="docs/progress-dark.svg">
+</picture>
+
+<!-- progress:start -->
+| Area | Done | Partial | Stub | Planned | Progress |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Look and shell | 14 | 3 | 0 | 2 | 82% |
+| Editor | 12 | 0 | 0 | 10 | 55% |
+| Code insight | 12 | 0 | 0 | 5 | 71% |
+| Navigation | 13 | 0 | 0 | 2 | 87% |
+| Refactoring | 7 | 0 | 0 | 3 | 70% |
+| Project | 3 | 1 | 0 | 1 | 70% |
+| Version control | 12 | 0 | 0 | 5 | 71% |
+| Run and debug | 12 | 0 | 0 | 2 | 86% |
+| Languages | 9 | 0 | 0 | 6 | 60% |
+| Settings | 8 | 0 | 4 | 5 | 47% |
+| Plugins | 11 | 0 | 0 | 8 | 58% |
+| Marketplace | 4 | 0 | 0 | 5 | 44% |
+| Distribution | 2 | 0 | 0 | 6 | 25% |
+| **All** | 119 | 4 | 4 | 60 | 65% |
+<!-- progress:end -->
+
+The map and table come from [`docs/progress.toml`](docs/progress.toml), a
+hand-kept list of features and their status. After editing it, run:
+
+```sh
+cargo xtask progress
+```
+
+CI runs `cargo xtask progress --check` and fails when the map is stale.
+
+**Next:** milestone 5 makes plugins richer: grammars built in CI, themes,
+colour schemes and keymaps as plugins without code, language servers
+downloaded by the host, and an editable Settings › Keymap. Milestone 6 adds a
+marketplace server for ratings and download counts.
+
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [Writing plugins](docs/plugins.md)
+- [Debugger](docs/debugger.md)
+- [Terminal](docs/terminal.md)
+
 ## Building
 
 ```sh

@@ -1,0 +1,178 @@
+# What Intelicraft implements, and what is still to come.
+#
+# Hand-maintained. `cargo xtask progress` turns it into
+# docs/progress-dark.svg and docs/progress-light.svg for the README.
+#
+# Each [[area]] is one row of tiles. Each item draws `weight` tiles
+# (default 1); use the weight for a rough size of the work, so a big
+# feature counts for more than a small one.
+#
+# status:
+#   done     works as in IntelliJ, tested
+#   partial  works, but parts of the IntelliJ feature are missing
+#   stub     present in the UI but does nothing yet (a placeholder page,
+#            a greyed-out menu item)
+#   planned  not started; `milestone` says when (M5, M6, or "later")
+#
+# Progress counts done as 1, partial as 1/2, and stub and planned as 0.
+
+[[area]]
+name = "Look and shell"
+items = [
+  { name = "Islands Dark and Light, imported from IntelliJ data", status = "done", weight = 3 },
+  { name = "New UI icons and fonts", status = "done", weight = 2 },
+  { name = "Main frame: header, toolbar, stripes, islands", status = "done", weight = 3 },
+  { name = "Tool window layouts, saved per project", status = "done", weight = 2 },
+  { name = "Home frame (welcome)", status = "done", weight = 2 },
+  { name = "Main menu (unwired items are greyed out)", status = "partial", weight = 3 },
+  { name = "Notifications and balloons", status = "done" },
+  { name = "Status bar widgets", status = "done" },
+  { name = "Accessibility (screen readers)", status = "planned", milestone = "later", weight = 2 },
+]
+
+[[area]]
+name = "Editor"
+items = [
+  { name = "Editing, undo, selection, clipboard", status = "done", weight = 3 },
+  { name = "Tree-sitter highlighting with IntelliJ schemes", status = "done", weight = 2 },
+  { name = "Gutter: line numbers, folding, markers", status = "done", weight = 2 },
+  { name = "Tabs and splits", status = "done", weight = 2 },
+  { name = "Breadcrumbs", status = "done" },
+  { name = "Comment line and block", status = "done" },
+  { name = "In-file Find and Replace", status = "done" },
+  { name = "Multiple carets", status = "planned", milestone = "later", weight = 2 },
+  { name = "Live templates and snippets", status = "planned", milestone = "M5", weight = 2 },
+  { name = "Postfix completion", status = "planned", milestone = "later" },
+  { name = "Markdown preview", status = "planned", milestone = "later", weight = 2 },
+  { name = "Spell checking", status = "planned", milestone = "later" },
+  { name = "Local History", status = "planned", milestone = "later", weight = 2 },
+]
+
+[[area]]
+name = "Code insight"
+items = [
+  { name = "LSP client with retries", status = "done", weight = 3 },
+  { name = "Completion and documentation popups", status = "done", weight = 2 },
+  { name = "Diagnostics, Problems tool window", status = "done", weight = 2 },
+  { name = "Intentions and quick fixes", status = "done", weight = 2 },
+  { name = "Parameter Info, Quick Definition", status = "done" },
+  { name = "Highlight usages under the caret", status = "done" },
+  { name = "Structure tool window", status = "done" },
+  { name = "Extra tree-sitter queries: brackets, indents, outline", status = "planned", milestone = "M5", weight = 2 },
+  { name = "Native (non-LSP) inspections", status = "planned", milestone = "later", weight = 3 },
+]
+
+[[area]]
+name = "Navigation"
+items = [
+  { name = "Search Everywhere, Find Action, Go to File", status = "done", weight = 3 },
+  { name = "Go to Declaration, Implementation, Type, Super", status = "done", weight = 2 },
+  { name = "Back, Forward, Last Edit Location", status = "done" },
+  { name = "Recent Files", status = "done" },
+  { name = "Show Usages and Find Usages", status = "done", weight = 2 },
+  { name = "Find and Replace in Files", status = "done", weight = 2 },
+  { name = "Call and Type Hierarchy", status = "done", weight = 2 },
+  { name = "Bookmarks", status = "planned", milestone = "later" },
+  { name = "TODO tool window", status = "planned", milestone = "later" },
+]
+
+[[area]]
+name = "Refactoring"
+items = [
+  { name = "Rename in place and dialog, across files", status = "done", weight = 2 },
+  { name = "Global undo of multi-file edits", status = "done", weight = 2 },
+  { name = "Refactor This (server code actions)", status = "done" },
+  { name = "Reformat Code, Optimize Imports", status = "done" },
+  { name = "Actions on Save", status = "done" },
+  { name = "Native refactorings (extract, inline, move)", status = "planned", milestone = "later", weight = 3 },
+]
+
+[[area]]
+name = "Project"
+items = [
+  { name = "Project view, file watching, gitignore", status = "done", weight = 2 },
+  { name = "File colors and scopes", status = "partial" },
+  { name = "Recent projects", status = "done" },
+  { name = "Scratch files", status = "planned", milestone = "later" },
+]
+
+[[area]]
+name = "Version control"
+items = [
+  { name = "Branch widget and popup", status = "done", weight = 2 },
+  { name = "Change markers in the editor", status = "done" },
+  { name = "Commit tool window", status = "done", weight = 2 },
+  { name = "Diff viewer", status = "done", weight = 2 },
+  { name = "Git log", status = "done", weight = 2 },
+  { name = "Annotate (blame)", status = "done" },
+  { name = "Shelf", status = "done" },
+  { name = "Fetch, Pull, Push, Update Project", status = "done" },
+  { name = "Merge conflict resolution", status = "planned", milestone = "later", weight = 3 },
+  { name = "Rebase, cherry-pick, stash UI", status = "planned", milestone = "later", weight = 2 },
+]
+
+[[area]]
+name = "Run and debug"
+items = [
+  { name = "Run configurations, Cargo and scripts", status = "done", weight = 2 },
+  { name = "Run tool window and consoles", status = "done", weight = 2 },
+  { name = "Test results tree, gutter run markers", status = "done", weight = 2 },
+  { name = "Debugger on DAP (CodeLLDB, js-debug, Bun)", status = "done", weight = 3 },
+  { name = "Breakpoints, saved per project", status = "done" },
+  { name = "Terminal (libghostty-vt)", status = "done", weight = 2 },
+  { name = "Code coverage", status = "planned", milestone = "later", weight = 2 },
+]
+
+[[area]]
+name = "Languages"
+items = [
+  { name = "Rust (rust-analyzer, Cargo)", status = "done", weight = 3 },
+  { name = "TypeScript and JavaScript (tsc, Deno, Bun)", status = "done", weight = 3 },
+  { name = "Highlighting for Python, Go, C, Java, YAML and more", status = "done", weight = 2 },
+  { name = "XML (plugin grammar)", status = "done" },
+  { name = "Python, Go, C and C++ language servers", status = "planned", milestone = "later", weight = 3 },
+  { name = "Java (JVM-free, through a language server)", status = "planned", milestone = "later", weight = 3 },
+]
+
+[[area]]
+name = "Settings"
+items = [
+  { name = "Settings dialog: tree, search, Apply", status = "done", weight = 2 },
+  { name = "Pages backed by real features (15)", status = "done", weight = 4 },
+  { name = "Placeholder pages without a feature yet (16)", status = "stub", weight = 4 },
+  { name = "Keymaps: IntelliJ XML, per-desktop default", status = "done", weight = 2 },
+  { name = "Editable Settings > Keymap, custom keymaps", status = "planned", milestone = "M5", weight = 3 },
+  { name = "Color scheme editing", status = "planned", milestone = "later", weight = 2 },
+]
+
+[[area]]
+name = "Plugins"
+items = [
+  { name = "Wasmtime component host, WIT API 0.2", status = "done", weight = 3 },
+  { name = "SDK, sample plugins", status = "done", weight = 2 },
+  { name = "Install, update, uninstall, permissions", status = "done", weight = 2 },
+  { name = "Settings > Plugins, marketplace client", status = "done", weight = 2 },
+  { name = "Plugin grammars, settings forms, events, menus", status = "done", weight = 2 },
+  { name = "Grammars built in CI from a repo and commit", status = "planned", milestone = "M5", weight = 2 },
+  { name = "Plugins without code: themes, schemes, keymaps", status = "planned", milestone = "M5", weight = 3 },
+  { name = "Host-made downloads (language servers)", status = "planned", milestone = "M5", weight = 2 },
+  { name = "Finer process permissions", status = "planned", milestone = "M5" },
+]
+
+[[area]]
+name = "Marketplace"
+items = [
+  { name = "GitHub registry, Pages index, validation CI", status = "done", weight = 2 },
+  { name = "Publish action with build attestations", status = "done", weight = 2 },
+  { name = "Server: ratings and download counts", status = "planned", milestone = "M6", weight = 3 },
+  { name = "Attestation service for plugin CI (OIDC)", status = "planned", milestone = "M6", weight = 2 },
+]
+
+[[area]]
+name = "Distribution"
+items = [
+  { name = "CI: tests, clippy, deny, visual diff", status = "done", weight = 2 },
+  { name = "Linux packages (AppImage, Flatpak)", status = "planned", milestone = "later", weight = 2 },
+  { name = "Windows and macOS builds", status = "planned", milestone = "later", weight = 3 },
+  { name = "Auto-update", status = "planned", milestone = "later" },
+]
