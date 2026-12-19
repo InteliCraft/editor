@@ -16,17 +16,28 @@ token_group! {
         /// The target chooser's minimum width (measured: the popup is at
         /// least 300 wide with short rows).
         chooser_min_width: i32,
-        /// The Show Usages popup's minimum width (measured: 600).
+        /// The Show Usages popup's minimum width (measured 440).
         show_usages_min_width: i32,
+        /// The Show Usages header with the symbol and the count, its line
+        /// included (measured 41).
+        show_usages_header_height: i32,
+        /// The Show Usages toolbar row with the scope (measured 37, its
+        /// line included).
+        show_usages_toolbar_height: i32,
+        /// The Show Usages footer with the selected usage's file (measured
+        /// 36).
+        show_usages_footer_height: i32,
+        /// The header's and toolbar's horizontal insets (measured 20 before
+        /// the title, 20 after the last button).
+        show_usages_header_inset: i32,
+        /// The footer text's inset (measured 12).
+        show_usages_footer_inset: i32,
         /// How many rows the Show Usages popup shows before it scrolls
         /// (`ShowUsagesAction`: the table's visible rows are capped at 20).
         show_usages_visible_rows: i32,
         /// The gap between the Show Usages columns (`ShowUsagesTable`
         /// cells: `JBUI.Borders.empty(0, 4)` on each side, measured 8).
         show_usages_column_gap: i32,
-        /// The width of the Show Usages location column (measured: the
-        /// file name and line take up to 200).
-        show_usages_location_width: i32,
         /// The Find in Files popup's size (`FindPopupPanel` initial
         /// dimensions, measured 720×560).
         find_popup_size: IjSize,
@@ -80,10 +91,14 @@ impl Source<'_> {
     pub(super) fn find(&self) -> FindTokens {
         FindTokens {
             chooser_min_width: 300,
-            show_usages_min_width: 600,
+            show_usages_min_width: 440,
+            show_usages_header_height: 41,
+            show_usages_toolbar_height: 37,
+            show_usages_footer_height: 36,
+            show_usages_header_inset: 20,
+            show_usages_footer_inset: 12,
             show_usages_visible_rows: 20,
             show_usages_column_gap: 8,
-            show_usages_location_width: 200,
             find_popup_size: IjSize::new(720, 560),
             find_popup_results_proportion: 0.4,
             find_popup_scopes_insets: self

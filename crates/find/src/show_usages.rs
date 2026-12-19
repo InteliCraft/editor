@@ -10,11 +10,10 @@ use editor::UsageQuery;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontFeatures,
-    FontWeight, HighlightStyle, Render, ScrollHandle, SharedString, StyledText, Task, WeakEntity,
-    Window, div,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    HighlightStyle, Render, ScrollHandle, SharedString, StyledText, Task, WeakEntity, Window, div,
 };
-use ij_assets::{EDITOR_FONT_FAMILY, IjIcon, icons};
+use ij_assets::{IjIcon, icons};
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f, ij_radius};
 use ij_ui::ActionButton;
 
@@ -27,6 +26,8 @@ pub(crate) const KEY_CONTEXT: &str = "ShowUsages";
 /// The Show Usages popup's state.
 pub struct ShowUsagesPopup {
     symbol: SharedString,
+    /// The project root the footer's path is relative to.
+    root: Option<std::path::PathBuf>,
     query: Option<UsageQuery>,
     usages: Vec<Usage>,
     searching: bool,
@@ -64,8 +65,10 @@ pub fn show_usages_list_popup(
     cx: &mut App,
 ) {
     let symbol = symbol.into();
+    let root = project_root(window, cx);
     let popup = cx.new(|cx| ShowUsagesPopup {
         symbol,
+        root,
         query: None,
         usages,
         searching: false,
@@ -75,6 +78,12 @@ pub fn show_usages_list_popup(
         _search: Task::ready(()),
     });
     open(popup, position, window, cx);
+}
+
+/// The root of `window`'s project, if it shows one.
+fn project_root(window: &Window, cx: &App) -> Option<std::path::PathBuf> {
+    let workspace = workspace::Workspace::for_window(window, cx)?;
+    Some(workspace.read(cx).project().root().to_path_buf())
 }
 
 fn open(
@@ -109,6 +118,7 @@ impl ShowUsagesPopup {
         });
         Self {
             symbol: query.symbol().clone(),
+            root: project_root(window, cx),
             query: Some(query),
             usages: Vec::new(),
             searching: true,
@@ -205,38 +215,35 @@ impl ShowUsagesPopup {
         }
     }
 
+    /// The header: the symbol, then the count and Open in Find Window on
+    /// the right.
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let popup = *cx.ij_tokens().popup();
-        let insets = popup.header_insets();
-        let gray = cx.ij_tokens().find().count_foreground();
+        let find = *cx.ij_tokens().find();
+        let gray = find.count_foreground();
         let entity = cx.weak_entity();
         div()
             .flex()
             .flex_row()
             .items_center()
             .flex_none()
-            .gap(ij_px(cx.ij_tokens().popup().icon_gap(), cx))
-            .pl(ij_px(insets.left, cx))
-            .pr(ij_px(insets.right, cx))
-            .py(ij_px(insets.top / 2, cx))
-            .bg(popup.header_background())
+            .h(ij_px(find.show_usages_header_height(), cx))
+            .gap(ij_px(popup.icon_gap(), cx))
+            .pl(ij_px(find.show_usages_header_inset(), cx))
+            .pr(ij_px(find.show_usages_header_inset(), cx) - ij_px(popup.icon_gap(), cx))
+            .border_b(ij_px_f(1., cx))
+            .border_color(popup.border_color())
             .text_color(popup.header_foreground())
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.symbol.clone()),
             )
-            .child(div().text_color(gray).child(self.count_text()))
-            .child(div().flex_1())
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .text_color(gray)
-                    .child("Project Files")
-                    .child(IjIcon::new(icons::general::CHEVRON_DOWN)),
-            )
+            .child(div().flex_none().text_color(gray).child(self.count_text()))
             .child(
                 ActionButton::new(
                     "show-usages-open-in-find",
@@ -249,6 +256,62 @@ impl ShowUsagesPopup {
                     let _ = entity.update(cx, |this, cx| this.open_in_find_window(window, cx));
                 }),
             )
+    }
+
+    /// The toolbar under the header: the search scope.
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let popup = *cx.ij_tokens().popup();
+        let find = *cx.ij_tokens().find();
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_none()
+            .h(ij_px(find.show_usages_toolbar_height(), cx))
+            .px(ij_px(find.show_usages_header_inset(), cx))
+            .border_b(ij_px_f(1., cx))
+            .border_color(popup.border_color())
+            .child(
+                div()
+                    .id("show-usages-scope")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(ij_px(popup.icon_gap(), cx) / 2.)
+                    .child("Project Files")
+                    .child(IjIcon::new(icons::general::CHEVRON_DOWN)),
+            )
+    }
+
+    /// The footer: the selected usage's file, relative to the project.
+    fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let find = *cx.ij_tokens().find();
+        let path = self
+            .usages
+            .get(self.selected)
+            .map(|usage| {
+                let path = usage.path();
+                self.root
+                    .as_deref()
+                    .and_then(|root| path.strip_prefix(root).ok())
+                    .unwrap_or(path)
+                    .display()
+                    .to_string()
+            })
+            .unwrap_or_default();
+        div()
+            .id("show-usages-footer")
+            .flex()
+            .items_center()
+            .flex_none()
+            .h(ij_px(find.show_usages_footer_height(), cx))
+            .px(ij_px(find.show_usages_footer_inset(), cx))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_ellipsis()
+            .text_size(ij_px(ij_theme::tokens::UI_FONT_SIZE - 1, cx))
+            .text_color(cx.ij_tokens().text().info_foreground())
+            .child(SharedString::from(path))
     }
 
     fn row(&self, index: usize, usage: &Usage, cx: &mut Context<Self>) -> AnyElement {
@@ -303,24 +366,23 @@ impl ShowUsagesPopup {
                     .when(!selected, |this| {
                         this.hover(|style| style.bg(list.hover_background()))
                     })
-                    .child(IjIcon::new(project::file_icon(&name)))
                     .child(
                         div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
                             .flex_none()
-                            .w(ij_px(find.show_usages_location_width(), cx))
-                            .overflow_hidden()
-                            .text_color(gray)
-                            .child(usage.location()),
+                            .gap(ij_px(popup.icon_gap(), cx) / 2.)
+                            .child(IjIcon::new(project::file_icon(&name)))
+                            .child(name.clone()),
                     )
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .font_family(EDITOR_FONT_FAMILY)
-                            .font_features(FontFeatures::disable_ligatures())
-                            .child(code),
-                    ),
+                            .flex_none()
+                            .text_color(gray)
+                            .child(SharedString::from((usage.line() + 1).to_string())),
+                    )
+                    .child(div().flex_1().min_w_0().overflow_hidden().child(code)),
             )
             .into_any_element()
     }
@@ -384,6 +446,7 @@ impl Render for ShowUsagesPopup {
             .shadow_lg()
             .text_size(ij_px(ij_theme::tokens::UI_FONT_SIZE, cx))
             .child(self.header(cx))
+            .child(self.toolbar(cx))
             .child(
                 div()
                     .id("show-usages-rows")
@@ -395,5 +458,6 @@ impl Render for ShowUsagesPopup {
                     .children(rows)
                     .children(empty),
             )
+            .child(self.footer(cx))
     }
 }
