@@ -104,6 +104,23 @@ pub fn open_tab(
     Some(tab)
 }
 
+/// A Find tool window tab searching `source`: a new one with `new_tab`,
+/// else the selected search tab, reused.
+pub fn open_search(
+    source: UsageSource,
+    new_tab: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Entity<UsageView>> {
+    if new_tab {
+        return open_tab(source, window, cx);
+    }
+    let view = ensure_find_tool_window(window, cx)?;
+    let tab = view.update(cx, |view, cx| view.replace_search(source, window, cx));
+    activate(&tab, window, cx);
+    Some(tab)
+}
+
 /// The usages of `symbol` found already, in a new tab, as Show Usages'
 /// "Open in Find Window" does; Rerun searches again with `query`.
 pub fn show_usages_in_find_window(

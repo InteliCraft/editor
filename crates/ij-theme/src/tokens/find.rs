@@ -46,6 +46,22 @@ token_group! {
         /// The gap between the field's toggles (`SearchTextArea` action
         /// buttons, measured 2).
         find_popup_toggle_gap: i32,
+        /// A Find in Files scope tab's height (`FindPopupScopeUIImpl`'s
+        /// toggle buttons, measured 22).
+        find_popup_scope_height: i32,
+        /// A scope tab's text padding (measured 6).
+        find_popup_scope_padding: i32,
+        /// Between scope tabs (measured 4).
+        find_popup_scope_gap: i32,
+        /// The scope tabs' font size offset (`JBFont.small()`, measured 12).
+        find_popup_scope_font_delta: i32,
+        /// The preview's header: the file name and its folder (measured 36
+        /// high, the text 23 from the popup's edge).
+        find_popup_preview_header_height: i32,
+        /// See [`find_popup_preview_header_height`](Self::find_popup_preview_header_height).
+        find_popup_preview_header_inset: i32,
+        /// The File mask combo box's width (measured 78).
+        find_popup_mask_width: i32,
         /// The share of the Find tool window the usage tree takes; the
         /// preview has the rest (`UsageViewImpl`'s preview splitter,
         /// default 0.5).
@@ -76,6 +92,13 @@ impl Source<'_> {
                 .insets("FindPopup.bottomPanelInsets", IjInsets::new(4, 18, 4, 18)),
             find_popup_field_height: 36,
             find_popup_toggle_gap: 2,
+            find_popup_scope_height: 22,
+            find_popup_scope_padding: 6,
+            find_popup_scope_gap: 4,
+            find_popup_scope_font_delta: -1,
+            find_popup_preview_header_height: 36,
+            find_popup_preview_header_inset: 23,
+            find_popup_mask_width: 78,
             find_window_tree_proportion: 0.5,
             find_window_toolbar_width: 30,
             count_foreground: self.color(

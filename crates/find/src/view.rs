@@ -728,6 +728,35 @@ impl FindToolWindow {
         view
     }
 
+    /// Searches `source` in the selected tab's place, as Find in Files does
+    /// without "Open results in new tab"; adds a tab when none is
+    /// selected or the selected one previews a refactoring.
+    pub fn replace_search(
+        &mut self,
+        source: UsageSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<UsageView> {
+        let reusable = self
+            .selected_tab(cx)
+            .filter(|tab| !tab.read(cx).is_refactoring_preview());
+        let Some(old) = reusable else {
+            return self.add_search(source, window, cx);
+        };
+        let old_id = old.read(cx).id;
+        let id = self.take_id();
+        let root = self.root.clone();
+        let view = cx.new(|cx| UsageView::new(id, root, source, Vec::new(), window, cx));
+        self.add_tab(view.clone(), cx);
+        // In the old tab's place.
+        if let Some(index) = self.tabs.iter().position(|tab| tab.read(cx).id == old_id) {
+            let new = self.tabs.pop().expect("the tab just added");
+            self.tabs[index] = new;
+        }
+        cx.notify();
+        view
+    }
+
     /// Adds a tab with the usages of `symbol` found already.
     pub fn add_usages(
         &mut self,

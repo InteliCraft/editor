@@ -21,19 +21,17 @@ use std::time::Duration;
 use editor::FileEditor;
 use futures::StreamExt as _;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontFeatures, FontWeight, Global,
-    HighlightStyle, KeyBinding, Render, ScrollHandle, SharedString, StyledText, Subscription, Task,
-    WeakEntity, Window, div, relative,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, Global, HighlightStyle,
+    KeyBinding, Render, ScrollHandle, SharedString, StyledText, Subscription, Task, WeakEntity,
+    Window, div, relative,
 };
-use ij_assets::{EDITOR_FONT_FAMILY, IjIcon, icons};
+use ij_assets::{IjIcon, icons};
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f, ij_radius};
-use ij_ui::ActionButton;
+use ij_ui::{ActionButton, CheckBox, PushButton};
 use lsp_types::{TextEdit, WorkspaceEdit};
 
 use crate::search::{FindModel, FindScope, search_text};
@@ -112,6 +110,9 @@ pub struct FindPopup {
     replacement: Entity<InputState>,
     mask: Entity<InputState>,
     mask_enabled: bool,
+    /// "Open results in new tab": Open in Find Window adds a tab instead of
+    /// reusing the last one.
+    open_in_new_tab: bool,
     directory: Entity<InputState>,
     results: Vec<Usage>,
     files: usize,
@@ -245,6 +246,7 @@ impl FindPopup {
             replacement,
             mask,
             mask_enabled: false,
+            open_in_new_tab: false,
             directory,
             results: Vec::new(),
             files: 0,
@@ -498,7 +500,7 @@ impl FindPopup {
     }
 
     /// Open in Find Window (Ctrl+Enter): the search in a Find tool window
-    /// tab.
+    /// tab, a new one with "Open results in new tab".
     pub fn open_in_find_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_model(cx);
         if self.model.query().is_empty() {
@@ -506,9 +508,10 @@ impl FindPopup {
         }
         self.remember(cx);
         let model = self.model.clone();
+        let new_tab = self.open_in_new_tab;
         window.close_dialog(cx);
         window.defer(cx, move |window, cx| {
-            crate::windows::open_tab(UsageSource::Text(model), window, cx);
+            crate::windows::open_search(UsageSource::Text(model), new_tab, window, cx);
         });
     }
 
@@ -634,7 +637,7 @@ impl FindPopup {
             .child(div().text_color(gray).child(count))
             .child(div().flex_1())
             .child(
-                Checkbox::new("find-file-mask-enabled")
+                CheckBox::new("find-file-mask-enabled")
                     .label("File mask:")
                     .checked(self.mask_enabled)
                     .on_click(move |checked: &bool, window, cx| {
@@ -645,17 +648,60 @@ impl FindPopup {
                         });
                     }),
             )
-            .child(
-                div()
-                    .w(ij_px(
-                        cx.ij_tokens().find().show_usages_location_width() / 2,
-                        cx,
-                    ))
-                    .child(Input::new(&self.mask).disabled(!self.mask_enabled)),
-            )
+            .child(self.mask_combo(cx))
             .child(
                 ActionButton::new("find-filter", icons::general::FILTER)
                     .tooltip("Filter Search Results"),
+            )
+            .child(ActionButton::new("find-pin", icons::general::PIN).tooltip("Pin Window"))
+    }
+
+    /// The File mask: an editable combo box (`ComboBox` with the masks
+    /// used before), grayed out until its check box is on.
+    fn mask_combo(&self, cx: &App) -> impl IntoElement + use<> {
+        let component = *cx.ij_tokens().component();
+        let settings = *cx.ij_tokens().settings();
+        let find = *cx.ij_tokens().find();
+        let enabled = self.mask_enabled;
+        let margin = component.text_field_margin();
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_none()
+            .w(ij_px(find.find_popup_mask_width(), cx))
+            .h(ij_px(settings.combo_height(), cx))
+            .rounded(ij_radius(component.arc() * 2, cx))
+            .border(ij_px_f(1., cx))
+            .map(|this| {
+                if enabled {
+                    this.border_color(component.border_color())
+                        .bg(component.text_field_background())
+                } else {
+                    this.border_color(component.disabled_border_color())
+                        .text_color(cx.ij_tokens().text().disabled_foreground())
+                }
+            })
+            .child(
+                Input::new(&self.mask)
+                    .appearance(false)
+                    .disabled(!enabled)
+                    .flex_1()
+                    .min_w_0()
+                    .pl(ij_px(margin.left - component.focus_width(), cx))
+                    .pr_0()
+                    .text_size(ij_px(ij_theme::tokens::UI_FONT_SIZE, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h_full()
+                    .px(ij_px(margin.right, cx))
+                    .border_l(ij_px_f(1., cx))
+                    .border_color(component.disabled_border_color())
+                    .child(IjIcon::new(icons::general::CHEVRON_DOWN)),
             )
     }
 
@@ -738,7 +784,9 @@ impl FindPopup {
 
     fn scopes(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let se = *cx.ij_tokens().search_everywhere();
-        let insets = cx.ij_tokens().find().find_popup_scopes_insets();
+        let find = *cx.ij_tokens().find();
+        let buttons = *cx.ij_tokens().action_button();
+        let insets = find.find_popup_scopes_insets();
         let scopes = [
             FindScope::Project,
             FindScope::Module,
@@ -756,19 +804,24 @@ impl FindPopup {
                     .flex()
                     .items_center()
                     .flex_none()
-                    .h(ij_px(se.tab_pill_height(), cx))
-                    .px(ij_px(se.tab_pill_padding(), cx))
+                    .h(ij_px(find.find_popup_scope_height(), cx))
+                    .px(ij_px(find.find_popup_scope_padding(), cx))
                     .rounded(ij_radius(se.tab_pill_arc(), cx))
+                    .text_size(ij_px(
+                        ij_theme::tokens::UI_FONT_SIZE + find.find_popup_scope_font_delta(),
+                        cx,
+                    ))
                     .border(ij_px_f(1., cx))
                     .whitespace_nowrap()
                     .text_color(se.tab_foreground())
+                    // Toggle actions of an `ActionToolbar`: a selected one
+                    // keeps the pressed fill (`ActionButtonLook`).
+                    .border_color(gpui_kit::transparent_black())
                     .map(|this| {
                         if selected {
-                            this.bg(se.tab_selected_background())
-                                .border_color(se.tab_selected_border())
+                            this.bg(buttons.pressed_background())
                         } else {
-                            this.border_color(gpui_kit::transparent_black())
-                                .hover(|style| style.bg(se.tab_hover_color()))
+                            this.hover(|style| style.bg(buttons.hover_background()))
                         }
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -785,7 +838,7 @@ impl FindPopup {
             .flex_row()
             .items_center()
             .flex_none()
-            .gap(ij_px(cx.ij_tokens().popup().icon_gap(), cx))
+            .gap(ij_px(find.find_popup_scope_gap(), cx))
             .pt(ij_px(insets.top.max(se.field_insets().top), cx))
             .pb(ij_px(insets.bottom.max(se.field_insets().top), cx))
             .pl(ij_px(insets.left, cx))
@@ -844,15 +897,7 @@ impl FindPopup {
                     .when(!selected, |this| {
                         this.hover(|style| style.bg(list.hover_background()))
                     })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .font_family(EDITOR_FONT_FAMILY)
-                            .font_features(FontFeatures::disable_ligatures())
-                            .child(code),
-                    )
+                    .child(div().flex_1().min_w_0().overflow_hidden().child(code))
                     .child(div().flex_none().text_color(gray).child(format!(
                         "{} {}",
                         usage.file_name(),
@@ -880,25 +925,65 @@ impl FindPopup {
             .border_t(ij_px_f(1., cx))
             .border_color(cx.ij_tokens().search_everywhere().separator_color())
             .child(
-                Button::new("find-open-in-find-window")
-                    .label("Open in Find Window")
-                    .on_click(open),
+                CheckBox::new("find-open-in-new-tab")
+                    .label("Open results in new tab")
+                    .checked(self.open_in_new_tab)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.open_in_new_tab = *checked;
+                        cx.notify();
+                    })),
             )
-            .child(div().text_color(gray).child(OPEN_IN_FIND_WINDOW_HINT))
             .child(div().flex_1())
             .when(replace_mode, |this| {
                 this.child(
-                    Button::new("find-replace").label("Replace").on_click(
+                    PushButton::new("find-replace", "Replace").on_click(
                         cx.listener(|this, _, window, cx| this.replace_selected(window, cx)),
                     ),
                 )
                 .child(
-                    Button::new("find-replace-all")
-                        .primary()
-                        .label("Replace All")
+                    PushButton::new("find-replace-all", "Replace All")
+                        .default_button(true)
                         .on_click(cx.listener(|this, _, window, cx| this.replace_all(window, cx))),
                 )
             })
+            .child(div().text_color(gray).child(OPEN_IN_FIND_WINDOW_HINT))
+            .child(
+                PushButton::new("find-open-in-find-window", "Open in Find Window").on_click(open),
+            )
+    }
+}
+
+impl FindPopup {
+    /// The preview's header (`FindPopupPanel`'s `myUsagePreviewTitle`): the
+    /// file's name, then its folder relative to the project, dimmed.
+    fn preview_header(&self, cx: &App) -> Option<AnyElement> {
+        let (path, _) = self.preview.as_ref()?;
+        let find = *cx.ij_tokens().find();
+        let name = path.file_name()?.to_string_lossy().to_string();
+        let folder = path
+            .parent()
+            .map(|parent| parent.strip_prefix(&self.root).unwrap_or(parent))
+            .map(|parent| parent.display().to_string())
+            .unwrap_or_default();
+        Some(
+            div()
+                .id("find-preview-header")
+                .flex()
+                .flex_row()
+                .items_center()
+                .flex_none()
+                .h(ij_px(find.find_popup_preview_header_height(), cx))
+                .px(ij_px(find.find_popup_preview_header_inset(), cx))
+                .gap(ij_px(cx.ij_tokens().popup().icon_gap(), cx))
+                .whitespace_nowrap()
+                .child(SharedString::from(name))
+                .child(
+                    div()
+                        .text_color(find.count_foreground())
+                        .child(SharedString::from(folder)),
+                )
+                .into_any_element(),
+        )
     }
 }
 
@@ -936,6 +1021,19 @@ impl Render for FindPopup {
             )
             .into_any_element(),
         ];
+        let mut toggles = toggles;
+        if !self.query.read(cx).value().is_empty() {
+            let entity = cx.weak_entity();
+            toggles.insert(
+                0,
+                ActionButton::new("find-clear", icons::general::CLOSE_SMALL)
+                    .tooltip("Clear")
+                    .on_click(move |_, window, cx| {
+                        let _ = entity.update(cx, |this, cx| this.set_query("", window, cx));
+                    })
+                    .into_any_element(),
+            );
+        }
         let query_field = self.field(&self.query.clone(), "find-query", toggles, cx);
         let replace_field = self.replace.then(|| {
             self.field(
@@ -983,12 +1081,20 @@ impl Render for FindPopup {
             .child(
                 div()
                     .id("find-preview")
-                    .relative()
+                    .flex()
+                    .flex_col()
                     .flex_1()
                     .min_h_0()
                     .border_t(ij_px_f(1., cx))
                     .border_color(separator)
-                    .children(self.preview.as_ref().map(|(_, editor)| editor.clone())),
+                    .children(self.preview_header(cx))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .children(self.preview.as_ref().map(|(_, editor)| editor.clone())),
+                    ),
             )
             .child(self.bottom_bar(cx))
     }
