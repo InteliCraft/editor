@@ -341,6 +341,12 @@ fn on_download_finished(&mut self, id: u64, outcome: Result<&str, &str>) {
 `plugins/lang-rust` uses all of it: it runs `rust-analyzer --version`,
 and when there is none downloads the latest release for the machine
 (`uname -sm`) and registers the downloaded file as the language server.
+`crates/plugin-host/tests/live_rust_analyzer.rs` runs that against the
+real GitHub releases (ignored by default, as it needs the network):
+
+```sh
+cargo test -p plugin-host --test live_rust_analyzer -- --ignored
+```
 
 ### Settings
 
