@@ -357,8 +357,14 @@ themes = ["dark", "light"]
 
 # Settings › Keymap (milestone 5): the keymap selector and the actions tree
 # with Main Menu › Navigate open, and the Keyboard Shortcut dialog over it
-# on Go to File with Ctrl+Shift+A typed, which Find Action has. No IntelliJ
-# references yet.
+# on Go to File with Ctrl+Shift+A typed, which Find Action has.
+# ij-look/settings-keymap-dark.png, keyboard-shortcut-dialog-dark.png and
+# keymap-context-menu-dark.png are IntelliJ 2026.3 in the same state
+# (XWin, Main Menu › Navigate), compared by eye: IntelliJ's tree has
+# separators, action icons and the "Goto by Name Actions" subgroup
+# ("Go to File..."), writes "Button 4 Click", shows "Revert changes" after
+# switching keymaps, and opens the Keyboard Shortcut dialog as its own
+# window next to the action, with "+" buttons in the stroke fields.
 [[scene]]
 name = "settings-keymap"
 size = "900x700"
