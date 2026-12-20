@@ -38,15 +38,26 @@ struct KeymapScene(Entity<SettingsDialog>);
 impl Global for KeymapScene {}
 
 /// The `settings-keymap` scene: Keymap, with Main Menu and its Navigate
-/// group open. The keymap is the snapshot's (`Default for XWin`); nothing
-/// is read from the user's keymaps.
+/// group open, and XWin picked over the keymap in effect; nothing is read
+/// from the user's keymaps.
 pub fn build_keymap(window: &mut Window, cx: &mut App) -> AnyView {
     settings::init_with_path(None, cx);
+    // The keymap in effect is the one IntelliJ picks on the capture's
+    // desktop (KDE), as in the capture.
+    if let Ok(keymap) =
+        actions::KeymapLibrary::bundled().and_then(|library| library.resolve("Default for KDE"))
+    {
+        actions::install_keymap(&keymap, cx);
+    }
     let dialog = cx.new(|cx| SettingsDialog::new(SettingsPage::Keymap, window, cx));
     let panel = dialog.read(cx).keymap_panel().clone();
     panel.update(cx, |panel, cx| {
+        // As in the IntelliJ capture: XWin picked in the combo box and not
+        // applied yet, which shows "Revert changes" and enables Apply.
+        panel.select_keymap("Default for XWin".into(), window, cx);
         panel.set_group_expanded("Main Menu", true, cx);
         panel.set_group_expanded("Main Menu | Navigate", true, cx);
+        panel.focus_tree(window, cx);
     });
     cx.set_global(KeymapScene(dialog.clone()));
     dialog.into()

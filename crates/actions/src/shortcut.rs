@@ -596,7 +596,7 @@ impl KeyboardShortcut {
     }
 }
 
-/// A mouse shortcut such as Alt+Button1 Click.
+/// A mouse shortcut such as Alt+Click.
 ///
 /// Parsed so that keymaps round-trip and menus can show it; nothing binds it
 /// to GPUI yet.
@@ -757,8 +757,8 @@ impl Shortcut {
 }
 
 /// Formats a shortcut the way IntelliJ shows it in Linux menus and tooltips:
-/// `"Ctrl+Shift+A"`, `"Ctrl+NumPad *, 1"`, `"Shift Shift"`,
-/// `"Alt+Button1 Click"`.
+/// `"Ctrl+Shift+A"`, `"Ctrl+NumPad *, 1"`, `"Shift Shift"`, `"Alt+Click"`,
+/// `"Button 4 Click"`.
 pub fn display_shortcut(shortcut: &Shortcut) -> String {
     match shortcut {
         Shortcut::Keyboard(keyboard) => {
@@ -778,14 +778,28 @@ pub fn display_shortcut(shortcut: &Shortcut) -> String {
                 out.push_str(modifier.label());
                 out.push('+');
             }
-            let click = if mouse.click_count() > 1 {
-                "Double Click"
-            } else {
-                "Click"
-            };
-            out.push_str(&format!("Button{} {click}", mouse.button()));
+            out.push_str(&mouse_click_text(mouse));
             out
         }
+    }
+}
+
+/// The click of a mouse shortcut without its modifiers, as
+/// `KeymapTextContext.getMouseShortcutText` writes it with
+/// `mouse.click.shortcut.text` and `mouse.double.click.shortcut.text`
+/// (KeyMapBundle.properties): `"Click"`, `"Middle-Click"`, `"Right-Click"`,
+/// `"Button 4 Click"`, `"Double Click"`.
+pub fn mouse_click_text(mouse: &MouseShortcut) -> String {
+    let button = match mouse.button() {
+        1 => String::new(),
+        2 => "Middle-".to_owned(),
+        3 => "Right-".to_owned(),
+        other => format!("Button {other} "),
+    };
+    if mouse.click_count() > 1 {
+        format!("Double {button}Click")
+    } else {
+        format!("{button}Click")
     }
 }
 
@@ -939,10 +953,10 @@ mod tests {
             ),
             (Shortcut::gesture("shift SHIFT", "dblClick"), "Shift Shift"),
             (Shortcut::gesture("ctrl control", "dblClick"), "Ctrl Ctrl"),
-            (Shortcut::mouse("alt button1"), "Alt+Button1 Click"),
+            (Shortcut::mouse("alt button1"), "Alt+Click"),
             (
                 Shortcut::mouse("alt button1 doubleClick"),
-                "Alt+Button1 Double Click",
+                "Alt+Double Click",
             ),
         ];
         for (shortcut, expected) in cases {

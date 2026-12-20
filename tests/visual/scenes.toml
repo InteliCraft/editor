@@ -360,11 +360,15 @@ themes = ["dark", "light"]
 # on Go to File with Ctrl+Shift+A typed, which Find Action has.
 # ij-look/settings-keymap-dark.png, keyboard-shortcut-dialog-dark.png and
 # keymap-context-menu-dark.png are IntelliJ 2026.3 in the same state
-# (XWin, Main Menu › Navigate), compared by eye: IntelliJ's tree has
-# separators, action icons and the "Goto by Name Actions" subgroup
-# ("Go to File..."), writes "Button 4 Click", shows "Revert changes" after
-# switching keymaps, and opens the Keyboard Shortcut dialog as its own
-# window next to the action, with "+" buttons in the stroke fields.
+# (XWin picked over the KDE keymap and not applied, Main Menu › Navigate),
+# compared by eye. What differs on purpose:
+# - the tree lists the actions Intelicraft registers, so groups IntelliJ
+#   fills from its plugins are shorter or absent (no "Row…" inherited from
+#   Go to Line:Column, no Goto Error/Bookmark Actions, no Emmet);
+# - IntelliJ's "Use national layouts for shortcuts" check box is not there;
+# - the Keyboard Shortcut dialog is a window of its own in IntelliJ, with
+#   the desktop's title bar; here it is an in-window dialog with a title bar
+#   standing in for it.
 [[scene]]
 name = "settings-keymap"
 size = "900x700"

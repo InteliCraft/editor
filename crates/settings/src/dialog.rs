@@ -128,7 +128,12 @@ impl SettingsDialog {
             .iter()
             .map(|theme| SharedString::from(theme.id().to_owned()))
             .collect();
-        let theme_index = index_of(&themes, &pending.appearance.theme);
+        // The chosen theme, or, when it is a plugin's that is gone (its
+        // plugin removed or disabled), the theme that took over: the combo
+        // box is never empty. The setting keeps the choice until the user
+        // picks another, so the theme applies again when its plugin is back.
+        let theme_index = index_of(&themes, &pending.appearance.theme)
+            .or_else(|| index_of(&themes, cx.ij_theme().id()));
         let theme_select = cx.new(|cx| SelectState::new(themes, theme_index, window, cx));
 
         let sizes: Vec<SharedString> = UI_FONT_SIZES
@@ -405,6 +410,11 @@ impl SettingsDialog {
             parent = group.parent();
         }
         cx.notify();
+    }
+
+    /// The theme the Appearance page's Theme combo box shows.
+    pub fn theme_shown(&self, cx: &App) -> Option<SharedString> {
+        self.theme_select.read(cx).selected_value().cloned()
     }
 
     /// The settings as edited, not yet applied.
@@ -703,6 +713,37 @@ impl SettingsDialog {
                         }
                         parts
                     }))
+                    // "Revert changes" beside the title of a page with
+                    // changes not applied yet (`ConfigurableEditor`'s reset
+                    // link, `button.revert.changes`). Only the Keymap page
+                    // keeps its changes to itself, so only it can drop them.
+                    .when(
+                        self.page == SettingsPage::Keymap
+                            && self.keymap_panel.read(cx).is_modified(cx),
+                        |this| {
+                            let panel = self.keymap_panel.downgrade();
+                            this.child(
+                                div()
+                                    .ml(ij_px(tokens.banner_text_inset() - tokens.label_gap(), cx))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .child(
+                                        ij_ui::LinkLabel::new(
+                                            "settings-revert-changes",
+                                            "Revert changes",
+                                        )
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                panel
+                                                    .update(cx, |panel, cx| {
+                                                        panel.revert(window, cx)
+                                                    })
+                                                    .ok();
+                                            },
+                                        ),
+                                    ),
+                            )
+                        },
+                    )
                     .when_some(
                         self.plugins_page
                             .clone()

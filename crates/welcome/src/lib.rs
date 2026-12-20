@@ -97,6 +97,46 @@ impl WelcomePluginsSlot {
     }
 }
 
+type ThemeChosen = Rc<dyn Fn(&str, &mut App)>;
+
+/// What picking a theme in the Home frame's "Theme:" menu does: a hook the
+/// application fills to make the theme the user's setting, as Settings ›
+/// Appearance does. Without it the theme changes for the session only.
+///
+/// ```no_run
+/// # fn setup(cx: &mut gpui_kit::App) {
+/// welcome::WelcomeThemeChooser::set(cx, |id, cx| {
+///     ij_theme::set_active_theme(id, cx);
+/// });
+/// # }
+/// ```
+#[derive(Clone)]
+pub struct WelcomeThemeChooser {
+    choose: ThemeChosen,
+}
+
+impl Global for WelcomeThemeChooser {}
+
+impl WelcomeThemeChooser {
+    /// Installs `choose` as what picking a theme does.
+    pub fn set(cx: &mut App, choose: impl Fn(&str, &mut App) + 'static) {
+        cx.set_global(Self {
+            choose: Rc::new(choose),
+        });
+    }
+
+    /// Makes the theme `id` the active one: through the installed hook, or
+    /// for the session when there is none.
+    pub fn choose(id: &str, cx: &mut App) {
+        match cx.try_global::<Self>().cloned() {
+            Some(chooser) => (chooser.choose)(id, cx),
+            None => {
+                ij_theme::set_active_theme(id, cx);
+            }
+        }
+    }
+}
+
 /// The actions of the Home frame, with IntelliJ's ids.
 const ACTIONS: &[(&str, &str)] = &[
     ("NewProject", "New Project…"),

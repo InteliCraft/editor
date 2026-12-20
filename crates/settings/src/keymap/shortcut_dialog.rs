@@ -17,9 +17,13 @@ use gpui_kit::{
 use ij_assets::{IjIcon, icons};
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f};
 
-use super::strokes::{ModifierTaps, Recorded, StrokeField, is_plain, stroke_field};
+use super::strokes::{
+    ModifierTaps, Recorded, SpecialKeyPicked, StrokeField, is_plain, special_keys_button,
+    stroke_field,
+};
 use super::tree::ActionTree;
 use crate::widgets::{CheckBox, PushButton};
+use ij_ui::ActionButton;
 
 /// `keyboard.shortcut.dialog.title`.
 pub const KEYBOARD_SHORTCUT_TITLE: &str = "Keyboard Shortcut";
@@ -220,6 +224,35 @@ impl KeyboardShortcutDialog {
         self.record(keystroke, window, cx);
     }
 
+    /// Sets the first or the second stroke to `stroke`, as the field's "+"
+    /// menu does for the keystrokes the field cannot record, and gives the
+    /// field the focus again.
+    pub fn set_stroke(
+        &mut self,
+        second: bool,
+        stroke: actions::KeyStroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let field = if second && self.second_enabled {
+            &mut self.second
+        } else {
+            &mut self.first
+        };
+        field.set_stroke(Some(stroke));
+        field.focus_handle().clone().focus(window, cx);
+        cx.notify();
+    }
+
+    fn special_key_picker(second: bool, cx: &mut Context<Self>) -> SpecialKeyPicked {
+        let dialog = cx.entity().downgrade();
+        Rc::new(move |stroke, window, cx| {
+            dialog
+                .update(cx, |this, cx| this.set_stroke(second, stroke, window, cx))
+                .ok();
+        })
+    }
+
     /// Ticks or clears "Second stroke:".
     pub fn set_second_stroke_enabled(
         &mut self,
@@ -284,7 +317,22 @@ impl Render for KeyboardShortcutDialog {
         let action_insets = tokens.dialog_action_insets();
         let conflicts_insets = tokens.dialog_conflicts_insets();
         let south = tokens.dialog_south_insets();
+        let outer = settings.control_outer_inset();
         let conflicts = self.conflicts();
+        let first_special = special_keys_button(
+            "keyboard-shortcut-first-special",
+            true,
+            Self::special_key_picker(false, cx),
+            window,
+            cx,
+        );
+        let second_special = special_keys_button(
+            "keyboard-shortcut-second-special",
+            self.second_enabled,
+            Self::special_key_picker(true, cx),
+            window,
+            cx,
+        );
         let ok = cx.entity().downgrade();
         let toggle = ok.clone();
         div()
@@ -312,6 +360,7 @@ impl Render for KeyboardShortcutDialog {
                         &self.first,
                         true,
                         false,
+                        Some(first_special),
                         window,
                         cx,
                     )))
@@ -338,6 +387,7 @@ impl Render for KeyboardShortcutDialog {
                                 &self.second,
                                 self.second_enabled,
                                 false,
+                                Some(second_special),
                                 window,
                                 cx,
                             )),
@@ -388,10 +438,11 @@ impl Render for KeyboardShortcutDialog {
                     .flex_row()
                     .items_center()
                     .gap(ij_px(settings.button_gap(), cx))
-                    .pt(ij_px(south.top, cx))
-                    .pb(ij_px(south.bottom, cx))
-                    .pl(ij_px(south.left, cx))
-                    .pr(ij_px(south.right, cx))
+                    // The buttons keep the focus ring's room around them.
+                    .pt(ij_px(south.top + outer, cx))
+                    .pb(ij_px(south.bottom + outer, cx))
+                    .pl(ij_px(south.left + outer, cx))
+                    .pr(ij_px(south.right + outer, cx))
                     .child(help_button(cx))
                     .child(div().flex_1())
                     .child(
@@ -430,10 +481,13 @@ fn help_button(cx: &App) -> impl IntoElement {
         .child(IjIcon::new(icons::general::QUESTION_MARK))
 }
 
-/// Opens a dialog styled like IntelliJ's with `title` over the window.
-/// Enter runs `on_ok`, Escape closes it.
+/// Opens a dialog styled like IntelliJ's with `title` over the window,
+/// `width` wide (unscaled), centered as IntelliJ centers a dialog on its
+/// parent. A title bar stands in for the dialog window's own: the title in
+/// its middle and a close button. Enter runs `on_ok`, Escape closes it.
 pub(crate) fn open_ij_dialog<V: Render + Focusable + 'static>(
     title: impl Into<SharedString>,
+    width: i32,
     view: Entity<V>,
     window: &mut Window,
     cx: &mut App,
@@ -450,16 +504,37 @@ pub(crate) fn open_ij_dialog<V: Render + Focusable + 'static>(
             focus.focus(window, cx);
         }
         let on_ok = on_ok.clone();
-        // The content carries IntelliJ's own insets, so the dialog has no
-        // padding; the title keeps the content's left inset.
-        let insets = cx.ij_tokens().keymap().dialog_action_insets();
-        dialog
-            .title(
+        let tokens = *cx.ij_tokens().keymap();
+        let button = cx.ij_tokens().action_button().size().width;
+        let inset = tokens.dialog_title_inset();
+        let title_bar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_none()
+            .h(ij_px(tokens.dialog_title_height(), cx))
+            .px(ij_px(inset, cx))
+            .font_family(ij_assets::UI_FONT_FAMILY)
+            .text_color(cx.ij_tokens().text().foreground())
+            // As wide as the close button, so the title is in the middle.
+            .child(div().flex_none().w(ij_px(button, cx)))
+            .child(
                 div()
-                    .pt(ij_px(insets.top, cx))
-                    .pl(ij_px(insets.left, cx))
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .justify_center()
+                    .whitespace_nowrap()
                     .child(title.clone()),
             )
+            .child(
+                ActionButton::new("ij-dialog-close", icons::general::CLOSE)
+                    .tooltip("Close")
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
+            );
+        dialog
+            .w(ij_px(width, cx))
+            .close_button(false)
             .on_ok(move |_, window, cx| {
                 on_ok(window, cx);
                 false
@@ -471,7 +546,14 @@ pub(crate) fn open_ij_dialog<V: Render + Focusable + 'static>(
             .border(ij_px_f(popup.border_width(), cx))
             .border_color(popup.border_color())
             .rounded(ij_px(popup.corner_radius(), cx))
-            .child(view.clone())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .child(title_bar)
+                    .child(view.clone()),
+            )
     });
 }
 
@@ -487,8 +569,10 @@ pub(crate) fn open_keyboard_shortcut_dialog(
 ) -> Entity<KeyboardShortcutDialog> {
     let view = cx.new(|cx| KeyboardShortcutDialog::new(action, labels, keymap, Some(on_ok), cx));
     let confirm = view.downgrade();
+    let width = cx.ij_tokens().keymap().dialog_width();
     open_ij_dialog(
         KEYBOARD_SHORTCUT_TITLE,
+        width,
         view.clone(),
         window,
         cx,
@@ -538,10 +622,7 @@ impl Render for ConflictWarning {
             .track_focus(&self.focus)
             .flex()
             .flex_col()
-            .w(ij_px(
-                keymap.dialog_width() + settings.group_indent() * 6,
-                cx,
-            ))
+            .w(ij_px(conflict_warning_width(cx), cx))
             .text_color(text.foreground())
             .child(
                 div()
@@ -592,6 +673,11 @@ impl Render for ConflictWarning {
     }
 }
 
+/// The Warning's width: the message on two lines.
+fn conflict_warning_width(cx: &App) -> i32 {
+    cx.ij_tokens().keymap().dialog_width() + cx.ij_tokens().settings().group_indent() * 6
+}
+
 /// Asks whether to remove the other assignments of a shortcut.
 pub(crate) fn open_conflict_warning(
     on_choice: impl Fn(ConflictChoice, &mut Window, &mut App) + 'static,
@@ -603,7 +689,8 @@ pub(crate) fn open_conflict_warning(
         on_choice: Rc::new(on_choice),
     });
     let remove = view.downgrade();
-    open_ij_dialog("Warning", view, window, cx, move |window, cx| {
+    let width = conflict_warning_width(cx);
+    open_ij_dialog("Warning", width, view, window, cx, move |window, cx| {
         if let Some(view) = remove.upgrade() {
             let on_choice = view.read(cx).on_choice.clone();
             window.close_dialog(cx);

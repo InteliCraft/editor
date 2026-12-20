@@ -273,3 +273,31 @@ async fn a_plugins_theme_and_color_scheme_are_chosen_in_settings(cx: &mut TestAp
         assert_ne!(cx.ij_theme().scheme().name(), "Dusk");
     });
 }
+
+#[gpui_kit::test]
+async fn the_theme_combo_box_shows_the_theme_in_effect(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    setup(cx, Some(path));
+    // The chosen theme was a plugin's, and the plugin is gone: the default
+    // theme took over.
+    cx.update(|cx| {
+        let mut user = SettingsStore::load(None).settings().clone();
+        user.appearance.theme = "A Removed Plugin's Theme".into();
+        settings::apply_settings(user, cx).unwrap();
+        assert_eq!(cx.ij_theme().kind(), IjThemeKind::IslandsDark);
+    });
+    let handle = open_window(cx).await;
+    let dialog = new_dialog(cx, handle, SettingsPage::Appearance);
+    cx.update(|cx| {
+        let dialog = dialog.read(cx);
+        // Never empty: the theme in effect. The setting keeps the choice,
+        // for when the plugin is back.
+        assert_eq!(dialog.theme_shown(cx).as_deref(), Some("Islands Dark"));
+        assert_eq!(
+            dialog.pending().appearance.theme,
+            "A Removed Plugin's Theme"
+        );
+        assert!(!dialog.is_modified(cx));
+    });
+}

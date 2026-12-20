@@ -55,7 +55,7 @@ pub use registry::{
 };
 pub use shortcut::{
     KeyStroke, KeyboardShortcut, ModifierKey, ModifierSet, MouseShortcut, Shortcut, ShortcutError,
-    display_shortcut,
+    display_shortcut, mouse_click_text,
 };
 
 /// Installs an empty [`ActionRegistry`] global if there is none yet.

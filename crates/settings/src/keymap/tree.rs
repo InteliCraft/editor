@@ -1,12 +1,16 @@
 //! The Keymap page's action tree, grouped as IntelliJ's
 //! `ActionTreeGroupUtil.createMainGroup` groups it: Editor Actions, Main
-//! Menu with its submenus, Plugins with a group per plugin, and Other.
+//! Menu with its groups and separators ([`super::groups`]), Plugins with a
+//! group per plugin, and Other.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use actions::{ActionId, ActionRegistry, ResolvedKeymap, Shortcut, display_shortcut};
 use gpui_kit::{App, SharedString};
+use ij_assets::IconKey;
+
+use super::groups::{self, Item};
 
 /// `ActionsTreeUtil.getMainMenuTitle()`.
 pub(crate) const MAIN_MENU: &str = "Main Menu";
@@ -37,6 +41,8 @@ pub(crate) struct GroupNode {
 pub(crate) enum Node {
     Group(GroupNode),
     Action(ActionId),
+    /// A separator, by its place among the group's own children.
+    Separator(usize),
 }
 
 impl GroupNode {
@@ -46,6 +52,63 @@ impl GroupNode {
             title: title.into(),
             children: Vec::new(),
         }
+    }
+
+    /// Whether an action is anywhere under the group.
+    fn has_actions(&self) -> bool {
+        self.children.iter().any(|node| match node {
+            Node::Action(_) => true,
+            Node::Group(group) => group.has_actions(),
+            Node::Separator(_) => false,
+        })
+    }
+
+    /// `Group.normalizeSeparators`: none first, none last, never two in a
+    /// row.
+    fn normalize_separators(&mut self) {
+        let mut kept: Vec<Node> = Vec::with_capacity(self.children.len());
+        for node in self.children.drain(..) {
+            let separator = matches!(node, Node::Separator(_));
+            let after_separator = matches!(kept.last(), None | Some(Node::Separator(_)));
+            if separator && after_separator {
+                continue;
+            }
+            kept.push(node);
+        }
+        if matches!(kept.last(), Some(Node::Separator(_))) {
+            kept.pop();
+        }
+        self.children = kept;
+    }
+
+    /// Adds IntelliJ's `items` that are in `known`; a sub-group without
+    /// any is left out.
+    fn add_items(
+        &mut self,
+        items: &'static [Item],
+        known: &HashSet<ActionId>,
+        placed: &mut HashSet<ActionId>,
+    ) {
+        for (index, item) in items.iter().enumerate() {
+            match item {
+                Item::Action(id) => {
+                    if let Some(id) = known.get(*id) {
+                        placed.insert(id.clone());
+                        self.children.push(Node::Action(id.clone()));
+                    }
+                }
+                Item::Separator => self.children.push(Node::Separator(index)),
+                Item::Group(title, items) => {
+                    let key = SharedString::from(format!("{} | {title}", self.key));
+                    let mut group = GroupNode::new(key, *title);
+                    group.add_items(items, known, placed);
+                    if group.has_actions() {
+                        self.children.push(Node::Group(group));
+                    }
+                }
+            }
+        }
+        self.normalize_separators();
     }
 
     fn child_group(&mut self, title: &str) -> &mut GroupNode {
@@ -64,7 +127,7 @@ impl GroupNode {
         };
         match &mut self.children[index] {
             Node::Group(group) => group,
-            Node::Action(_) => unreachable!("the position is a group's"),
+            Node::Action(_) | Node::Separator(_) => unreachable!("the position is a group's"),
         }
     }
 }
@@ -81,6 +144,7 @@ pub(crate) struct ActionTree {
     roots: Vec<GroupNode>,
     texts: HashMap<ActionId, SharedString>,
     descriptions: HashMap<ActionId, SharedString>,
+    icons: HashMap<ActionId, SharedString>,
     paths: HashMap<ActionId, SharedString>,
 }
 
@@ -95,6 +159,15 @@ pub(crate) struct Row {
     pub(crate) expanded: bool,
     pub(crate) shortcuts: Vec<Shortcut>,
     pub(crate) modified: bool,
+    /// The action's icon (`Presentation.getIcon`); groups show a folder.
+    pub(crate) icon: Option<IconKey>,
+}
+
+impl Row {
+    /// Whether the row is a separator line.
+    pub(crate) fn is_separator(&self) -> bool {
+        matches!(self.key, RowKey::Separator { .. })
+    }
 }
 
 /// A row's identity: a group by its path, an action by its group and id
@@ -102,14 +175,22 @@ pub(crate) struct Row {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum RowKey {
     Group(SharedString),
-    Action { group: SharedString, id: ActionId },
+    Action {
+        group: SharedString,
+        id: ActionId,
+    },
+    /// A separator, by its group and its place in it.
+    Separator {
+        group: SharedString,
+        index: usize,
+    },
 }
 
 impl RowKey {
     pub(crate) fn action_id(&self) -> Option<&ActionId> {
         match self {
             RowKey::Action { id, .. } => Some(id),
-            RowKey::Group(_) => None,
+            RowKey::Group(_) | RowKey::Separator { .. } => None,
         }
     }
 
@@ -118,6 +199,9 @@ impl RowKey {
         match self {
             RowKey::Group(key) => format!("keymap-group-{key}").into(),
             RowKey::Action { group, id } => format!("keymap-action-{group}/{id}").into(),
+            RowKey::Separator { group, index } => {
+                format!("keymap-separator-{group}/{index}").into()
+            }
         }
     }
 }
@@ -136,6 +220,7 @@ impl ActionTree {
         let registry = cx.try_global::<ActionRegistry>();
         let mut texts = HashMap::new();
         let mut descriptions = HashMap::new();
+        let mut icons = HashMap::new();
         let mut editor = GroupNode::new(EDITOR_ACTIONS.into(), EDITOR_ACTIONS);
         let mut main_menu = GroupNode::new(MAIN_MENU.into(), MAIN_MENU);
         let mut other = GroupNode::new(OTHER.into(), OTHER);
@@ -152,6 +237,9 @@ impl ActionTree {
                 if let Some(description) = spec.description() {
                     descriptions.insert(spec.id().clone(), description.clone());
                 }
+                if let Some(icon) = spec.icon() {
+                    icons.insert(spec.id().clone(), icon.clone());
+                }
             }
         }
         for (id, _) in keymap.entries() {
@@ -160,16 +248,21 @@ impl ActionTree {
             }
         }
 
-        // Main Menu: the menu groups the actions are in.
-        let mut top_titles: Vec<SharedString> = Vec::new();
+        // Main Menu: IntelliJ's groups, for the actions there are; then
+        // the actions a menu shows that IntelliJ's groups do not list (a
+        // plugin's, added to Tools), under the menu's own path.
+        // Only registered actions: an id a keymap binds that nothing
+        // registered stays in Other, as before.
+        let known: HashSet<ActionId> = texts.keys().cloned().collect();
+        main_menu.add_items(groups::MAIN_MENU, &known, &mut placed);
         if let Some(registry) = registry {
             for id in &ids {
+                if placed.contains(id) {
+                    continue;
+                }
                 let Some(path) = registry.group_path(id).filter(|path| !path.is_empty()) else {
                     continue;
                 };
-                if !top_titles.contains(&path[0]) {
-                    top_titles.push(path[0].clone());
-                }
                 let mut group = &mut main_menu;
                 for title in path {
                     group = group.child_group(title);
@@ -222,16 +315,30 @@ impl ActionTree {
             roots,
             texts,
             descriptions,
+            icons,
             paths,
         }
     }
 
-    /// The text an action shows: its spec's, else its id.
+    /// The text an action shows: its template text where the main menu
+    /// overrides it, else its spec's, else its id
+    /// (`ActionsTreeUtil.getTemplatePresentation`).
     pub(crate) fn text(&self, id: &str) -> SharedString {
+        if let Some(text) = groups::template_text(id) {
+            return text.into();
+        }
         self.texts
             .get(id)
             .cloned()
             .unwrap_or_else(|| SharedString::from(id.to_owned()))
+    }
+
+    /// The icon before an action's text: its spec's, else IntelliJ's.
+    pub(crate) fn icon(&self, id: &str) -> Option<IconKey> {
+        self.icons
+            .get(id)
+            .and_then(|name| IconKey::from_name(name))
+            .or_else(|| groups::template_icon(id))
     }
 
     /// The path of the first group showing `id`, `"Main Menu | Navigate"`.
@@ -341,6 +448,23 @@ impl RowContext<'_> {
                     any |= sub_any;
                     modified |= sub_modified;
                 }
+                // Separators show in the whole tree only: a filtered one
+                // lists matches (`ActionsTreeUtil.actionMatchesFilter`).
+                Node::Separator(_) if self.filtering() => {}
+                Node::Separator(index) => children.push(Row {
+                    key: RowKey::Separator {
+                        group: group.key.clone(),
+                        index: *index,
+                    },
+                    depth: depth + 1,
+                    text: SharedString::default(),
+                    matches: Vec::new(),
+                    expandable: false,
+                    expanded: false,
+                    shortcuts: Vec::new(),
+                    modified: false,
+                    icon: None,
+                }),
                 Node::Action(id) => {
                     let action_modified = self.modified(id);
                     modified |= action_modified;
@@ -369,6 +493,7 @@ impl RowContext<'_> {
                         expanded: false,
                         shortcuts: self.keymap.shortcuts(id).to_vec(),
                         modified: action_modified,
+                        icon: self.tree.icon(id),
                     });
                 }
             }
@@ -387,6 +512,7 @@ impl RowContext<'_> {
                 expanded: open && !group.children.is_empty(),
                 shortcuts: Vec::new(),
                 modified,
+                icon: None,
             },
         );
         if open {
@@ -412,7 +538,7 @@ fn sort_main_menu(main_menu: &mut GroupNode) {
                 .unwrap_or(MAIN_MENU_ORDER.len()),
             group.title.clone(),
         ),
-        Node::Action(_) => (usize::MAX, SharedString::default()),
+        Node::Action(_) | Node::Separator(_) => (usize::MAX, SharedString::default()),
     };
     main_menu.children.sort_by_key(rank);
 }
@@ -424,6 +550,7 @@ fn collect_paths(group: &GroupNode, paths: &mut HashMap<ActionId, SharedString>)
             Node::Action(id) => {
                 paths.entry(id.clone()).or_insert_with(|| group.key.clone());
             }
+            Node::Separator(_) => {}
         }
     }
 }
@@ -437,6 +564,7 @@ fn collect_actions(group: &GroupNode, seen: &mut HashSet<ActionId>, out: &mut Ve
                     out.push(id.clone());
                 }
             }
+            Node::Separator(_) => {}
         }
     }
 }

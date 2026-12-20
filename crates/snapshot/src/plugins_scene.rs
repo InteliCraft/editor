@@ -73,6 +73,9 @@ fn installed_plugins(with_rules: bool) -> (PathBuf, PathBuf) {
         std::process::id(),
         if with_rules { "-rules" } else { "" }
     ));
+    // One per process, so two renders never share a state file; removed
+    // when this one ends.
+    crate::scratch::remove_at_exit(base.clone());
     let plugins = base.join("plugins");
     for (id, name, version) in [
         ("hello-toolwindow", "Hello Tool Window", "0.1.0"),

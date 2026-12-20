@@ -143,7 +143,9 @@ impl HomeActions {
                         let checked = id.as_ref() == active;
                         menu.item(PopupMenuItem::new(id.clone()).checked(checked).on_click(
                             move |_, _, cx| {
-                                ij_theme::set_active_theme(&id, cx);
+                                // Saved as the Appearance setting when the
+                                // application installed the hook.
+                                crate::WelcomeThemeChooser::choose(&id, cx);
                             },
                         ))
                     })

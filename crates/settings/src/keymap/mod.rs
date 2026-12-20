@@ -4,11 +4,16 @@
 //!   bundled ones bold and the user's indented under the keymap they derive
 //!   from; a gear menu with Duplicate…, Rename…, Restore Defaults and
 //!   Delete…, whose names are edited in place of the combo box.
-//! - The actions tree (`ActionsTree`), grouped as IntelliJ groups it, with
-//!   each action's shortcuts as key caps on the right; search by text and
-//!   Find Actions by Shortcut.
+//! - The actions tree (`ActionsTree`), grouped as IntelliJ groups it
+//!   (sub-groups and separators included), with each action's icon and its
+//!   shortcuts as key caps on the right; search by text and Find Actions by
+//!   Shortcut.
 //! - Editing an action (right-click, Enter or a double click): Add Keyboard
-//!   Shortcut, Remove <shortcut>, Remove All Shortcuts, Reset Shortcuts.
+//!   Shortcut, Add Mouse Shortcut and Add Abbreviation (both disabled:
+//!   Intelicraft has neither yet), Remove <shortcut>, Remove All Shortcuts,
+//!   Reset Shortcuts.
+//! - The page follows the plugins: an action or a keymap a plugin brings or
+//!   takes while Settings is open shows at once ([`KeymapPanel::reload`]).
 //!   Editing a bundled or plugin keymap first makes a copy and selects it
 //!   (`KeymapSchemeManager.getMutableKeymap`).
 //!
@@ -16,6 +21,7 @@
 //! hand them to the [`KeymapManager`]; Cancel drops them.
 
 mod filter;
+mod groups;
 mod key_caps;
 mod shortcut_dialog;
 mod strokes;
@@ -33,6 +39,7 @@ use actions::{
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::scroll::{ScrollableElement as _, ScrollbarAxis};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -40,9 +47,12 @@ use gpui_kit::{
     MouseButton, Pixels, Point, ScrollStrategy, SharedString, Subscription,
     UniformListScrollHandle, Window, canvas, div, point, uniform_list,
 };
-use ij_assets::icons;
-use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f};
-use ij_ui::{ActionButton, SearchField, TreeRow};
+use ij_assets::{IjIcon, icons};
+use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f, ij_radius};
+use ij_ui::{ActionButton, IjTooltip, SearchField, TreeRow};
+use plugin_host::PluginEvent;
+
+use crate::widgets::ui_font;
 
 pub use filter::ShortcutFilterPopup;
 pub use shortcut_dialog::{ConflictLine, KEYBOARD_SHORTCUT_TITLE, KeyboardShortcutDialog};
@@ -131,6 +141,73 @@ struct Info {
     error: bool,
 }
 
+/// The keymaps the panel starts from.
+struct Keymaps {
+    library: KeymapLibrary,
+    kinds: HashMap<SharedString, KeymapKind>,
+    default_name: SharedString,
+    active: SharedString,
+}
+
+impl Keymaps {
+    /// The keymaps of the [`KeymapManager`], or the bundled ones when the
+    /// application has none.
+    fn in_effect(cx: &App) -> Self {
+        match KeymapManager::try_global(cx) {
+            Some(manager) => Self {
+                library: manager.library(|id| is_registered(id, cx)),
+                kinds: manager
+                    .keymaps()
+                    .into_iter()
+                    .map(|info| (info.name().clone(), info.kind().clone()))
+                    .collect(),
+                default_name: manager.default_name().clone(),
+                active: manager.active_name(),
+            },
+            None => {
+                let library = KeymapLibrary::bundled().unwrap_or_default();
+                let kinds = library
+                    .keymaps()
+                    .map(|keymap| (keymap.name().clone(), KeymapKind::Bundled))
+                    .collect();
+                let active = ActiveKeymap::get(cx)
+                    .map(|keymap| keymap.name().clone())
+                    .unwrap_or_else(|| LINUX_DEFAULT_KEYMAP.into());
+                Self {
+                    library,
+                    kinds,
+                    default_name: active.clone(),
+                    active,
+                }
+            }
+        }
+    }
+}
+
+/// What the "?" beside the keymap combo box says about a bundled keymap
+/// (`DefaultKeymap.getKeymapDescription`, `keymap.<name>.description`).
+fn keymap_description(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "$default" => "The default keymap for Windows and Linux",
+        "Default for XWin" => {
+            "The default keymap, adjusted so it does not clash with X Window System shortcuts on Linux"
+        }
+        "Default for KDE" => {
+            "The default keymap, adjusted so it does not clash with KDE desktop shortcuts on Linux"
+        }
+        "Default for GNOME" => {
+            "The default keymap, adjusted so it does not clash with GNOME desktop shortcuts on Linux"
+        }
+        "Emacs" => "Mirrors the Emacs editor's key bindings, including its multi-key sequences",
+        "Sublime Text" => "Mirrors the shortcuts of the Sublime Text editor on Windows and Linux",
+        "Eclipse" => "Mirrors the shortcuts of the Eclipse IDE on Windows and Linux",
+        "NetBeans 6.5" => "Mirrors the shortcuts of NetBeans IDE 6.5 on Windows and Linux",
+        "Visual Studio" => "Mirrors the shortcuts of older versions of Microsoft Visual Studio",
+        "Visual Studio 2022" => "Mirrors the shortcuts of Microsoft Visual Studio 2022 and later",
+        _ => return None,
+    })
+}
+
 /// Settings › Keymap.
 pub struct KeymapPanel {
     focus: FocusHandle,
@@ -159,29 +236,12 @@ impl KeymapPanel {
     /// The panel over the keymaps of the [`KeymapManager`], or over the
     /// bundled keymaps when the application has none.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (library, kinds, default_name, active) = match KeymapManager::try_global(cx) {
-            Some(manager) => (
-                manager.library(|id| is_registered(id, cx)),
-                manager
-                    .keymaps()
-                    .into_iter()
-                    .map(|info| (info.name().clone(), info.kind().clone()))
-                    .collect(),
-                manager.default_name().clone(),
-                manager.active_name(),
-            ),
-            None => {
-                let library = KeymapLibrary::bundled().unwrap_or_default();
-                let kinds = library
-                    .keymaps()
-                    .map(|keymap| (keymap.name().clone(), KeymapKind::Bundled))
-                    .collect();
-                let active = ActiveKeymap::get(cx)
-                    .map(|keymap| keymap.name().clone())
-                    .unwrap_or_else(|| LINUX_DEFAULT_KEYMAP.into());
-                (library, kinds, active.clone(), active)
-            }
-        };
+        let Keymaps {
+            library,
+            kinds,
+            default_name,
+            active,
+        } = Keymaps::in_effect(cx);
         let resolved = library
             .resolve(&active)
             .or_else(|_| library.resolve(&default_name))
@@ -190,7 +250,7 @@ impl KeymapPanel {
         let tree = Rc::new(ActionTree::build(&resolved, &plugins, cx));
         let combo = cx.new(|cx| SelectState::new(Vec::new(), None, window, cx));
         let search = cx.new(|cx| InputState::new(window, cx));
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.subscribe_in(
                 &combo,
                 window,
@@ -208,6 +268,27 @@ impl KeymapPanel {
                 }
             }),
         ];
+        // A plugin enabled or disabled while Settings is open brings or
+        // takes actions and keymaps: show them. The application updates the
+        // keymap manager from the same event, so read it once the event is
+        // through.
+        if let Some(slot) = crate::plugins::slot(cx) {
+            subscriptions.push(cx.subscribe_in(
+                &slot.manager,
+                window,
+                |_, _, event: &PluginEvent, window, cx| {
+                    if matches!(
+                        event,
+                        PluginEvent::PluginsChanged
+                            | PluginEvent::StatusChanged { .. }
+                            | PluginEvent::ActionRegistered { .. }
+                            | PluginEvent::ActionUnregistered { .. }
+                    ) {
+                        cx.defer_in(window, |this, window, cx| this.reload(window, cx));
+                    }
+                },
+            ));
+        }
         let mut this = Self {
             focus: cx.focus_handle(),
             library,
@@ -232,6 +313,8 @@ impl KeymapPanel {
         };
         this.refresh_combo(window, cx);
         this.resolve(cx);
+        // The tree opens with its first row selected (`TreeUtil.selectFirstNode`).
+        this.selection = this.rows.first().map(|row| row.key.clone());
         this
     }
 
@@ -272,12 +355,36 @@ impl KeymapPanel {
         self.resolved.shortcuts(id).to_vec()
     }
 
-    /// The visible rows: `(text, shortcuts)`, groups included.
+    /// The visible rows: `(text, shortcuts)`, groups included; separators
+    /// are left out.
     pub fn visible_rows(&self) -> Vec<(SharedString, SharedString)> {
         self.rows
             .iter()
+            .filter(|row| !row.is_separator())
             .map(|row| (row.text.clone(), shortcuts_text(&row.shortcuts)))
             .collect()
+    }
+
+    /// The visible rows as the tree draws them: groups by their text and
+    /// depth, actions by their text, separators as `"-"`.
+    pub fn visible_outline(&self) -> Vec<(usize, SharedString)> {
+        self.rows
+            .iter()
+            .map(|row| {
+                let text = if row.is_separator() {
+                    SharedString::from("-")
+                } else {
+                    row.text.clone()
+                };
+                (row.depth, text)
+            })
+            .collect()
+    }
+
+    /// The group path of the first row showing `id`,
+    /// `"Main Menu | Navigate | Goto by Name Actions"`.
+    pub fn group_path(&self, id: &str) -> Option<SharedString> {
+        self.tree.group_path(id).cloned()
     }
 
     /// Every action the search and the shortcut filter let through, open
@@ -367,6 +474,66 @@ impl KeymapPanel {
         self.apply_error = result.err().map(|error| format!("{error:#}").into());
         install_active_keymap(cx);
         cx.notify();
+    }
+
+    /// Revert changes: drops the edits and the choice not yet applied
+    /// (`Configurable.reset`).
+    pub fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Keymaps {
+            library,
+            kinds,
+            default_name,
+            active,
+        } = Keymaps::in_effect(cx);
+        self.library = library;
+        self.kinds = kinds;
+        self.default_name = default_name;
+        self.selected = active;
+        self.name_edit = None;
+        self.apply_error = None;
+        self.refresh_combo(window, cx);
+        self.resolve(cx);
+    }
+
+    /// Reads the bundled and the plugins' keymaps and the registered
+    /// actions again, keeping the user's keymaps as edited here and the
+    /// choice, when it is still there.
+    pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Keymaps {
+            mut library,
+            mut kinds,
+            default_name,
+            active,
+        } = Keymaps::in_effect(cx);
+        let saved: Vec<SharedString> = kinds
+            .iter()
+            .filter(|(_, kind)| **kind == KeymapKind::Custom)
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in saved {
+            library.remove(&name);
+            kinds.remove(&name);
+        }
+        for keymap in self.custom_keymaps() {
+            kinds.insert(keymap.name().clone(), KeymapKind::Custom);
+            library.insert(keymap);
+        }
+        self.library = library;
+        self.kinds = kinds;
+        self.default_name = default_name;
+        if self.library.resolve(&self.selected).is_err() {
+            self.selected = if self.library.resolve(&active).is_ok() {
+                active
+            } else {
+                self.default_name.clone()
+            };
+        }
+        self.refresh_combo(window, cx);
+        if let Ok(resolved) = self.library.resolve(&self.selected) {
+            self.resolved = resolved;
+        }
+        self.tree = Rc::new(ActionTree::build(&self.resolved, &plugin_actions(cx), cx));
+        self.resolve(cx);
     }
 
     // MARK: keymaps
@@ -817,6 +984,11 @@ impl KeymapPanel {
         popup
     }
 
+    /// Gives the actions tree the focus.
+    pub fn focus_tree(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+    }
+
     /// Opens every group.
     pub fn expand_all(&mut self, cx: &mut Context<Self>) {
         self.expanded = self.tree.group_keys().into_iter().collect();
@@ -871,10 +1043,19 @@ impl KeymapPanel {
         if self.rows.is_empty() {
             return;
         }
-        let next = match self.selected_index() {
-            Some(index) => (index as isize + delta).clamp(0, self.rows.len() as isize - 1) as usize,
+        let last = self.rows.len() as isize - 1;
+        let mut next = match self.selected_index() {
+            Some(index) => (index as isize + delta).clamp(0, last),
             None => 0,
         };
+        // Separators are not stops.
+        while self.rows[next as usize].is_separator() && next + delta >= 0 && next + delta <= last {
+            next += delta;
+        }
+        let next = next as usize;
+        if self.rows[next].is_separator() {
+            return;
+        }
         self.selection = Some(self.rows[next].key.clone());
         self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
         cx.notify();
@@ -920,7 +1101,14 @@ impl KeymapPanel {
                     .ok();
                 },
             ));
-            menu = menu.separator();
+            // Mouse shortcuts and abbreviations cannot be added yet: the
+            // items are there, as in IntelliJ, and disabled.
+            menu = menu
+                .item(ij_ui::MenuItem::new("Add Mouse Shortcut").disabled(true))
+                .item(ij_ui::MenuItem::new("Add Abbreviation").disabled(true));
+            if !shortcuts.is_empty() || can_reset {
+                menu = menu.separator();
+            }
             for shortcut in &shortcuts {
                 let remove = panel.clone();
                 let action = id.clone();
@@ -954,7 +1142,7 @@ impl KeymapPanel {
                 separator = false;
             }
             if can_reset {
-                if separator {
+                if separator && !shortcuts.is_empty() {
                     menu = menu.separator();
                 }
                 let reset = panel.clone();
@@ -1126,9 +1314,13 @@ impl KeymapPanel {
         let tokens = *cx.ij_tokens().keymap();
         let text = *cx.ij_tokens().text();
         let settings = *cx.ij_tokens().settings();
+        let component = *cx.ij_tokens().component();
+        let outer = settings.control_outer_inset();
         let can_edit = self.is_custom(&self.selected);
         let can_restore = self.can_restore_defaults();
         let panel = cx.entity().downgrade();
+        // The combo box and the name field have the focus ring's room
+        // around them, as every Swing control does.
         let control: AnyElement = match &self.name_edit {
             Some(edit) => div()
                 .key_context(NAME_CONTEXT)
@@ -1145,9 +1337,18 @@ impl KeymapPanel {
                 .into_any_element(),
             None => div()
                 .w(ij_px(tokens.combo_width(), cx))
-                .child(Select::new(&self.combo).id("keymap-combo"))
+                .child(
+                    Select::new(&self.combo)
+                        .id("keymap-combo")
+                        .h(ij_px(settings.combo_height(), cx))
+                        .text_size(ui_font(0, cx))
+                        .rounded(ij_radius(component.arc() * 2, cx))
+                        .bg(settings.combo_background())
+                        .border_color(component.border_color()),
+                )
                 .into_any_element(),
         };
+        let description = keymap_description(&self.selected);
         div()
             .flex()
             .flex_col()
@@ -1156,11 +1357,30 @@ impl KeymapPanel {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .h(ij_px(settings.combo_height(), cx))
+                    .h(ij_px(settings.combo_height() + outer * 2, cx))
+                    .pl(ij_px(outer, cx))
                     .child(control)
-                    .child(div().w(ij_px(tokens.gear_gap_before(), cx)))
+                    .child(div().w(ij_px(outer, cx)))
+                    // The scheme's description (`ContextHelpLabel`).
+                    .when_some(description, |this, description| {
+                        this.child(
+                            div()
+                                .id("keymap-description")
+                                .flex_none()
+                                .pl(ij_px(tokens.help_gap(), cx))
+                                .tooltip(move |window, cx| {
+                                    IjTooltip::new(description).build(window, cx)
+                                })
+                                .child(IjIcon::new(icons::general::QUESTION_MARK)),
+                        )
+                    })
+                    .child(div().w(ij_px(
+                        tokens.gear_gap_before() + tokens.toolbar_button_insets().left,
+                        cx,
+                    )))
                     .child(
                         ActionButton::new("keymap-gear", icons::general::SETTINGS)
+                            .dropdown(true)
                             .tooltip("Show Scheme Actions")
                             .popup_menu(move |menu, _, _| {
                                 let duplicate = panel.clone();
@@ -1216,7 +1436,10 @@ impl KeymapPanel {
                                 menu
                             }),
                     )
-                    .child(div().w(ij_px(tokens.gear_gap_after(), cx)))
+                    .child(div().w(ij_px(
+                        tokens.gear_gap_after() + tokens.toolbar_button_insets().right,
+                        cx,
+                    )))
                     .when_some(self.info.clone(), |this, info| {
                         this.child(
                             div()
@@ -1235,7 +1458,7 @@ impl KeymapPanel {
                 div()
                     .pt(ij_px(tokens.link_top_gap(), cx))
                     .pb(ij_px(tokens.link_bottom_gap(), cx))
-                    .pl(ij_px(tokens.link_indent(), cx))
+                    .pl(ij_px(outer + tokens.link_indent(), cx))
                     .child(
                         div()
                             .id("keymap-more-plugins")
@@ -1253,74 +1476,132 @@ impl KeymapPanel {
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let settings = *cx.ij_tokens().settings();
+        let tokens = *cx.ij_tokens().keymap();
+        let insets = tokens.toolbar_insets();
+        let button = tokens.toolbar_button_insets();
+        let outer = settings.control_outer_inset();
         let filtering = self.shortcut_filter.is_some();
         let has_selection = self.selected_action().is_some();
         let panel = cx.entity().downgrade();
+        // `ActionToolbarImpl`: each button inside its `buttonInsets`.
+        let slot = |element: AnyElement, cx: &App| {
+            div()
+                .flex_none()
+                .pl(ij_px(button.left, cx))
+                .pr(ij_px(button.right, cx))
+                .child(element)
+        };
+        // `createToolbarPanel`: a `GridLayout(1, 2)`, the edit toolbar in
+        // the left half, the filter and the search toolbar in the right.
         div()
             .flex()
             .flex_row()
             .items_center()
+            .flex_none()
+            .h(ij_px(
+                insets.top
+                    + insets.bottom
+                    + button.top
+                    + button.bottom
+                    + cx.ij_tokens().action_button().size().height,
+                cx,
+            ))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .flex_1()
+                    .min_w_0()
                     .items_center()
-                    .child(
+                    .pl(ij_px(insets.left, cx))
+                    .child(slot(
                         ActionButton::new("keymap-expand-all", icons::general::EXPAND_ALL)
                             .tooltip("Expand All")
-                            .on_click(cx.listener(|this, _, _, cx| this.expand_all(cx))),
-                    )
-                    .child(
+                            .on_click(cx.listener(|this, _, _, cx| this.expand_all(cx)))
+                            .into_any_element(),
+                        cx,
+                    ))
+                    .child(slot(
                         ActionButton::new("keymap-collapse-all", icons::general::COLLAPSE_ALL)
                             .tooltip("Collapse All")
-                            .on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx))),
-                    )
-                    .child(
+                            .on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx)))
+                            .into_any_element(),
+                        cx,
+                    ))
+                    .child(slot(
+                        // `LayeredIcon.EDIT_WITH_DROPDOWN`.
                         ActionButton::new("keymap-edit", icons::general::EDIT)
+                            .dropdown(true)
                             .tooltip("Edit Shortcut")
                             .disabled(!has_selection)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.edit_selection(window, cx)),
-                            ),
-                    ),
+                            )
+                            .into_any_element(),
+                        cx,
+                    )),
             )
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .flex_1()
+                    .min_w_0()
                     .items_center()
                     .child(
+                        div().flex_1().min_w_0().px(ij_px(outer, cx)).child(
+                            div()
+                                .h(ij_px(settings.search_field_height(), cx))
+                                .child(SearchField::new(&self.search)),
+                        ),
+                    )
+                    .child(
                         div()
-                            .flex_1()
-                            .h(ij_px(settings.search_field_height(), cx))
-                            .child(SearchField::new(&self.search)),
-                    )
-                    .child(
-                        ActionButton::new(
-                            "keymap-find-by-shortcut",
-                            icons::actions::SHORTCUT_FILTER,
-                        )
-                        .tooltip("Find Actions by Shortcut")
-                        .selected(filtering)
-                        .on_click(move |event, window, cx| {
-                            let position = event.position();
-                            panel
-                                .update(cx, |this, cx| {
-                                    this.find_by_shortcut(position, window, cx);
+                            .flex()
+                            .flex_row()
+                            .flex_none()
+                            .items_center()
+                            .pl(ij_px(insets.left, cx))
+                            .pr(ij_px(insets.right, cx))
+                            .child(slot(
+                                ActionButton::new(
+                                    "keymap-find-by-shortcut",
+                                    icons::actions::SHORTCUT_FILTER,
+                                )
+                                .tooltip("Find Actions by Shortcut")
+                                .selected(filtering)
+                                .on_click(move |event, window, cx| {
+                                    let position = event.position();
+                                    panel
+                                        .update(cx, |this, cx| {
+                                            this.find_by_shortcut(position, window, cx);
+                                        })
+                                        .ok();
                                 })
-                                .ok();
-                        }),
-                    )
-                    .child(
-                        ActionButton::new("keymap-clear-filter", icons::general::CLOSE)
-                            .tooltip("Clear Filtering")
-                            .disabled(!filtering)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.set_shortcut_filter(None, window, cx);
-                                this.collapse_all(cx);
-                            })),
+                                .into_any_element(),
+                                cx,
+                            ))
+                            // `ClearFilteringAction`: an empty icon until a
+                            // shortcut filters the tree, then the cross.
+                            .child(slot(
+                                if filtering {
+                                    ActionButton::new("keymap-clear-filter", icons::general::CLOSE)
+                                        .tooltip("Clear Filtering")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.set_shortcut_filter(None, window, cx);
+                                            this.collapse_all(cx);
+                                        }))
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .size(ij_px(
+                                            cx.ij_tokens().action_button().size().width,
+                                            cx,
+                                        ))
+                                        .into_any_element()
+                                },
+                                cx,
+                            )),
                     ),
             )
             .into_any_element()
@@ -1328,7 +1609,9 @@ impl KeymapPanel {
 
     fn render_tree(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tokens = *cx.ij_tokens().keymap();
-        let separator = cx.ij_tokens().separator().color();
+        let tree = *cx.ij_tokens().tree();
+        let insets = tree.content_insets();
+        let separator = cx.ij_tokens().popup().separator_color();
         let rows = self.rows.clone();
         let selection = self.selection.clone();
         let focused = self.focus.contains_focused(window, cx);
@@ -1345,15 +1628,35 @@ impl KeymapPanel {
             .on_action(
                 cx.listener(|this, _: &EditShortcuts, window, cx| this.edit_selection(window, cx)),
             )
+            .relative()
             .flex_1()
             .min_h_0()
-            .border(ij_px_f(1., cx))
-            .border_color(separator)
             .child(
                 uniform_list("keymap-rows", rows.len(), move |range, _, cx| {
                     range
                         .map(|index| {
                             let row = &rows[index];
+                            if row.is_separator() {
+                                // `KeymapsRenderer.doPaint`: a line across
+                                // the row's middle, from the row's indent.
+                                return div()
+                                    .id(row.key.element_id())
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .w_full()
+                                    .h(ij_px(tree.row_height(), cx))
+                                    .pl(ij_px(ij_ui::tree_renderer_offset(&tree, row.depth), cx))
+                                    // The line runs on under the tree's right
+                                    // inset, up to the scroll bar.
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .mr(-ij_px(insets.right, cx))
+                                            .h(ij_px_f(1., cx))
+                                            .bg(separator),
+                                    );
+                            }
                             let selected = selection.as_ref() == Some(&row.key);
                             let key = row.key.clone();
                             let toggle_key = key.clone();
@@ -1375,9 +1678,15 @@ impl KeymapPanel {
                                             .ok();
                                     }
                                 });
-                            if row.expandable {
-                                tree_row = tree_row.icon(icons::nodes::FOLDER);
-                            }
+                            // Every row has an icon's room: a group its
+                            // folder, an action its icon or an empty one
+                            // (`getEvenIcon`).
+                            tree_row = tree_row.icon_width(tokens.icon_width());
+                            tree_row = tree_row.icon(match (&row.key, row.icon) {
+                                (RowKey::Group(_), _) => icons::nodes::FOLDER,
+                                (_, Some(icon)) => icon,
+                                (_, None) => icons::EMPTY,
+                            });
                             if row.modified {
                                 tree_row = tree_row.text_style(ij_ui::RowTextStyle::ModifiedItem);
                             }
@@ -1386,7 +1695,7 @@ impl KeymapPanel {
                                     div()
                                         .flex_none()
                                         .pl(ij_px(tokens.text_shortcuts_gap(), cx))
-                                        .pr(ij_px(tokens.shortcuts_right_gap(), cx))
+                                        .pr(ij_px(tokens.shortcuts_right_gap() - insets.right, cx))
                                         .child(KeyCaps::new(row.shortcuts.clone())),
                                 );
                             }
@@ -1454,8 +1763,13 @@ impl KeymapPanel {
                         .collect()
                 })
                 .track_scroll(&self.scroll)
-                .size_full(),
+                .size_full()
+                .pt(ij_px(insets.top, cx))
+                .pb(ij_px(insets.bottom, cx))
+                .pl(ij_px(insets.left, cx))
+                .pr(ij_px(insets.right, cx)),
             )
+            .scrollbar(&self.scroll, ScrollbarAxis::Vertical)
             .into_any_element()
     }
 }
@@ -1475,7 +1789,6 @@ impl Render for KeymapPanel {
                     .h(ij_px_f(1., cx))
                     .bg(cx.ij_tokens().separator().color()),
             )
-            .child(div().h(ij_px(settings.row_gap(), cx)))
             .child(self.render_toolbar(cx))
             .child(self.render_tree(window, cx))
             .when_some(self.apply_error.clone(), |this, error| {

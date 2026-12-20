@@ -2,7 +2,7 @@
 //! actions tree (`ShortcutTextList` in `ShortcutTextUi.kt`): each key in a
 //! rounded outline, shortcuts joined by "or".
 
-use actions::{KeyStroke, ModifierSet, Shortcut, display_shortcut};
+use actions::{KeyStroke, ModifierSet, Shortcut, display_shortcut, mouse_click_text};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, FontWeight, IntoElement, SharedString, Window, div};
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_radius};
@@ -46,9 +46,7 @@ fn cap_texts(shortcut: &Shortcut) -> Vec<SharedString> {
             for modifier in mouse.modifiers().iter() {
                 out.push(modifier.label().into());
             }
-            let text = display_shortcut(shortcut);
-            let click = text.rsplit('+').next().unwrap_or_default().to_owned();
-            out.push(click.into());
+            out.push(mouse_click_text(mouse).into());
         }
         other => out.push(display_shortcut(other).into()),
     }
@@ -79,7 +77,7 @@ impl RenderOnce for KeyCaps {
                 .border_color(tokens.shortcut_border())
                 .bg(tokens.shortcut_background())
                 .text_color(tokens.shortcut_foreground())
-                .font_weight(FontWeight::BOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .child(label)
         };
         let mut row = div()
@@ -119,5 +117,9 @@ mod tests {
         assert_eq!(cap_texts(&shortcut), ["Ctrl", "Shift", "A", "Ctrl", "C"]);
         let gesture = Shortcut::gesture("shift SHIFT", "dblClick").unwrap();
         assert_eq!(cap_texts(&gesture), ["Shift Shift"]);
+        let click = Shortcut::mouse("control alt button1").unwrap();
+        assert_eq!(cap_texts(&click), ["Ctrl", "Alt", "Click"]);
+        let back = Shortcut::mouse("button4").unwrap();
+        assert_eq!(cap_texts(&back), ["Button 4 Click"]);
     }
 }

@@ -36,7 +36,8 @@ token_group! {
         /// Around the "or" between two shortcuts, 8 (`textSeparatorGap`).
         shortcut_separator_gap: i32,
         /// The key caps' font size offset: `JBFont.medium()`, one less than
-        /// the label font, drawn bold.
+        /// the label font. `asBold()` of the bundled Inter draws at about
+        /// its medium weight (`ij-look/settings-keymap-dark.png`).
         shortcut_font_delta: i32,
         /// Between the shortcuts and the row's right edge, 19
         /// (`ActionsTree.SHORTCUTS_RIGHT_GAP`).
@@ -60,9 +61,29 @@ token_group! {
         link_bottom_gap: i32,
         /// See [`link_top_gap`](Self::link_top_gap).
         link_indent: i32,
-        /// The keymap combo box: as wide as its longest name; 220 fits the
-        /// bundled names and their copies.
+        /// The width every row's icon is evened out to, 18
+        /// (`ActionsTree.EMPTY_ICON`, `EmptyIcon.ICON_18`).
+        icon_width: i32,
+        /// The keymap combo box: as wide as its longest name, 194 with the
+        /// bundled keymaps (measured in `ij-look/settings-keymap-dark.png`).
         combo_width: i32,
+        /// Before the scheme description's "?" (`ContextHelpLabel` after
+        /// the combo box in `AbstractSchemesPanel.createControlsPanel`), 6
+        /// (measured in `ij-look/settings-keymap-dark.png`).
+        help_gap: i32,
+        /// Around the edit and the search toolbars:
+        /// `ToolBar.horizontalToolbarInsets`, New UI default 5,7
+        /// (`JBUI.CurrentTheme.Toolbar`).
+        toolbar_insets: IjInsets,
+        /// Around each toolbar button: `Toolbar.Button.buttonInsets`,
+        /// default 1,2.
+        toolbar_button_insets: IjInsets,
+        /// The Keyboard Shortcut dialog's title bar height, 28 (the
+        /// window title of `ij-look/keyboard-shortcut-dialog-dark.png`).
+        dialog_title_height: i32,
+        /// Beside the title bar's close button, 3.
+        dialog_title_inset: i32,
+
         /// The Keyboard Shortcut dialog's preferred width, 300
         /// (`ShortcutDialog.createNorthPanel`).
         dialog_width: i32,
@@ -125,7 +146,16 @@ impl Source<'_> {
             link_top_gap: 5,
             link_bottom_gap: 12,
             link_indent: 2,
-            combo_width: 220,
+            icon_width: 18,
+            combo_width: 194,
+            help_gap: 6,
+            toolbar_insets: self
+                .insets("ToolBar.horizontalToolbarInsets", IjInsets::new(5, 7, 5, 7)),
+            toolbar_button_insets: self
+                .insets("Toolbar.Button.buttonInsets", IjInsets::new(1, 2, 1, 2)),
+            dialog_title_height: 28,
+            dialog_title_inset: 3,
+
             dialog_width: 300,
             dialog_action_insets: IjInsets::new(10, 10, 5, 10),
             dialog_strokes_inset: 10,

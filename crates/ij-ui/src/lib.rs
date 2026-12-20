@@ -66,7 +66,7 @@ pub use popup_menu::{
     IjMenu, MenuBarStep, MenuItem, MenuKind, MenuLayer, is_context_menu_open, open_context_menu,
     open_context_menu_entity,
 };
-pub use row::{ListRow, RowTextStyle, TreeRow};
+pub use row::{ListRow, RowTextStyle, TreeRow, tree_renderer_offset};
 pub use search_field::SearchField;
 pub use separator::Separator;
 pub use status_bar::StatusBarWidget;

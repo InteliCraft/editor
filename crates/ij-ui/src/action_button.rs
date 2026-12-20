@@ -10,7 +10,8 @@ use gpui_kit::base::Selectable;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action as _, Anchor, AnyElement, App, ClickEvent, Context, ElementId, SharedString, Window, svg,
+    Action as _, Anchor, AnyElement, App, ClickEvent, Context, ElementId, SharedString, Window,
+    div, svg,
 };
 use ij_assets::{IconKey, IconSize, IjIcon};
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_radius};
@@ -47,6 +48,7 @@ pub struct ActionButton {
     action: Option<ActionId>,
     selected: bool,
     disabled: bool,
+    dropdown: bool,
     highlight: Highlight,
     on_click: Option<ClickHandler>,
     popup_menu: Option<(Anchor, MenuBuilder)>,
@@ -64,6 +66,7 @@ impl ActionButton {
             action: None,
             selected: false,
             disabled: false,
+            dropdown: false,
             highlight: Highlight::None,
             on_click: None,
             popup_menu: None,
@@ -106,6 +109,14 @@ impl ActionButton {
     /// Disables the button: a dimmed icon, no pointer feedback, no clicks.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Marks the icon with the corner arrow of a button that opens a menu
+    /// (`LayeredIcon.GEAR_WITH_DROPDOWN`, `EDIT_WITH_DROPDOWN`:
+    /// `AllIcons.General.Dropdown` over the icon).
+    pub fn dropdown(mut self, dropdown: bool) -> Self {
+        self.dropdown = dropdown;
         self
     }
 
@@ -228,6 +239,19 @@ impl ActionButton {
             if let Some(action) = &action {
                 window.dispatch_action(RunAction::new(action.clone()).boxed_clone(), cx);
             }
+        })
+        .when(self.dropdown, |this| {
+            // The arrow is a 16px layer with its triangle in the corner,
+            // over the icon.
+            this.relative().child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(IjIcon::new(ij_assets::icons::general::DROPDOWN)),
+            )
         })
         .map(|this| {
             if disabled {

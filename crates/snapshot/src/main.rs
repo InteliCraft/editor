@@ -23,6 +23,7 @@ mod project_scene;
 mod refactoring_scene;
 mod run_console_scene;
 mod scenes;
+mod scratch;
 mod search_scene;
 mod services_scene;
 mod settings_scene;
@@ -104,6 +105,9 @@ fn main() -> Result<()> {
     let Some(options) = parse_args()? else {
         return Ok(());
     };
+    // Declared before the application, so it drops after it: the scenes'
+    // per-run directories go once nothing uses them.
+    let _scratch = scratch::Cleanup;
     let scene = scenes::find(&options.scene).with_context(|| {
         let names: Vec<_> = scenes::SCENES.iter().map(|scene| scene.name()).collect();
         format!(

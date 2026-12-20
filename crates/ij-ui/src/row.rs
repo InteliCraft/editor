@@ -91,6 +91,8 @@ struct RowContent {
     /// (`SimpleColoredComponent` in a `JBList`); a tree row keeps its
     /// preferred width and is cut off by the viewport.
     ellipsis: bool,
+    /// A width the icon is centered in, when a tree evens its icons out.
+    icon_width: Option<i32>,
 }
 
 impl RowContent {
@@ -110,6 +112,7 @@ impl RowContent {
             matches: Vec::new(),
             trailing: None,
             ellipsis: true,
+            icon_width: None,
         }
     }
 
@@ -240,7 +243,17 @@ impl RowContent {
             .pl(ij_px(tokens.renderer_padding(), cx))
             .gap(ij_px(icon_gap, cx))
             .whitespace_nowrap()
-            .when_some(self.icon, |this, icon| this.child(IjIcon::new(icon)))
+            .when_some(self.icon, |this, icon| match self.icon_width {
+                Some(width) => this.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .justify_center()
+                        .w(ij_px(width, cx))
+                        .child(IjIcon::new(icon)),
+                ),
+                None => this.child(IjIcon::new(icon)),
+            })
             .child(
                 div()
                     .min_w_0()
@@ -265,6 +278,14 @@ macro_rules! row_builders {
         /// An icon before the text.
         pub fn icon(mut self, icon: IconKey) -> Self {
             self.content.icon = Some(icon);
+            self
+        }
+
+        /// Centers the icon in `width`, for rows whose icons are evened out
+        /// to one width (a `ColoredTreeCellRenderer` with an 18px
+        /// `EmptyIcon`, as the keymap tree's `getEvenIcon`).
+        pub fn icon_width(mut self, width: i32) -> Self {
+            self.content.icon_width = Some(width);
             self
         }
 
@@ -388,6 +409,13 @@ impl TreeGeometry {
 
 /// A tree row: a [`ListRow`] indented by depth with an expand chevron
 /// (`Tree.leftChildIndent` / `Tree.rightChildIndent`, `ClassicPainter`).
+/// Where the renderer (the icon, then the text) of a [`TreeRow`] at `depth`
+/// starts, from the row's left edge: for a row a tree draws itself beside
+/// its [`TreeRow`]s, such as a separator line.
+pub fn tree_renderer_offset(tokens: &RowTokens, depth: usize) -> i32 {
+    TreeGeometry::new(tokens, depth).renderer_offset
+}
+
 #[derive(IntoElement)]
 pub struct TreeRow {
     content: RowContent,

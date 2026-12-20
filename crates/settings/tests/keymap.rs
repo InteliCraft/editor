@@ -229,7 +229,7 @@ async fn conflicts_are_listed_and_removed_on_request(cx: &mut TestAppContext) {
         assert_eq!(dialog.read(cx).shortcut(), Some(shortcut("ctrl shift A")));
         assert!(dialog.read(cx).conflicts().is_empty());
     });
-    // Ctrl+Shift+N belongs to File….
+    // Ctrl+Shift+N belongs to Go to File….
     win(cx, handle, |window, cx| {
         window.render_frame(cx);
         window.press("ctrl-shift-n", cx);
@@ -239,14 +239,16 @@ async fn conflicts_are_listed_and_removed_on_request(cx: &mut TestAppContext) {
     cx.read(|cx| {
         let conflicts = dialog.read(cx).conflicts();
         assert_eq!(conflicts.len(), 1, "{conflicts:?}");
-        assert_eq!(conflicts[0].text(), "File…");
+        // The keymap tree shows the action's own text, not the menu's
+        // "File…", under IntelliJ's group of the Navigate menu.
+        assert_eq!(conflicts[0].text(), "Go to File…");
         assert_eq!(
             conflicts[0].group().map(|group| group.as_ref()),
-            Some("Main Menu | Navigate")
+            Some("Main Menu | Navigate | Goto by Name Actions")
         );
     });
 
-    // OK asks; Remove takes the shortcut from File….
+    // OK asks; Remove takes the shortcut from Go to File….
     win(cx, handle, |window, cx| {
         window.click("keyboard-shortcut-ok", cx);
         window.render_frame(cx);
@@ -383,12 +385,15 @@ async fn find_actions_by_shortcut_and_by_text(cx: &mut TestAppContext) {
         let panel = panel.read(cx);
         assert_eq!(panel.shortcut_filter(), Some(&shortcut("ctrl shift N")));
         let rows = panel.matching_actions(cx);
-        assert!(rows.iter().any(|(text, _)| text == "File…"), "{rows:?}");
+        assert!(
+            rows.iter().any(|(text, _)| text == "Go to File…"),
+            "{rows:?}"
+        );
         assert!(!rows.iter().any(|(text, _)| text == "Find Action…"));
         // The tree opens the groups with matches.
         let visible = panel.visible_rows();
         assert!(visible.iter().any(|(text, _)| text == "Main Menu"));
-        assert!(visible.iter().any(|(text, _)| text == "File…"));
+        assert!(visible.iter().any(|(text, _)| text == "Go to File…"));
     });
     // Escape twice closes the popup; the filter stays.
     win(cx, handle, |window, cx| {
@@ -469,4 +474,260 @@ async fn a_shortcut_the_desktop_grabs_is_warned_about(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(shown(&panel, "Sample.Greet", cx), ["Ctrl+Alt+Shift+G"]);
+}
+
+/// The actions the tree tests register on top of [`setup`]'s, to fill
+/// Main Menu › Navigate as IntelliJ groups it.
+fn register_navigate(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let registry = ActionRegistry::global_mut(cx);
+        for (id, text) in [
+            ("Back", "Back"),
+            ("Forward", "Forward"),
+            ("SearchEverywhere", "Search Everywhere"),
+            ("GotoClass", "Class…"),
+            ("GotoLine", "Line:Column…"),
+            ("GotoDeclaration", "Declaration or Usages"),
+        ] {
+            registry.register(ActionSpec::new(id, text));
+            registry.set_group_path(id, ["Navigate"]);
+        }
+    });
+}
+
+#[gpui_kit::test]
+async fn navigate_is_grouped_as_intellij_groups_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    setup(cx, dir.path());
+    register_navigate(cx);
+    let (handle, panel) = open_settings(cx).await;
+    win(cx, handle, |window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.set_group_expanded("Main Menu", true, cx);
+            panel.set_group_expanded("Main Menu | Navigate", true, cx);
+            panel.set_group_expanded("Main Menu | Navigate | Goto by Name Actions", true, cx);
+        });
+        window.render_frame(cx);
+    });
+    cx.read(|cx| {
+        let panel = panel.read(cx);
+        let outline = panel.visible_outline();
+        let start = outline
+            .iter()
+            .position(|(_, text)| text == "Navigate")
+            .unwrap();
+        let navigate: Vec<(usize, &str)> = outline[start..]
+            .iter()
+            .take_while(|(depth, text)| *depth > 1 || text == "Navigate")
+            .map(|(depth, text)| (*depth, text.as_ref()))
+            .collect();
+        assert_eq!(
+            navigate,
+            [
+                (1, "Navigate"),
+                (2, "Back"),
+                (2, "Forward"),
+                (2, "-"),
+                (2, "Search Everywhere"),
+                (2, "-"),
+                (2, "Goto by Name Actions"),
+                (3, "Go to Class…"),
+                (3, "Go to File…"),
+                (2, "Go to Line:Column…"),
+                (2, "-"),
+                // A group with one of its actions registered shows; the
+                // groups with none (Goto Error/Bookmark Actions) do not.
+                (2, "Goto by Reference Actions"),
+            ]
+        );
+        assert_eq!(
+            panel.group_path("GotoFile").as_deref(),
+            Some("Main Menu | Navigate | Goto by Name Actions")
+        );
+        // An action IntelliJ's groups do not list stays under its menu.
+        assert_eq!(
+            panel.group_path("Sample.Greet").as_deref(),
+            Some("Main Menu | Tools")
+        );
+        // Separators are rows of the whole tree only.
+        assert!(
+            panel
+                .visible_rows()
+                .iter()
+                .all(|(text, _)| !text.is_empty())
+        );
+    });
+    // A search lists matches without separators.
+    win(cx, handle, |window, cx| {
+        let search = panel.read(cx).search_input().clone();
+        search.update(cx, |search, cx| search.replace("o".to_owned(), window, cx));
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let outline = panel.read(cx).visible_outline();
+        assert!(outline.iter().all(|(_, text)| text != "-"), "{outline:?}");
+        assert!(outline.iter().any(|(_, text)| text == "Go to File…"));
+    });
+}
+
+#[gpui_kit::test]
+async fn mouse_shortcuts_read_as_intellij_writes_them(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    setup(cx, dir.path());
+    register_navigate(cx);
+    let (_, panel) = open_settings(cx).await;
+    // XWin and KDE bind Back to the fourth mouse button.
+    let back = shown(&panel, "Back", cx);
+    assert!(back.iter().any(|text| text == "Button 4 Click"), "{back:?}");
+    let declaration = shown(&panel, "GotoDeclaration", cx);
+    assert!(
+        declaration.iter().any(|text| text == "Ctrl+Click"),
+        "{declaration:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn the_plus_button_sets_keys_the_field_cannot_record(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    setup(cx, dir.path());
+    let (handle, panel) = open_settings(cx).await;
+    let dialog = win(cx, handle, |window, cx| {
+        let dialog = panel.update(cx, |panel, cx| {
+            panel.select_action("Sample.Greet", cx);
+            panel.add_keyboard_shortcut(window, cx).unwrap()
+        });
+        window.render_frame(cx);
+        // Both stroke fields have the button; the second one opens nothing
+        // until "Second stroke:" is ticked.
+        assert!(window.try_find("keyboard-shortcut-first-special").is_some());
+        window.click("keyboard-shortcut-first-special", cx);
+        window.render_frame(cx);
+        dialog
+    });
+    let items = win(cx, handle, |window, cx| {
+        let menu = ij_ui::open_context_menu_entity(window, cx).expect("the special keys menu");
+        menu.read(cx).item_texts()
+    });
+    assert_eq!(
+        items,
+        [
+            "Set Enter",
+            "Set Escape",
+            "Set Tab",
+            "Set Ctrl+Tab",
+            "Set Shift+Tab",
+            "Set Ctrl+Shift+Tab"
+        ]
+    );
+    win(cx, handle, |window, cx| {
+        let stroke = match shortcut("TAB") {
+            Shortcut::Keyboard(keyboard) => keyboard.first().clone(),
+            _ => unreachable!(),
+        };
+        dialog.update(cx, |dialog, cx| {
+            dialog.set_stroke(false, stroke, window, cx)
+        });
+    });
+    cx.read(|cx| assert_eq!(dialog.read(cx).shortcut(), Some(shortcut("TAB"))));
+}
+
+#[gpui_kit::test]
+async fn the_edit_menu_lists_what_intellij_lists(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    setup(cx, dir.path());
+    let (handle, panel) = open_settings(cx).await;
+    let items = win(cx, handle, |window, cx| {
+        panel.update(cx, |panel, cx| panel.select_action("GotoFile", cx));
+        window.render_frame(cx);
+        panel.update(cx, |panel, cx| panel.focus_tree(window, cx));
+        window.press("enter", cx);
+        window.render_frame(cx);
+        let menu = ij_ui::open_context_menu_entity(window, cx).expect("the edit menu");
+        menu.read(cx).item_texts()
+    });
+    assert_eq!(
+        items,
+        [
+            "Add Keyboard Shortcut",
+            "Add Mouse Shortcut",
+            "Add Abbreviation",
+            "Remove Ctrl+Shift+N"
+        ]
+    );
+}
+
+#[gpui_kit::test]
+async fn revert_changes_drops_what_is_not_applied(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    setup(cx, dir.path());
+    let (handle, panel) = open_settings(cx).await;
+    cx.read(|cx| assert!(!panel.read(cx).is_modified(cx)));
+    win(cx, handle, |window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.select_action("Sample.Greet", cx);
+            panel.add_shortcut(
+                &"Sample.Greet".into(),
+                shortcut("ctrl alt shift G"),
+                false,
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        // The link shows beside the page's title once there are changes.
+        assert!(window.try_find("settings-revert-changes").is_some());
+        window.click("settings-revert-changes", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-revert-changes").is_none());
+    });
+    cx.read(|cx| {
+        let panel = panel.read(cx);
+        assert!(!panel.is_modified(cx));
+        assert_eq!(panel.selected_keymap(), "Default for KDE");
+        assert!(panel.shortcuts("Sample.Greet").is_empty());
+    });
+}
+
+#[gpui_kit::test]
+async fn a_reload_shows_new_actions_and_keeps_the_edits(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    setup(cx, dir.path());
+    let (handle, panel) = open_settings(cx).await;
+    // An edit not applied yet, in the copy the edit made.
+    win(cx, handle, |window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.add_shortcut(
+                &"Sample.Greet".into(),
+                shortcut("ctrl alt shift G"),
+                false,
+                window,
+                cx,
+            );
+        });
+    });
+    let copy = cx.read(|cx| panel.read(cx).selected_keymap().clone());
+    assert_eq!(copy, "KDE copy");
+    // What enabling a plugin while Settings is open does: an action more.
+    cx.update(|cx| {
+        let registry = ActionRegistry::global_mut(cx);
+        registry.register(ActionSpec::new("Sample.Later", "Arrived Later"));
+        registry.set_group_path("Sample.Later", ["Tools"]);
+    });
+    win(cx, handle, |window, cx| {
+        panel.update(cx, |panel, cx| panel.reload(window, cx));
+    });
+    cx.read(|cx| {
+        let panel = panel.read(cx);
+        assert_eq!(
+            panel.group_path("Sample.Later").as_deref(),
+            Some("Main Menu | Tools")
+        );
+        assert_eq!(panel.selected_keymap(), &copy);
+        assert!(panel.is_custom(&copy));
+        assert_eq!(
+            panel.shortcuts("Sample.Greet"),
+            [shortcut("ctrl alt shift G")]
+        );
+        assert!(panel.is_modified(cx));
+    });
 }

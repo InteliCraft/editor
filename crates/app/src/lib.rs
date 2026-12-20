@@ -27,6 +27,7 @@ mod keymap;
 mod language_servers;
 mod menu_actions;
 mod plugins;
+mod progress_widget;
 mod search_files;
 mod session;
 mod settings_sync;
@@ -53,6 +54,7 @@ pub use language_servers::{
 };
 pub use menu_actions::{KEYBOARD_SHORTCUTS_PDF, PRODUCT_NAME, about_text};
 pub use plugins::Plugins;
+pub use progress_widget::PROGRESS_CANCEL;
 pub use session::{PROJECT_TOOL_WINDOW, ProjectSession, TERMINAL_TOOL_WINDOW, open_file, save_all};
 pub use storage::Storage;
 pub use window_placement::WindowPlacement;
@@ -245,6 +247,9 @@ pub fn init(options: AppOptions, cx: &mut App) {
     vcs::init(cx);
     install_recent_projects(&options.storage, cx);
     welcome::init(cx);
+    // The Home frame's theme menu sets the Appearance setting, as the
+    // Settings dialog does, so the choice is there after a restart.
+    welcome::WelcomeThemeChooser::set(cx, choose_theme);
     FileTab::register(cx);
     install_navigation_host(cx);
 
@@ -489,4 +494,17 @@ fn open_in_terminal(window: &mut Window, cx: &mut App) {
             manager.show(session::TERMINAL_TOOL_WINDOW, window, cx)
         });
     }
+}
+
+/// Makes the theme `id` the user's Appearance setting and applies it.
+fn choose_theme(id: &str, cx: &mut App) {
+    let mut user = cx
+        .try_global::<settings::SettingsStore>()
+        .map(|store| store.settings().clone())
+        .unwrap_or_default();
+    user.appearance.theme = id.to_owned();
+    if let Err(error) = settings::apply_settings(user, cx) {
+        eprintln!("intelicraft: cannot save settings: {error:#}");
+    }
+    cx.refresh_windows();
 }

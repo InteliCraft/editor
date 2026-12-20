@@ -6,16 +6,19 @@
 //! action, or the start of a two-stroke binding, is recorded rather than
 //! run.
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use actions::{KeyStroke, ModifierKey, Shortcut, display_shortcut};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ElementId, FocusHandle, IntoElement, Keystroke, MouseButton, SharedString, Window, div,
+    AnyElement, App, ElementId, FocusHandle, IntoElement, Keystroke, MouseButton, SharedString,
+    Window, div, svg,
 };
-use ij_assets::{IjIcon, icons};
+use ij_assets::{IconSize, IjIcon, icons};
 use ij_theme::{ActiveIjTheme as _, IjColor, ij_px, ij_radius};
+use ij_ui::IjTooltip;
 
 use crate::widgets::ui_font;
 
@@ -120,14 +123,96 @@ pub(crate) fn is_plain(keystroke: &Keystroke, key: &str) -> bool {
     keystroke.key == key && keystroke.modifiers.number_of_modifiers() == 0
 }
 
+/// The keystrokes a stroke field cannot record, because they confirm,
+/// cancel or move the focus; its "+" button sets them
+/// (`ShortcutTextField.getKeyStrokes`: Enter, Escape, then Swing's forward
+/// and backward focus traversal keys).
+const SPECIAL_KEYS: [&str; 6] = [
+    "ENTER",
+    "ESCAPE",
+    "TAB",
+    "control TAB",
+    "shift TAB",
+    "control shift TAB",
+];
+
+/// The special keystrokes, in the order of the "+" button's menu.
+pub(crate) fn special_keystrokes() -> Vec<KeyStroke> {
+    SPECIAL_KEYS
+        .iter()
+        .filter_map(|key| KeyStroke::parse(key).ok())
+        .collect()
+}
+
+/// What picking a special keystroke does.
+pub(crate) type SpecialKeyPicked = Rc<dyn Fn(KeyStroke, &mut Window, &mut App)>;
+
+/// The "+" at the right of a stroke field (`ShortcutTextField`'s
+/// `General.InlineAdd` extension): a menu of "Set Enter", "Set Escape",
+/// "Set Tab" and the other keystrokes the field cannot record.
+pub(crate) fn special_keys_button(
+    id: impl Into<ElementId>,
+    enabled: bool,
+    on_pick: SpecialKeyPicked,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let icon = icons::inline::INLINE_ADD;
+    if !enabled {
+        // A disabled field's extension is its grayed icon.
+        return svg()
+            .path(icon.asset_path(
+                IconSize::Small,
+                gpui_kit::component::ActiveTheme::theme(cx).mode,
+            ))
+            .size(IconSize::Small.pixels(window.rem_size()))
+            .flex_none()
+            .text_color(cx.ij_tokens().action_button().disabled_icon_color())
+            .into_any_element();
+    }
+    // `tooltip.text.add.shortcut.with.special.keys`, with the keystrokes
+    // that have no modifiers.
+    let plain: Vec<String> = special_keystrokes()
+        .iter()
+        .filter(|stroke| stroke.modifiers().is_empty())
+        .map(KeyStroke::display)
+        .collect();
+    let tooltip = SharedString::from(format!("Set shortcuts with {} keys", plain.join(", ")));
+    div()
+        .id(id.into())
+        .test_support()
+        .flex_none()
+        .cursor_pointer()
+        .tooltip(move |window, cx| IjTooltip::new(tooltip.clone()).build(window, cx))
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            let on_pick = on_pick.clone();
+            ij_ui::open_context_menu(event.position(), window, cx, move |mut menu, _, _| {
+                for stroke in special_keystrokes() {
+                    let on_pick = on_pick.clone();
+                    // `button.set.0`.
+                    menu = menu.item(
+                        ij_ui::MenuItem::new(format!("Set {}", stroke.display()))
+                            .on_click(move |window, cx| on_pick(stroke.clone(), window, cx)),
+                    );
+                }
+                menu
+            });
+        })
+        .child(IjIcon::new(icon))
+        .into_any_element()
+}
+
 /// A stroke field: a read-only text field without a caret, showing the
 /// recorded keystroke; clicking it focuses it. `search` gives it the search
-/// field's magnifier, as the Find Shortcut popup's fields have.
+/// field's magnifier, as the Find Shortcut popup's fields have; `extension`
+/// goes at its right end, as [`special_keys_button`].
 pub(crate) fn stroke_field(
     id: impl Into<ElementId>,
     field: &StrokeField,
     enabled: bool,
     search: bool,
+    extension: Option<AnyElement>,
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
@@ -138,12 +223,17 @@ pub(crate) fn stroke_field(
     let margin = component.text_field_margin();
     let focus = field.focus.clone();
     let text = field.text();
+    // The field's box is the text field's 28 high; the focus ring is drawn
+    // in the room every Swing control keeps around it (3, of which the ring
+    // takes `focus_width`).
+    let ring_room = settings.control_outer_inset() - component.focus_width();
     div()
         .id(id.into())
         .test_support()
         .track_focus(&field.focus)
         .flex_1()
         .min_w_0()
+        .m(ij_px(ring_room.max(0), cx))
         .rounded(ij_radius(
             component.arc() * 2 + component.focus_width() * 2,
             cx,
@@ -165,10 +255,7 @@ pub(crate) fn stroke_field(
                 .flex_row()
                 .items_center()
                 .gap(ij_px(component.text_field_icon_gap() * 2, cx))
-                .h(ij_px(
-                    settings.combo_height() - component.focus_width() * 2,
-                    cx,
-                ))
+                .h(ij_px(settings.combo_height(), cx))
                 .pl(ij_px(margin.left - component.focus_width(), cx))
                 .pr(ij_px(margin.right - component.focus_width(), cx))
                 .rounded(ij_radius(component.arc() * 2, cx))
@@ -194,6 +281,7 @@ pub(crate) fn stroke_field(
                 .when(search, |this| {
                     this.child(IjIcon::new(icons::general::SEARCH))
                 })
-                .children(text),
+                .child(div().flex_1().min_w_0().overflow_hidden().children(text))
+                .children(extension),
         )
 }

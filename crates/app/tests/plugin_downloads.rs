@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use gpui_kit::TestAppContext;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AppContext as _, TestAppContext};
 use intelicraft::{AppOptions, Intelicraft, Storage};
 use plugin_host::{PluginHostConfig, PluginStatus};
 
@@ -168,11 +169,13 @@ async fn a_plugin_download_shows_in_the_status_bar(cx: &mut TestAppContext) {
     .await;
     assert_eq!(shown.unwrap(), "Downloading the probe file 0%");
 
-    // Cancelling it clears the slot.
-    manager.read_with(cx, |manager, _| {
-        let download = manager.downloads().next().expect("it is running");
-        manager.cancel_download(download.plugin_id(), download.id());
-    });
+    // The slot's cancel button cancels it, which clears the slot.
+    assert!(session.read_with(cx, |session, cx| session.progress_is_cancellable(cx)));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(intelicraft::PROGRESS_CANCEL, cx);
+    })
+    .unwrap();
     wait(cx, "the slot to clear", &mut |cx| {
         session
             .read_with(cx, |session, cx| session.progress_text(cx))

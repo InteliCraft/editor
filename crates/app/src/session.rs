@@ -25,13 +25,14 @@ use run::RunController;
 use terminal::{TerminalOptions, TerminalToolWindow, TerminalToolWindowEvent};
 use vcs::VcsSession;
 use workspace::{
-    PlaceholderToolWindow, StatusWidgetScope, TextStatusWidget, ToolWindowAnchor,
-    ToolWindowDescriptor, Workspace, widget_ids,
+    PlaceholderToolWindow, StatusWidgetScope, ToolWindowAnchor, ToolWindowDescriptor, Workspace,
+    widget_ids,
 };
 
 use crate::Intelicraft;
 use crate::file_tab::FileTab;
 use crate::language_servers::{LanguageServers, LanguageServersEvent};
+use crate::progress_widget::{CancellableDownload, ProgressWidget};
 use crate::window_placement::WindowPlacement;
 
 /// The id of the Project tool window, as in IntelliJ (`ToolWindowId.PROJECT_VIEW`).
@@ -85,7 +86,7 @@ pub struct ProjectSession {
     root: PathBuf,
     active: Option<ActiveEditor>,
     status: Option<EditorStatus>,
-    progress: Entity<TextStatusWidget>,
+    progress: Entity<ProgressWidget>,
     servers: Option<Entity<LspServerManager>>,
     placement_file: Option<PathBuf>,
     placement_save: Option<Task<()>>,
@@ -106,7 +107,7 @@ impl ProjectSession {
         let project_root = root.clone();
         let project = cx.new(|cx| Project::with_metadata_dir(project_root, metadata_dir, cx));
         let view = cx.new(|cx| ProjectView::new(project.clone(), window, cx));
-        let progress = cx.new(|_| TextStatusWidget::new(widget_ids::PROGRESS));
+        let progress = cx.new(|_| ProgressWidget::new(widget_ids::PROGRESS));
         let structure = cx.new(|cx| StructureView::new(window, cx));
         let problems = cx.new(|cx| ProblemsView::new(window, cx));
         let hierarchy = cx.new(|cx| HierarchyView::new(window, cx));
@@ -393,6 +394,12 @@ impl ProjectSession {
         self.progress.read(cx).current_text().cloned()
     }
 
+    /// Whether the progress slot shows its cancel button: the operation it
+    /// names is a plugin's download.
+    pub fn progress_is_cancellable(&self, cx: &gpui_kit::App) -> bool {
+        self.progress.read(cx).is_cancellable()
+    }
+
     /// The project root.
     pub fn root(&self) -> &Path {
         &self.root
@@ -657,8 +664,22 @@ impl ProjectSession {
     /// Shows the background work in the status bar's progress slot: what
     /// the language servers of this project are doing and the downloads
     /// the host makes for plugins. The first operation, and how many more.
+    /// Downloads come first: the slot's cancel button cancels the operation
+    /// it names, and only a download can be cancelled.
     fn sync_progress(&mut self, cx: &mut Context<Self>) {
         let mut running: Vec<String> = Vec::new();
+        let mut download = None;
+        if let Some(plugins) = Intelicraft::plugins(cx) {
+            for running_download in plugins.manager().read(cx).downloads() {
+                if download.is_none() {
+                    download = Some(CancellableDownload {
+                        plugin_id: running_download.plugin_id().clone(),
+                        id: running_download.id(),
+                    });
+                }
+                running.push(download_text(running_download));
+            }
+        }
         if let Some(servers) = &self.servers {
             for (key, state) in servers.read(cx).progress() {
                 if key.root() != self.root {
@@ -675,9 +696,6 @@ impl ProjectSession {
                 running.push(text);
             }
         }
-        if let Some(plugins) = Intelicraft::plugins(cx) {
-            running.extend(plugins.manager().read(cx).downloads().map(download_text));
-        }
         let text = running.first().map(|first| {
             let mut text = first.clone();
             if running.len() > 1 {
@@ -685,11 +703,8 @@ impl ProjectSession {
             }
             SharedString::from(text)
         });
-        self.progress.update(cx, |widget, cx| {
-            if widget.current_text() != text.as_ref() {
-                widget.set_text(text, cx);
-            }
-        });
+        self.progress
+            .update(cx, |widget, cx| widget.set(text, download, cx));
     }
 
     fn on_languages_event(

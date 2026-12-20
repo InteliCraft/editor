@@ -155,6 +155,7 @@ impl Render for ShortcutFilterPopup {
                     &self.first,
                     true,
                     true,
+                    None,
                     window,
                     cx,
                 )))
@@ -176,6 +177,7 @@ impl Render for ShortcutFilterPopup {
                         &self.second,
                         true,
                         true,
+                        None,
                         window,
                         cx,
                     )))
