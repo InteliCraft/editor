@@ -13,6 +13,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 
 mod install_plugins;
+mod plugin_pack;
 mod progress;
 mod setup_tools;
 mod setup_zig;
@@ -92,10 +93,11 @@ fn main() -> Result<()> {
             setup_tools::run(&workspace_root(), &env::args().skip(2).collect::<Vec<_>>())
         }
         "install-plugins" => install_plugins::run(&workspace_root(), env::args().skip(2).collect()),
+        "plugin-pack" => plugin_pack::run(&workspace_root(), env::args().skip(2).collect()),
         "visual-diff" => visual_diff::run(&workspace_root(), env::args().skip(2).collect()),
         "progress" => progress::run(&workspace_root(), env::args().skip(2).collect()),
         _ => bail!(
-            "usage: cargo xtask <import-ij | setup-zig | setup-tools [NAME...] | install-plugins [--dest DIR] [NAME...] | visual-diff [--scene NAME] [--update] | progress [--check]>"
+            "usage: cargo xtask <import-ij | setup-zig | setup-tools [NAME...] | install-plugins [--dest DIR] [NAME...] | plugin-pack <plugin-dir> [--out DIR] [--include PATH]... | visual-diff [--scene NAME] [--update] | progress [--check]>"
         ),
     }
 }

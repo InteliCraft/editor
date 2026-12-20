@@ -37,6 +37,7 @@ use crate::{
         LspServerConfig, Notification, PluginMenu, StatusWidget, TextEdit, TextPosition, TextRange,
         ToolWindow,
     },
+    rules::SharedGrants,
     schema::SettingsSchema,
     settings::SettingsStore,
     ui::{UiEvent, UiNode},
@@ -54,6 +55,7 @@ pub struct SandboxLimits {
     max_table_elements: usize,
     process_timeout: Duration,
     host_request_timeout: Duration,
+    max_download_bytes: u64,
 }
 
 impl Default for SandboxLimits {
@@ -65,6 +67,7 @@ impl Default for SandboxLimits {
             max_table_elements: 100_000,
             process_timeout: Duration::from_secs(30),
             host_request_timeout: Duration::from_secs(30),
+            max_download_bytes: 512 << 20,
         }
     }
 }
@@ -100,6 +103,18 @@ impl SandboxLimits {
     pub fn with_process_timeout(mut self, timeout: Duration) -> Self {
         self.process_timeout = timeout;
         self
+    }
+
+    /// Sets the largest file the host downloads for a plugin. What an
+    /// archive unpacks to may be eight times that.
+    pub fn with_max_download_bytes(mut self, bytes: u64) -> Self {
+        self.max_download_bytes = bytes;
+        self
+    }
+
+    /// The largest file the host downloads for a plugin.
+    pub fn max_download_bytes(&self) -> u64 {
+        self.max_download_bytes
     }
 
     /// Deadline of one call into a plugin.
@@ -176,6 +191,23 @@ pub(crate) enum Effect {
         action_id: String,
         menu: PluginMenu,
     },
+    /// A download began; setting `cancel` ends it.
+    DownloadStarted {
+        id: u64,
+        title: String,
+        cancel: Arc<AtomicBool>,
+    },
+    DownloadProgress {
+        id: u64,
+        received: u64,
+        total: Option<u64>,
+    },
+    /// A download ended: the path it produced, or why it failed. Sent from
+    /// the download's thread.
+    DownloadFinished {
+        id: u64,
+        outcome: Result<String, String>,
+    },
 }
 
 /// Where the UI thread sends the answer to a [`Request`].
@@ -233,10 +265,6 @@ pub(crate) enum Command {
     Event(DeliveredEvent),
     /// A download the plugin started ended (API 0.3 plugins only): the path
     /// it produced, or why it failed.
-    #[allow(
-        dead_code,
-        reason = "sent once host downloads land (milestone 5 item 3)"
-    )]
     DownloadFinished {
         id: u64,
         outcome: Result<String, String>,
@@ -402,7 +430,14 @@ pub(crate) struct InstanceSpec {
     pub component_path: PathBuf,
     pub roots: Vec<GrantedRoot>,
     pub editor: EditorAccess,
-    pub process: bool,
+    /// The process and download rules the user granted; the manager changes
+    /// them while the plugin runs.
+    pub grants: SharedGrants,
+    /// The plugin's own data directory, when it has one: where downloads go
+    /// and what `$data/` stands for. It exists.
+    pub data_dir: Option<PathBuf>,
+    /// Where downloads are assembled before they move into `data_dir`.
+    pub download_temp: Option<PathBuf>,
     pub process_cwd: Option<PathBuf>,
     pub settings: Arc<SettingsStore>,
     pub schema: Arc<SettingsSchema>,

@@ -77,37 +77,29 @@ fn built_components() -> Option<&'static Path> {
         .as_deref()
 }
 
-/// Lays out `<plugins_dir>/<name>/{plugin.toml, plugin.wasm}` from a sample
-/// plugin, passing its manifest through `edit_manifest`.
+/// Lays out `<plugins_dir>/<name>/` from a sample plugin the way `cargo
+/// xtask install-plugins` does (its component as `plugin.wasm`, the
+/// grammars its manifest declares, its `queries` directory), passing its
+/// manifest through `edit_manifest`. `None` when the wasm target is
+/// missing, or a declared grammar cannot be built here.
 fn install(
     name: &str,
     plugins_dir: &Path,
     edit_manifest: impl FnOnce(String) -> String,
 ) -> Option<PathBuf> {
     let components = built_components()?;
+    let component = components.join(format!("{}.wasm", name.replace('-', "_")));
+    let include: Vec<String> = ["queries"]
+        .into_iter()
+        .filter(|dir| plugins_workspace().join(name).join(dir).is_dir())
+        .map(str::to_owned)
+        .collect();
     let package = plugins_dir.join(name);
-    std::fs::create_dir_all(&package).unwrap();
-    let manifest =
-        std::fs::read_to_string(plugins_workspace().join(name).join("plugin.toml")).unwrap();
+    plugin_pack::testing::sample_package(name, Some(&component), &include)?
+        .write_dir(&package)
+        .unwrap();
+    let manifest = std::fs::read_to_string(package.join("plugin.toml")).unwrap();
     std::fs::write(package.join("plugin.toml"), edit_manifest(manifest)).unwrap();
-    std::fs::copy(
-        components.join(format!("{}.wasm", name.replace('-', "_"))),
-        package.join("plugin.wasm"),
-    )
-    .unwrap();
-    // Files the package ships besides the component, such as a grammar.
-    let grammar = plugins_workspace().join(name).join("grammar");
-    if grammar.is_dir() {
-        std::fs::create_dir_all(package.join("grammar")).unwrap();
-        for entry in std::fs::read_dir(grammar).unwrap() {
-            let path = entry.unwrap().path();
-            std::fs::copy(
-                &path,
-                package.join("grammar").join(path.file_name().unwrap()),
-            )
-            .unwrap();
-        }
-    }
     Some(package)
 }
 
@@ -1170,26 +1162,25 @@ async fn menu_contributions_reach_the_action_groups(cx: &mut TestAppContext) {
     });
 }
 
+/// A component registering the grammar its manifest declares, built into
+/// `grammars/xml.wasm` when the package was laid out.
 #[gpui_kit::test]
-async fn lang_xml_registers_its_wasm_grammar(cx: &mut TestAppContext) {
-    let Some(mut h) = Harness::new(&["lang-xml"], |config| config, cx) else {
+async fn a_component_registers_its_wasm_grammar(cx: &mut TestAppContext) {
+    let Some(mut h) = Harness::new(&["queries-probe"], |config| config, cx) else {
         return;
     };
-    h.enable("lang-xml", cx).await;
+    h.enable("queries-probe", cx).await;
     let grammars = h.language.grammars();
     assert_eq!(grammars.len(), 1);
     let grammar = &grammars[0];
     assert_eq!(grammar.language_id(), "xml");
     assert!(grammar.file_globs().iter().any(|glob| glob == "*.xml"));
     // Paths are resolved inside the installed package.
-    let package = h.plugins_dir.join("lang-xml");
-    assert_eq!(
-        grammar.grammar_path(),
-        package.join("grammar/tree-sitter-xml.wasm")
-    );
+    let package = h.plugins_dir.join("queries-probe");
+    assert_eq!(grammar.grammar_path(), package.join("grammars/xml.wasm"));
     assert_eq!(
         grammar.highlights_path(),
-        Some(package.join("grammar/highlights.scm").as_path())
+        Some(package.join("queries/highlights.scm").as_path())
     );
     assert!(
         std::fs::read(grammar.grammar_path())
@@ -1199,25 +1190,25 @@ async fn lang_xml_registers_its_wasm_grammar(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn lang_xml_registers_queries_for_its_grammar(cx: &mut TestAppContext) {
-    let Some(mut h) = Harness::new(&["lang-xml"], |config| config, cx) else {
+async fn a_component_registers_queries_for_its_grammar(cx: &mut TestAppContext) {
+    let Some(mut h) = Harness::new(&["queries-probe"], |config| config, cx) else {
         return;
     };
-    h.enable("lang-xml", cx).await;
+    h.enable("queries-probe", cx).await;
     let queries = h.language.queries();
     assert_eq!(queries.len(), 1);
-    let package = h.plugins_dir.join("lang-xml");
+    let package = h.plugins_dir.join("queries-probe");
     let files = queries[0].files();
     assert_eq!(queries[0].language_id(), "xml");
     assert_eq!(
         files.outline(),
-        Some(package.join("grammar/outline.scm").as_path())
+        Some(package.join("queries/outline.scm").as_path())
     );
     assert!(files.brackets().is_some() && files.folds().is_some() && files.indents().is_some());
     assert_eq!(files.highlights(), None);
 
     h.manager
-        .update(cx, |manager, cx| manager.disable("lang-xml", cx))
+        .update(cx, |manager, cx| manager.disable("queries-probe", cx))
         .unwrap();
     assert!(h.language.queries().is_empty());
 }
@@ -1244,4 +1235,291 @@ async fn register_queries_validates_its_arguments(cx: &mut TestAppContext) {
     );
     assert!(outcomes[4].contains("`nowhere`"), "{outcome}");
     assert!(h.language.queries().is_empty());
+}
+
+// Process rules, and the downloads the host makes for a plugin.
+
+const PROCESS_RULES: &str = "\n[[capabilities.process]]\ncommand = \"echo\"\nargs = [\"hi\", \"**\"]\n\n\
+     [[capabilities.process]]\ncommand = \"$data/bin/*\"\nargs = []\n";
+const DOWNLOAD_RULES: &str =
+    "\n[[capabilities.download]]\nhost = \"127.0.0.1\"\npath = \"/ok/**\"\n";
+
+/// A harness running the probe with `rules` appended to its manifest and a
+/// data directory; `None` when the probe cannot be built.
+async fn probe_with_rules(
+    rules: &str,
+    data: &Path,
+    configure: impl FnOnce(PluginHostConfig) -> PluginHostConfig,
+    cx: &mut TestAppContext,
+) -> Option<Harness> {
+    let mut h = Harness::new(&[], |config| configure(config.with_data_dir(data)), cx)?;
+    install("test-probe", &h.plugins_dir, |manifest| {
+        format!("{manifest}{rules}")
+    })?;
+    h.manager.update(cx, |manager, cx| manager.discover(cx));
+    h.enable("test-probe", cx).await;
+    Some(h)
+}
+
+impl Harness {
+    fn set(&self, key: &str, value: &str, cx: &mut TestAppContext) {
+        self.manager
+            .update(cx, |manager, cx| {
+                manager.set_setting("test-probe", key, Some(json!(value)), cx)
+            })
+            .unwrap();
+    }
+
+    async fn spawn(&mut self, command: &str, cx: &mut TestAppContext) -> String {
+        self.set("spawn", command, cx);
+        self.probe("probe.spawn", cx).await
+    }
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+async fn process_rules_confine_commands_and_arguments(cx: &mut TestAppContext) {
+    use plugin_host::{CapabilityRule, PermissionGrant};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let data = tempfile::tempdir().unwrap();
+    let Some(mut h) = probe_with_rules(
+        PROCESS_RULES,
+        data.path(),
+        |config| config.with_process_granted("test-probe"),
+        cx,
+    )
+    .await
+    else {
+        return;
+    };
+    // A program in the plugin's data directory, and the same one outside.
+    let data_dir = data.path().canonicalize().unwrap().join("test-probe");
+    let script = |path: &Path| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "#!/bin/sh\necho from-data\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    script(&data_dir.join("bin/tool"));
+    let outside = data.path().canonicalize().unwrap().join("outside-tool");
+    script(&outside);
+
+    assert_eq!(h.spawn("echo\nhi", cx).await, "ok: hi\n");
+    assert_eq!(h.spawn("echo\nhi\nthere", cx).await, "ok: hi there\n");
+    // The command is allowed, these arguments are not.
+    let denied = h.spawn("echo\nbye", cx).await;
+    assert!(
+        denied.contains("CapabilityDenied") && denied.contains("`echo`"),
+        "{denied}"
+    );
+    // A command no rule names.
+    let denied = h.spawn("ls", cx).await;
+    assert!(
+        denied.contains("CapabilityDenied") && denied.contains("`ls`"),
+        "{denied}"
+    );
+    // `$data/<glob>`: by the `$data/` spelling and by the host path.
+    assert_eq!(h.spawn("$data/bin/tool", cx).await, "ok: from-data\n");
+    assert_eq!(
+        h.spawn(&data_dir.join("bin/tool").to_string_lossy(), cx)
+            .await,
+        "ok: from-data\n"
+    );
+    let denied = h.spawn("$data/bin/tool\nextra", cx).await;
+    assert!(denied.contains("CapabilityDenied"), "{denied}");
+    let denied = h.spawn("$data/bin/../../outside-tool", cx).await;
+    assert!(denied.contains("CapabilityDenied"), "{denied}");
+    let denied = h.spawn(&outside.to_string_lossy(), cx).await;
+    assert!(denied.contains("CapabilityDenied"), "{denied}");
+
+    // Revoking a rule stops the next spawn, without a restart.
+    let echo = h.manager.read_with(cx, |manager, _| {
+        let permissions = manager.permissions("test-probe");
+        assert_eq!(permissions.len(), 2);
+        assert!(
+            permissions
+                .iter()
+                .all(|(_, grant)| *grant == Some(PermissionGrant::Granted))
+        );
+        permissions[0].0.clone()
+    });
+    assert!(matches!(&echo, CapabilityRule::Process(rule) if rule.command() == "echo"));
+    h.manager
+        .update(cx, |manager, cx| {
+            manager.set_permissions("test-probe", &[(echo, PermissionGrant::Denied)], cx)
+        })
+        .unwrap();
+    assert_eq!(h.status("test-probe", cx), PluginStatus::Active);
+    let denied = h.spawn("echo\nhi", cx).await;
+    assert!(denied.contains("CapabilityDenied"), "{denied}");
+    // The other rule still stands.
+    assert_eq!(h.spawn("$data/bin/tool", cx).await, "ok: from-data\n");
+}
+
+#[gpui_kit::test]
+async fn a_download_is_made_by_the_host_and_reported_to_the_plugin(cx: &mut TestAppContext) {
+    use plugin_host::testing::{FixtureServer, sha256_hex};
+
+    let data = tempfile::tempdir().unwrap();
+    let Some(mut h) = probe_with_rules(
+        DOWNLOAD_RULES,
+        data.path(),
+        |config| config.with_downloads_granted("test-probe"),
+        cx,
+    )
+    .await
+    else {
+        return;
+    };
+    let server = FixtureServer::start();
+    let payload = b"#!/bin/sh\necho served\n";
+    server.serve("/ok/tool", payload.as_slice(), None);
+    server.serve("/elsewhere/tool", payload.as_slice(), None);
+
+    // A URL no granted rule covers is refused when the plugin asks.
+    h.set("download-dest", "bin/tool", cx);
+    h.set("download-url", &server.url("/elsewhere/tool"), cx);
+    let denied = h.probe("probe.download", cx).await;
+    assert!(denied.contains("CapabilityDenied"), "{denied}");
+    h.set("download-url", "https://example.com/../x y", cx);
+    let invalid = h.probe("probe.download", cx).await;
+    assert!(invalid.starts_with("error:"), "{invalid}");
+    h.set("download-url", &server.url("/ok/tool"), cx);
+    h.set("download-dest", "../escape", cx);
+    let invalid = h.probe("probe.download", cx).await;
+    assert!(invalid.contains("InvalidArgument"), "{invalid}");
+    assert!(server.requests().is_empty());
+
+    // A bad hash fails the download; the plugin hears why.
+    h.set("download-dest", "bin/tool", cx);
+    h.set("download-sha256", &sha256_hex(b"other bytes"), cx);
+    assert_eq!(h.probe("probe.download", cx).await, "ok: started");
+    let outcome = h.notification("download-finished").await;
+    assert!(
+        outcome.starts_with("error:") && outcome.contains("SHA-256"),
+        "{outcome}"
+    );
+
+    // The real thing: the plugin gets the host path of the file.
+    h.set("download-sha256", &sha256_hex(payload), cx);
+    assert_eq!(h.probe("probe.download", cx).await, "ok: started");
+    let outcome = h.notification("download-finished").await;
+    let expected = data
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("test-probe/bin/tool");
+    assert_eq!(outcome, format!("ok: {}", expected.display()));
+    assert_eq!(std::fs::read(&expected).unwrap(), payload);
+    h.manager
+        .read_with(cx, |manager, _| assert_eq!(manager.downloads().count(), 0));
+
+    // What it downloaded may be a language server's command; a file
+    // elsewhere may not.
+    h.set("lsp-command", &expected.to_string_lossy(), cx);
+    assert_eq!(h.probe("probe.lsp", cx).await, "ok: ");
+    h.set("lsp-command", "$data/bin/tool", cx);
+    assert_eq!(h.probe("probe.lsp", cx).await, "ok: ");
+    h.set("lsp-command", "probe-language-server", cx);
+    assert_eq!(h.probe("probe.lsp", cx).await, "ok: ");
+    h.set("lsp-command", "/bin/sh", cx);
+    let denied = h.probe("probe.lsp", cx).await;
+    assert!(denied.contains("CapabilityDenied"), "{denied}");
+    let commands: Vec<String> = h
+        .language
+        .lsp_servers()
+        .iter()
+        .map(|server| server.command().to_string())
+        .collect();
+    let path = expected.to_string_lossy().into_owned();
+    assert_eq!(commands, [&path, &path, "probe-language-server"]);
+
+    // A download cancelled by the plugin ends as an error.
+    assert_eq!(h.probe("probe.download-cancel", cx).await, "ok: cancelled");
+    let outcome = h.notification("download-finished").await;
+    assert!(outcome.contains("cancelled"), "{outcome}");
+}
+
+#[gpui_kit::test]
+async fn downloads_need_the_grant_and_stop_with_the_plugin(cx: &mut TestAppContext) {
+    use std::io::{Read as _, Write as _};
+
+    let data = tempfile::tempdir().unwrap();
+    let Some(mut h) = probe_with_rules(DOWNLOAD_RULES, data.path(), |config| config, cx).await
+    else {
+        return;
+    };
+    // A server that sends a large file a few bytes at a time, and tells
+    // when the client hangs up.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (hung_up, client_gone) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut request = [0u8; 4096];
+        let _ = stream.read(&mut request);
+        let _ = stream.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 100000000\r\nConnection: close\r\n\r\n",
+        );
+        while stream.write_all(&[0u8; 256]).is_ok() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = hung_up.send(());
+    });
+    h.set(
+        "download-url",
+        &format!("http://127.0.0.1:{port}/ok/big"),
+        cx,
+    );
+    h.set("download-dest", "big", cx);
+
+    // Requested in the manifest but not granted by the user.
+    let denied = h.probe("probe.download", cx).await;
+    assert!(denied.contains("CapabilityDenied"), "{denied}");
+
+    // Granting restarts the plugin with the rule.
+    let rule = h.manager.read_with(cx, |manager, _| {
+        assert!(manager.needs_permission("test-probe"));
+        manager.permissions("test-probe")[0].0.clone()
+    });
+    h.manager
+        .update(cx, |manager, cx| {
+            manager.set_permissions(
+                "test-probe",
+                &[(rule, plugin_host::PermissionGrant::Granted)],
+                cx,
+            )
+        })
+        .unwrap();
+    h.wait_for_status("test-probe", |status| *status == PluginStatus::Active)
+        .await;
+    assert_eq!(h.probe("probe.download", cx).await, "ok: started");
+
+    // It shows as a running download, with its title and progress.
+    let manager = h.manager.clone();
+    h.wait_for("progress of the download", |event| match event {
+        PluginEvent::DownloadsChanged { .. } => Some(()),
+        _ => None,
+    })
+    .await;
+    cx.run_until_parked();
+    manager.read_with(cx, |manager, _| {
+        let downloads: Vec<_> = manager.downloads().collect();
+        assert_eq!(downloads.len(), 1);
+        assert_eq!(downloads[0].plugin_id(), "test-probe");
+        assert_eq!(downloads[0].title(), "Downloading the probe file");
+    });
+
+    // Unloading the plugin cancels it: the host hangs up.
+    h.manager
+        .update(cx, |manager, cx| manager.unload("test-probe", cx))
+        .unwrap();
+    h.manager
+        .read_with(cx, |manager, _| assert_eq!(manager.downloads().count(), 0));
+    client_gone
+        .recv_timeout(EVENT_TIMEOUT)
+        .expect("the download was not cancelled");
+    assert!(!data.path().join("test-probe/big").exists());
 }

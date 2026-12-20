@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use plugin_host::marketplace::{Marketplace, MarketplaceConfig, ProxySetting};
 use plugin_host::testing::{FixtureServer, IndexPlugin, index_json, package_zip, sha256_hex};
-use plugin_host::{PermissionGrant, PluginHostConfig, PluginManager, PluginStatus};
+use plugin_host::{CapabilityRule, PermissionGrant, PluginHostConfig, PluginManager, PluginStatus};
 use settings::{PluginSection, PluginsPage, SettingsDialog, SettingsPage};
 
 const PLACEHOLDER: &[u8] = b"not a component";
@@ -324,4 +324,179 @@ async fn a_plugin_asking_for_processes_prompts_and_remembers(cx: &mut TestAppCon
             .read_with(cx, |manager, _| manager.process_grant("runner")),
         Some(PermissionGrant::Granted)
     );
+}
+
+/// A package asking for two process rules and a download rule.
+fn ruled_package(dir: &std::path::Path) -> std::path::PathBuf {
+    let manifest = plugin_host::testing::manifest(
+        "ruled",
+        "1.0.0",
+        "[[capabilities.process]]\ncommand = \"git\"\nargs = [\"status\", \"**\"]\n\n\
+         [[capabilities.process]]\ncommand = \"cargo\"\n\n\
+         [[capabilities.download]]\nhost = \"github.com\"\npath = \"/owner/repo/releases/**\"\n",
+    )
+    .replace("api = \"0.1\"", "api = \"0.3\"");
+    let bytes = plugin_host::testing::zip_bytes(&[
+        ("plugin.toml", manifest.as_bytes()),
+        ("plugin.wasm", PLACEHOLDER),
+    ]);
+    plugin_host::testing::write_file(dir, "ruled-1.0.0.zip", &bytes)
+}
+
+const GIT: &str = "git status **";
+const CARGO: &str = "cargo **";
+const RELEASES: &str = "https://github.com/owner/repo/releases/**";
+
+impl Harness {
+    /// The answers about the rules of `ruled`, by rule as written.
+    fn grants(&self, cx: &mut TestAppContext) -> Vec<(String, Option<PermissionGrant>)> {
+        self.manager.read_with(cx, |manager, _| {
+            manager
+                .permissions("ruled")
+                .iter()
+                .map(|(rule, grant)| (rule.summary(), *grant))
+                .collect()
+        })
+    }
+
+    /// Installs `ruled` from disk and answers its prompt: everything but
+    /// cargo.
+    fn install_ruled(&self, cx: &mut TestAppContext) {
+        let zip = ruled_package(self._tmp.path());
+        self.page(cx)
+            .update(cx, |page, cx| page.install_from_disk(zip, cx));
+        cx.run_until_parked();
+        assert!(
+            self.exists("plugin-permission-dialog", cx),
+            "the prompt is open"
+        );
+        // One box per rule, by the rule as the manifest writes it.
+        for rule in [GIT, CARGO, RELEASES] {
+            assert!(
+                self.exists(&format!("plugin-permission-rule-{rule}"), cx),
+                "{rule}"
+            );
+        }
+        self.click(&format!("plugin-permission-rule-{CARGO}"), cx);
+        self.click("plugin-permission-allow", cx);
+        assert!(!self.exists("plugin-permission-dialog", cx));
+    }
+}
+
+#[gpui_kit::test]
+async fn the_prompt_lists_every_rule_and_grants_the_ticked_ones(cx: &mut TestAppContext) {
+    let harness = Harness::new(cx).await;
+    harness.install_ruled(cx);
+    assert_eq!(
+        harness.grants(cx),
+        [
+            (GIT.to_owned(), Some(PermissionGrant::Granted)),
+            (CARGO.to_owned(), Some(PermissionGrant::Denied)),
+            (RELEASES.to_owned(), Some(PermissionGrant::Granted)),
+        ]
+    );
+    assert!(
+        !harness
+            .manager
+            .read_with(cx, |manager, _| manager.needs_permission("ruled"))
+    );
+}
+
+#[gpui_kit::test]
+async fn the_prompt_s_deny_refuses_every_rule(cx: &mut TestAppContext) {
+    let harness = Harness::new(cx).await;
+    let zip = ruled_package(harness._tmp.path());
+    harness
+        .page(cx)
+        .update(cx, |page, cx| page.install_from_disk(zip, cx));
+    cx.run_until_parked();
+    harness.click("plugin-permission-deny", cx);
+    assert!(
+        harness
+            .grants(cx)
+            .iter()
+            .all(|(_, grant)| *grant == Some(PermissionGrant::Denied))
+    );
+    // Denied, not disabled: the plugin runs without them.
+    assert!(
+        harness
+            .manager
+            .read_with(cx, |manager, _| manager.is_enabled_by_user("ruled"))
+    );
+}
+
+#[gpui_kit::test]
+async fn the_permissions_tab_toggles_rules_on_apply_and_they_persist(cx: &mut TestAppContext) {
+    let harness = Harness::new(cx).await;
+    harness.install_ruled(cx);
+    let page = harness.page(cx);
+    harness.click("plugin-row-ruled", cx);
+    assert!(harness.exists("plugin-detail-permissions", cx));
+    // A plugin without rules has no such tab.
+    harness.click("plugin-install-hello", cx);
+    harness.click("plugin-row-hello", cx);
+    assert!(!harness.exists("plugin-detail-permissions", cx));
+
+    harness.click("plugin-row-ruled", cx);
+    harness.click("plugin-detail-permissions", cx);
+    for rule in [GIT, CARGO, RELEASES] {
+        assert!(
+            harness.exists(&format!("plugin-permission-toggle-{rule}"), cx),
+            "{rule}"
+        );
+    }
+    let shown = |cx: &mut TestAppContext| {
+        page.read_with(cx, |page, cx| {
+            page.permissions(&"ruled".into(), cx)
+                .into_iter()
+                .map(|(_, grant)| grant == Some(PermissionGrant::Granted))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(shown(cx), [true, false, true]);
+
+    // Revoke git, allow cargo: nothing changes before Apply.
+    harness.click(&format!("plugin-permission-toggle-{GIT}"), cx);
+    harness.click(&format!("plugin-permission-toggle-{CARGO}"), cx);
+    assert_eq!(shown(cx), [false, true, true]);
+    assert!(
+        harness
+            .dialog
+            .read_with(cx, |dialog, cx| dialog.is_modified(cx))
+    );
+    assert_eq!(harness.grants(cx)[0].1, Some(PermissionGrant::Granted));
+    // Toggling back is no edit.
+    harness.click(&format!("plugin-permission-toggle-{CARGO}"), cx);
+    harness.click(&format!("plugin-permission-toggle-{CARGO}"), cx);
+
+    harness.dialog.update(cx, |dialog, cx| dialog.apply(cx));
+    cx.run_until_parked();
+    assert!(
+        !harness
+            .dialog
+            .read_with(cx, |dialog, cx| dialog.is_modified(cx))
+    );
+    let expected = [
+        (GIT.to_owned(), Some(PermissionGrant::Denied)),
+        (CARGO.to_owned(), Some(PermissionGrant::Granted)),
+        (RELEASES.to_owned(), Some(PermissionGrant::Granted)),
+    ];
+    assert_eq!(harness.grants(cx), expected);
+
+    // The state file has them: a new manager over it reads the same.
+    let config = harness
+        .manager
+        .read_with(cx, |manager, _| manager.config().clone());
+    let reopened = cx.update(|cx| cx.new(|cx| PluginManager::new(config, cx)));
+    reopened.update(cx, |manager, cx| manager.discover(cx));
+    let read: Vec<(String, Option<PermissionGrant>)> = reopened.read_with(cx, |manager, _| {
+        manager
+            .permissions("ruled")
+            .iter()
+            .map(|(rule, grant)| (rule.summary(), *grant))
+            .collect()
+    });
+    assert_eq!(read, expected);
+    let git = reopened.read_with(cx, |manager, _| manager.permissions("ruled")[0].0.clone());
+    assert!(matches!(git, CapabilityRule::Process(rule) if rule.command() == "git"));
 }

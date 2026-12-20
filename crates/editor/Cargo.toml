@@ -44,6 +44,8 @@ similar = "2"
 tree-sitter = { version = "0.27.2", features = ["wasm"] }
 
 [dev-dependencies]
+# Builds the grammar the sample lang-xml plugin declares.
+plugin-pack = { path = "../plugin-pack" }
 gpui-kit = { workspace = true, features = ["test-support"] }
 futures = "0.3"
 serde_json.workspace = true

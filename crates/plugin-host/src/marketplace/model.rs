@@ -469,6 +469,23 @@ impl Marketplace {
         cx.notify();
     }
 
+    /// Applies a per-rule answer to a permission prompt: the rules in
+    /// `allowed` are granted, the request's others denied.
+    pub fn resolve_permission_rules(
+        &mut self,
+        request: &PermissionRequest,
+        allowed: &[crate::CapabilityRule],
+        cx: &mut Context<Self>,
+    ) {
+        let result = self.manager.update(cx, |manager, cx| {
+            manager.resolve_permission_rules(request, true, allowed, cx)
+        });
+        if let Err(error) = result {
+            self.fail(Some(request.plugin_id().clone()), error.to_string(), cx);
+        }
+        cx.notify();
+    }
+
     fn plugins_dir(&self, cx: &App) -> Result<PathBuf, MarketplaceError> {
         self.manager
             .read(cx)

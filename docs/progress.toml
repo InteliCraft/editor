@@ -41,7 +41,7 @@ items = [
   { name = "Comment line and block", status = "done" },
   { name = "In-file Find and Replace", status = "done" },
   { name = "Multiple carets", status = "planned", milestone = "later", weight = 2 },
-  { name = "Live templates and snippets", status = "planned", milestone = "M5", weight = 2 },
+  { name = "Live templates and snippets", status = "planned", milestone = "later", weight = 2 },
   { name = "Postfix completion", status = "planned", milestone = "later" },
   { name = "Markdown preview", status = "planned", milestone = "later", weight = 2 },
   { name = "Spell checking", status = "planned", milestone = "later" },
@@ -58,7 +58,7 @@ items = [
   { name = "Parameter Info, Quick Definition", status = "done" },
   { name = "Highlight usages under the caret", status = "done" },
   { name = "Structure tool window", status = "done" },
-  { name = "Extra tree-sitter queries: brackets, indents, outline", status = "planned", milestone = "M5", weight = 2 },
+  { name = "Extra tree-sitter queries: brackets, indents, outline, folds", status = "done", weight = 2 },
   { name = "Native (non-LSP) inspections", status = "planned", milestone = "later", weight = 3 },
 ]
 
@@ -141,7 +141,7 @@ items = [
   { name = "Pages backed by real features (15)", status = "done", weight = 4 },
   { name = "Placeholder pages without a feature yet (16)", status = "stub", weight = 4 },
   { name = "Keymaps: IntelliJ XML, per-desktop default", status = "done", weight = 2 },
-  { name = "Editable Settings > Keymap, custom keymaps", status = "planned", milestone = "M5", weight = 3 },
+  { name = "Editable Settings > Keymap, custom keymaps", status = "done", weight = 3 },
   { name = "Color scheme editing", status = "planned", milestone = "later", weight = 2 },
 ]
 
@@ -153,10 +153,10 @@ items = [
   { name = "Install, update, uninstall, permissions", status = "done", weight = 2 },
   { name = "Settings > Plugins, marketplace client", status = "done", weight = 2 },
   { name = "Plugin grammars, settings forms, events, menus", status = "done", weight = 2 },
-  { name = "Grammars built in CI from a repo and commit", status = "planned", milestone = "M5", weight = 2 },
-  { name = "Plugins without code: themes, schemes, keymaps", status = "planned", milestone = "M5", weight = 3 },
-  { name = "Host-made downloads (language servers)", status = "planned", milestone = "M5", weight = 2 },
-  { name = "Finer process permissions", status = "planned", milestone = "M5" },
+  { name = "Grammars built in CI from a repo and commit", status = "done", weight = 2 },
+  { name = "Plugins without code: themes, schemes, keymaps", status = "done", weight = 3 },
+  { name = "Host-made downloads (language servers)", status = "done", weight = 2 },
+  { name = "Finer process permissions", status = "done" },
 ]
 
 [[area]]

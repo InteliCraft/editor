@@ -6,3 +6,26 @@ authors = ["Intelicraft contributors"]
 license = "MIT OR Apache-2.0"
 component = "plugin.wasm"
 api = "0.3"
+
+# The data directory holds the rust-analyzer the plugin downloads.
+[[capabilities.fs]]
+root = "data"
+access = "read"
+
+# Is rust-analyzer installed, and which build fits this machine?
+[[capabilities.process]]
+command = "rust-analyzer"
+args = ["--version"]
+
+[[capabilities.process]]
+command = "uname"
+args = ["-sm"]
+
+# The release assets, and the storage GitHub redirects them to.
+[[capabilities.download]]
+host = "github.com"
+path = "/rust-lang/rust-analyzer/releases/**"
+
+[[capabilities.download]]
+host = "release-assets.githubusercontent.com"
+path = "/github-production-release-asset/**"

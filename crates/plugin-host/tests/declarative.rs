@@ -9,11 +9,9 @@ use plugin_host::{
     RecordingLanguageHost,
 };
 
-/// The sample `lang-xml` grammar, a real tree-sitter module.
-fn xml_grammar() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../plugins/lang-xml/grammar/tree-sitter-xml.wasm")
-}
+/// Stands in for a built grammar: the host hands the language host the
+/// file's path and never reads it (the application's tests load real ones).
+const GRAMMAR_MODULE: &[u8] = b"\0asm\x01\0\0\0";
 
 const MANIFEST: &str = r#"
 id = "dusk"
@@ -79,7 +77,7 @@ fn write_package(plugins: &Path, with_grammar: bool) -> std::path::PathBuf {
     )
     .unwrap();
     if with_grammar {
-        std::fs::copy(xml_grammar(), package.join("grammars/xml.wasm")).unwrap();
+        std::fs::write(package.join("grammars/xml.wasm"), GRAMMAR_MODULE).unwrap();
     }
     package
 }

@@ -31,11 +31,18 @@ Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors, MIT licence,
 built from the pinned libghostty-vt 1.0.1 source release through the
 ghostty-vt / ghostty-vt-sys crates (Apache-2.0).
 
-The lang-xml sample plugin (plugins/lang-xml/grammar/) ships the
-tree-sitter-xml 0.7.0 grammar (https://github.com/tree-sitter-grammars/tree-sitter-xml),
+The lang-xml sample plugin (plugins/lang-xml/) uses the tree-sitter-xml
+0.7.0 grammar (https://github.com/tree-sitter-grammars/tree-sitter-xml),
 Copyright (c) 2024 ObserverOfTime and Amaan Qureshi, MIT licence
-(plugins/lang-xml/grammar/LICENSE): its parser compiled to WebAssembly and
-its unmodified highlights.scm query.
+(plugins/lang-xml/languages/xml/LICENSE). Its unmodified highlights.scm
+query is in languages/xml/; its parser is not in this repository: packing
+the plugin (`cargo xtask plugin-pack`) fetches it at the commit named in
+plugin.toml, compiles it to WebAssembly and puts it into the package with
+the grammar's licence text (grammars/xml.wasm, grammars/xml.LICENSE).
+
+Grammars are compiled with wasi-sdk (https://github.com/WebAssembly/wasi-sdk,
+Apache-2.0 WITH LLVM-exception), downloaded on first use and not
+redistributed.
 
 Debugging uses external Debug Adapter Protocol servers that Intelicraft
 downloads on request and does not redistribute: CodeLLDB (MIT, with LLVM

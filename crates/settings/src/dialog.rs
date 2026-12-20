@@ -415,6 +415,10 @@ impl SettingsDialog {
     /// Whether the pending settings differ from the ones in effect.
     pub fn is_modified(&self, cx: &App) -> bool {
         self.plugin_settings.is_modified()
+            || self
+                .plugins_page
+                .as_ref()
+                .is_some_and(|page| page.read(cx).is_modified())
             || self.index_url_modified(cx)
             || self.keymap_panel.read(cx).is_modified(cx)
             || cx
@@ -441,6 +445,9 @@ impl SettingsDialog {
             eprintln!("intelicraft: cannot save settings: {error:#}");
         }
         self.apply_plugin_settings(cx);
+        if let Some(page) = &self.plugins_page {
+            page.update(cx, |page, cx| page.apply_permissions(cx));
+        }
         self.apply_index_url(cx);
         self.keymap_panel.update(cx, |panel, cx| panel.apply(cx));
         cx.notify();

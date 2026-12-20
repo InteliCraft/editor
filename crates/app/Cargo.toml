@@ -51,6 +51,8 @@ log = "0.4"
 toml = "1"
 
 [dev-dependencies]
+# Builds the grammar the sample lang-xml plugin declares.
+plugin-pack = { path = "../plugin-pack" }
 gpui-kit = { workspace = true, features = ["test-support"] }
 futures = "0.3"
 tempfile = "3"

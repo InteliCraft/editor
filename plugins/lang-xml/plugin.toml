@@ -1,8 +1,25 @@
 id = "lang-xml"
 name = "XML"
-version = "0.1.0"
-description = "XML syntax highlighting from the tree-sitter-xml grammar, compiled to WebAssembly."
+version = "0.2.0"
+description = "XML highlighting, structure, folding and indentation from the tree-sitter-xml grammar. A sample plugin without code."
 authors = ["Intelicraft contributors"]
 license = "MIT OR Apache-2.0"
-component = "plugin.wasm"
 api = "0.3"
+
+# Built into grammars/xml.wasm by `cargo xtask plugin-pack` and the publish
+# action: tree-sitter-xml 0.7.0 (MIT).
+[grammars.xml]
+repository = "https://github.com/tree-sitter-grammars/tree-sitter-xml"
+rev = "4b64dd3a03ec002258d6268d712fd93716d6ab57"
+path = "xml"
+
+[[languages]]
+id = "xml"
+name = "XML"
+grammar = "xml"
+files = ["*.xml", "*.xsd", "*.xsl", "*.xslt", "*.svg", "*.rng"]
+first-line = "^<\\?xml\\s"
+queries = "languages/xml"
+block-comment = ["<!--", "-->"]
+brackets = [["(", ")"], ["[", "]"], ["{", "}"]]
+indent = "    "

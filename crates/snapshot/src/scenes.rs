@@ -307,6 +307,13 @@ pub const SCENES: &[Scene] = &[
         after_draw: None,
     },
     Scene {
+        name: "plugin-permissions",
+        about: "Settings › Plugins with an installed plugin's Permissions tab: its process and download rules",
+        size: (900, 700),
+        build: crate::plugins_scene::build_permissions,
+        after_draw: None,
+    },
+    Scene {
         name: "recent-files",
         about: "Recent Files (Ctrl+E) over the app scene: both open files",
         size: (1280, 800),

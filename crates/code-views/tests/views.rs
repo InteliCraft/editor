@@ -535,10 +535,11 @@ async fn problems_follow_the_editor_and_enter_navigates(cx: &mut TestAppContext)
 async fn structure_falls_back_to_the_grammars_outline_query(cx: &mut TestAppContext) {
     // A plugin grammar with an `outline.scm` and no language server: the
     // sample `lang-xml` grammar and queries.
-    let grammar =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/lang-xml/grammar");
-    let read = |name: &str| std::fs::read_to_string(grammar.join(name)).unwrap();
-    let wasm = std::fs::read(grammar.join("tree-sitter-xml.wasm")).unwrap();
+    let queries = plugin_pack::testing::xml_queries();
+    let read = |name: &str| std::fs::read_to_string(queries.join(name)).unwrap();
+    let Some(wasm) = plugin_pack::testing::xml_grammar_wasm() else {
+        return;
+    };
     editor::register_wasm_grammar("xml-structure", "xml", &wasm, &read("highlights.scm")).unwrap();
     editor::register_language_queries(
         "xml-structure",

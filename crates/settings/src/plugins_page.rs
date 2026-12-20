@@ -26,10 +26,15 @@ use ij_ui::{ActionButton, CheckBox, LinkLabel, OnOffButton, PushButton, SearchFi
 use plugin_host::marketplace::{
     Marketplace, MarketplaceIndex, MarketplacePlugin, MarketplaceVersion, Operation, SearchQuery,
 };
-use plugin_host::{PermissionGrant, PermissionRequest, PluginManager, PluginStatus};
+use plugin_host::{
+    CapabilityRule, PermissionGrant, PermissionRequest, PluginManager, PluginStatus,
+};
 use semver::Version;
 
-use crate::plugin_dialogs::{capability_lines, open_permission_dialog, open_repository_dialog};
+use crate::plugin_dialogs::{
+    capability_lines, open_permission_dialog, open_repository_dialog, rule_groups, rule_id,
+    rule_label, rule_row,
+};
 use crate::plugins::slot;
 use crate::widgets::ui_font;
 
@@ -64,6 +69,8 @@ enum DetailTab {
     #[default]
     Overview,
     WhatsNew,
+    /// The process and download rules of an installed plugin.
+    Permissions,
 }
 
 /// What a list row's trailing control does.
@@ -111,6 +118,8 @@ pub struct PluginsPage {
     versions: Option<Entity<SelectState<Vec<SharedString>>>>,
     show_prereleases: bool,
     enable_errors: HashMap<SharedString, SharedString>,
+    /// Answers changed on the Permissions tab and not applied yet.
+    pending_permissions: HashMap<(SharedString, CapabilityRule), PermissionGrant>,
     icons: HashMap<SharedString, Arc<Image>>,
     icons_of: Option<Arc<MarketplaceIndex>>,
     list_scroll: ScrollHandle,
@@ -153,6 +162,7 @@ impl PluginsPage {
             versions: None,
             show_prereleases: false,
             enable_errors: HashMap::new(),
+            pending_permissions: HashMap::new(),
             icons: HashMap::new(),
             icons_of: None,
             list_scroll: ScrollHandle::new(),
@@ -241,6 +251,134 @@ impl PluginsPage {
                 log::warn!("cannot install {id}: {error}");
             }
         });
+    }
+
+    /// The rules of an installed plugin as the Permissions tab shows them:
+    /// the user's answer, with the edits not applied yet.
+    pub fn permissions(
+        &self,
+        id: &SharedString,
+        cx: &App,
+    ) -> Vec<(CapabilityRule, Option<PermissionGrant>)> {
+        self.manager
+            .read(cx)
+            .permissions(id)
+            .into_iter()
+            .map(|(rule, grant)| {
+                let pending = self.pending_permissions.get(&(id.clone(), rule.clone()));
+                let grant = pending.copied().or(grant);
+                (rule, grant)
+            })
+            .collect()
+    }
+
+    /// Allows or denies one rule of a plugin; it takes effect on Apply.
+    pub fn set_rule_allowed(
+        &mut self,
+        id: &SharedString,
+        rule: &CapabilityRule,
+        allowed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let grant = if allowed {
+            PermissionGrant::Granted
+        } else {
+            PermissionGrant::Denied
+        };
+        let key = (id.clone(), rule.clone());
+        if self.manager.read(cx).rule_grant(id, rule) == Some(grant) {
+            self.pending_permissions.remove(&key);
+        } else {
+            self.pending_permissions.insert(key, grant);
+        }
+        cx.notify();
+    }
+
+    /// Turns the detail pane to its Permissions tab (shown for a plugin
+    /// whose manifest has process or download rules).
+    pub fn show_permissions(&mut self, cx: &mut Context<Self>) {
+        self.detail_tab = DetailTab::Permissions;
+        cx.notify();
+    }
+
+    /// Whether the Permissions tab has answers to apply.
+    pub fn is_modified(&self) -> bool {
+        !self.pending_permissions.is_empty()
+    }
+
+    /// Applies the answers given on the Permissions tab: a revoked rule
+    /// stops the plugin's next spawn or download, a newly allowed one
+    /// restarts the plugin.
+    pub fn apply_permissions(&mut self, cx: &mut Context<Self>) {
+        let mut by_plugin: HashMap<SharedString, Vec<(CapabilityRule, PermissionGrant)>> =
+            HashMap::new();
+        for ((id, rule), grant) in self.pending_permissions.drain() {
+            by_plugin.entry(id).or_default().push((rule, grant));
+        }
+        for (id, answers) in by_plugin {
+            let result = self
+                .manager
+                .update(cx, |manager, cx| manager.set_permissions(&id, &answers, cx));
+            match result {
+                Ok(()) => {
+                    self.enable_errors.remove(&id);
+                }
+                Err(error) => {
+                    self.enable_errors.insert(id, error.to_string().into());
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// The Permissions tab of the detail pane: a check box per rule, under
+    /// a heading per kind.
+    fn render_permissions(&self, id: &SharedString, cx: &mut Context<Self>) -> AnyElement {
+        let settings = *cx.ij_tokens().settings();
+        let text = *cx.ij_tokens().text();
+        let page = cx.entity().downgrade();
+        let groups = rule_groups(&self.permissions(id, cx));
+        div()
+            .id("plugin-detail-permissions-body")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap(ij_px(settings.row_gap(), cx))
+            .child(
+                div()
+                    .text_color(text.info_foreground())
+                    .child("A cleared box refuses the rule. The plugin keeps running without it."),
+            )
+            .children(groups.into_iter().map(|(heading, rules)| {
+                let page = page.clone();
+                let id = id.clone();
+                div().flex().flex_col().child(div().child(heading)).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .pl(ij_px(settings.group_indent(), cx))
+                        .children(rules.into_iter().map(|(rule, grant)| {
+                            let page = page.clone();
+                            let id = id.clone();
+                            let toggled = rule.clone();
+                            let check_box =
+                                CheckBox::new(rule_id("plugin-permission-toggle", &rule))
+                                    .label(rule_label(&rule))
+                                    .checked(grant == Some(PermissionGrant::Granted))
+                                    // Not answered yet.
+                                    .indeterminate(grant.is_none())
+                                    .on_click(move |allowed, _, cx| {
+                                        page.update(cx, |this, cx| {
+                                            this.set_rule_allowed(&id, &toggled, *allowed, cx)
+                                        })
+                                        .ok();
+                                    });
+                            rule_row(&rule, check_box, cx)
+                        })),
+                )
+            }))
+            .into_any_element()
     }
 
     /// Enables or disables an installed plugin, as the user asked.
@@ -990,10 +1128,10 @@ impl PluginsPage {
                 },
             )
             .when(needs_permission || denied, |this| {
-                let message = if denied {
-                    "Not allowed to run programs."
+                let message = if needs_permission {
+                    "Has permissions you have not answered."
                 } else {
-                    "Runs without permission to start programs until you allow it."
+                    "Not allowed to run programs."
                 };
                 this.child(
                     div()
@@ -1002,7 +1140,13 @@ impl PluginsPage {
                 )
             });
 
-        let tab = self.detail_tab;
+        // Only a plugin on this machine has rules to answer.
+        let has_rules = !self.manager.read(cx).permissions(&id).is_empty();
+        let tab = match self.detail_tab {
+            DetailTab::Permissions if !has_rules => DetailTab::Overview,
+            tab => tab,
+        };
+        let permissions = (tab == DetailTab::Permissions).then(|| self.render_permissions(&id, cx));
         let tab_button = |which: DetailTab, id: &'static str, label: &'static str| {
             let selected = tab == which;
             div()
@@ -1044,7 +1188,14 @@ impl PluginsPage {
                 DetailTab::WhatsNew,
                 "plugin-detail-whats-new",
                 "What's New",
-            ));
+            ))
+            .when(has_rules, |this| {
+                this.child(tab_button(
+                    DetailTab::Permissions,
+                    "plugin-detail-permissions",
+                    "Permissions",
+                ))
+            });
 
         let links = entry.as_ref().map(|entry| {
             let issues = entry.issues_url();
@@ -1211,6 +1362,7 @@ impl PluginsPage {
                     .map(|this| match tab {
                         DetailTab::Overview => this.child(overview),
                         DetailTab::WhatsNew => this.child(whats_new),
+                        DetailTab::Permissions => this.children(permissions),
                     }),
             )
             .into_any_element()
@@ -1227,6 +1379,7 @@ impl PluginsPage {
         div()
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
             .gap(ij_px(plugins.meta_gap(), cx))
             .child(warning_line("plugin-detail-permission", message, cx))

@@ -469,33 +469,7 @@ impl MarketplaceClient {
     }
 
     fn agent(&self, uri: &Uri) -> Result<ureq::Agent, MarketplaceError> {
-        let local = uri
-            .host()
-            .is_some_and(|host| is_loopback(host.trim_matches(['[', ']'])));
-        let setting = if local {
-            ProxySetting::Direct
-        } else {
-            self.proxy.clone().unwrap_or_else(current_proxy_setting)
-        };
-        let host = uri.host().unwrap_or_default();
-        let proxy = match setting {
-            ProxySetting::Environment => ureq::Proxy::try_from_env(),
-            ProxySetting::Direct => None,
-            manual => match manual.proxy_url_for(host) {
-                Some(url) => Some(ureq::Proxy::new(&url).map_err(|error| {
-                    MarketplaceError::Network(format!("bad proxy {url}: {error}"))
-                })?),
-                None => None,
-            },
-        };
-        let config = ureq::Agent::config_builder()
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .proxy(proxy)
-            .timeout_global(Some(REQUEST_TIMEOUT))
-            .user_agent(concat!("Intelicraft/", env!("CARGO_PKG_VERSION")))
-            .build();
-        Ok(ureq::Agent::new_with_config(config))
+        agent_for(uri, self.proxy.clone(), REQUEST_TIMEOUT).map_err(MarketplaceError::Network)
     }
 
     fn cache_files(&self) -> Option<(PathBuf, PathBuf)> {
@@ -522,7 +496,45 @@ fn check_status(
     }
 }
 
-fn is_loopback(host: &str) -> bool {
+/// An HTTP agent for one request to `uri` that follows no redirects, going
+/// through `proxy` or else what Settings › HTTP Proxy says; the local
+/// machine is always reached directly. `timeout` covers the whole request,
+/// body included.
+pub(crate) fn agent_for(
+    uri: &Uri,
+    proxy: Option<ProxySetting>,
+    timeout: Duration,
+) -> Result<ureq::Agent, String> {
+    let local = uri
+        .host()
+        .is_some_and(|host| is_loopback(host.trim_matches(['[', ']'])));
+    let setting = if local {
+        ProxySetting::Direct
+    } else {
+        proxy.unwrap_or_else(current_proxy_setting)
+    };
+    let host = uri.host().unwrap_or_default();
+    let proxy = match setting {
+        ProxySetting::Environment => ureq::Proxy::try_from_env(),
+        ProxySetting::Direct => None,
+        manual => match manual.proxy_url_for(host) {
+            Some(url) => {
+                Some(ureq::Proxy::new(&url).map_err(|error| format!("bad proxy {url}: {error}"))?)
+            }
+            None => None,
+        },
+    };
+    let config = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .proxy(proxy)
+        .timeout_global(Some(timeout))
+        .user_agent(concat!("Intelicraft/", env!("CARGO_PKG_VERSION")))
+        .build();
+    Ok(ureq::Agent::new_with_config(config))
+}
+
+pub(crate) fn is_loopback(host: &str) -> bool {
     host == "localhost"
         || host
             .parse::<std::net::IpAddr>()
@@ -530,7 +542,7 @@ fn is_loopback(host: &str) -> bool {
 }
 
 /// The absolute URL a `Location` header points to from `base`.
-fn resolve_location(base: &Uri, location: &str) -> Option<String> {
+pub(crate) fn resolve_location(base: &Uri, location: &str) -> Option<String> {
     if location
         .parse::<Uri>()
         .is_ok_and(|uri| uri.scheme().is_some())

@@ -411,6 +411,169 @@ fn an_update_that_asks_for_more_asks_again(cx: &mut TestAppContext) {
     assert!(outcome.permission().unwrap().capabilities().wants_process());
 }
 
+const RULES: &str = "[[capabilities.process]]\ncommand = \"git\"\nargs = [\"status\", \"**\"]\n\n\
+     [[capabilities.process]]\ncommand = \"cargo\"\n\n\
+     [[capabilities.download]]\nhost = \"github.com\"\npath = \"/owner/repo/releases/**\"\n";
+
+fn v03(id: &str, version: &str, capabilities: &str) -> Vec<u8> {
+    let manifest = manifest(id, version, capabilities).replace("api = \"0.1\"", "api = \"0.3\"");
+    zip_bytes(&[
+        ("plugin.toml", manifest.as_bytes()),
+        ("plugin.wasm", PLACEHOLDER),
+    ])
+}
+
+#[gpui_kit::test]
+fn rules_are_granted_one_by_one_and_the_answers_survive_a_restart(cx: &mut TestAppContext) {
+    use plugin_host::CapabilityRule;
+
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let manager = fixture.manager(cx);
+    let outcome = fixture.install(&manager, &v03("ruled", "1.0.0", RULES), cx);
+    let request = outcome.permission().expect("rules ask the user").clone();
+    let rules = request.rules();
+    assert_eq!(
+        rules
+            .iter()
+            .map(CapabilityRule::summary)
+            .collect::<Vec<_>>(),
+        [
+            "git status **",
+            "cargo **",
+            "https://github.com/owner/repo/releases/**"
+        ]
+    );
+    manager.read_with(cx, |manager, _| {
+        assert!(manager.needs_permission("ruled"));
+        assert!(
+            manager
+                .permissions("ruled")
+                .iter()
+                .all(|(_, grant)| grant.is_none())
+        );
+    });
+    // Allow git and the download, not cargo.
+    let allowed = [rules[0].clone(), rules[2].clone()];
+    manager
+        .update(cx, |manager, cx| {
+            manager.resolve_permission_rules(&request, true, &allowed, cx)
+        })
+        .unwrap();
+    let expected = [
+        Some(PermissionGrant::Granted),
+        Some(PermissionGrant::Denied),
+        Some(PermissionGrant::Granted),
+    ];
+    let grants = |manager: &Entity<PluginManager>, cx: &mut TestAppContext| {
+        manager.read_with(cx, |manager, _| {
+            manager
+                .permissions("ruled")
+                .into_iter()
+                .map(|(_, grant)| grant)
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(grants(&manager, cx), expected);
+    assert!(!manager.read_with(cx, |manager, _| manager.needs_permission("ruled")));
+    drop(manager);
+
+    // A new session reads the same answers.
+    let manager = fixture.manager(cx);
+    manager.update(cx, |manager, cx| manager.start(cx));
+    assert_eq!(grants(&manager, cx), expected);
+    let state = std::fs::read_to_string(&fixture.state_file).unwrap();
+    assert!(state.contains("[[plugins.ruled.process]]"), "{state}");
+    assert!(state.contains("[[plugins.ruled.download]]"), "{state}");
+
+    // An update with the same rules asks nothing; one with a new rule asks
+    // again and keeps the answers given.
+    let outcome = fixture.install(&manager, &v03("ruled", "1.0.1", RULES), cx);
+    assert_eq!(outcome.permission(), None);
+    let more =
+        format!("{RULES}\n[[capabilities.download]]\nhost = \"example.com\"\npath = \"/**\"\n");
+    let outcome = fixture.install(&manager, &v03("ruled", "1.1.0", &more), cx);
+    let request = outcome.permission().expect("a new rule asks again");
+    assert!(request.is_update());
+    let mut expected = expected.to_vec();
+    expected.push(None);
+    assert_eq!(grants(&manager, cx), expected);
+    assert!(manager.read_with(cx, |manager, _| manager.needs_permission("ruled")));
+
+    // A version that drops a rule forgets its answer.
+    let fewer = "[[capabilities.process]]\ncommand = \"cargo\"\n";
+    fixture.install(&manager, &v03("ruled", "1.2.0", fewer), cx);
+    assert_eq!(grants(&manager, cx), [Some(PermissionGrant::Denied)]);
+    let state = std::fs::read_to_string(&fixture.state_file).unwrap();
+    assert!(!state.contains("git"), "{state}");
+    assert!(!state.contains("github.com"), "{state}");
+}
+
+#[gpui_kit::test]
+fn the_old_process_grant_is_the_any_rule_and_is_confirmed_on_update(cx: &mut TestAppContext) {
+    use plugin_host::CapabilityRule;
+
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    // What a version before per-rule grants saved.
+    std::fs::create_dir_all(fixture.state_file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &fixture.state_file,
+        "[plugins.legacy]\nprocess = \"granted\"\n\n[plugins.refused]\nprocess = \"denied\"\n",
+    )
+    .unwrap();
+    for id in ["legacy", "refused"] {
+        let package = fixture.plugins_dir.join(id);
+        std::fs::create_dir_all(&package).unwrap();
+        write_file(
+            &package,
+            "plugin.toml",
+            manifest(id, "1.0.0", PROCESS).as_bytes(),
+        );
+        write_file(&package, "plugin.wasm", PLACEHOLDER);
+    }
+    let manager = fixture.manager(cx);
+    manager.update(cx, |manager, cx| manager.start(cx));
+    manager.read_with(cx, |manager, _| {
+        for (id, grant) in [
+            ("legacy", PermissionGrant::Granted),
+            ("refused", PermissionGrant::Denied),
+        ] {
+            let permissions = manager.permissions(id);
+            assert_eq!(permissions.len(), 1);
+            assert!(
+                matches!(&permissions[0].0, CapabilityRule::Process(rule) if rule.is_any()),
+                "{permissions:?}"
+            );
+            assert_eq!(permissions[0].1, Some(grant));
+            assert_eq!(manager.process_grant(id), Some(grant));
+            assert!(!manager.needs_permission(id));
+        }
+    });
+
+    // The next update of a plugin allowed to run anything asks again.
+    let outcome = fixture.install(
+        &manager,
+        &package_zip("legacy", "1.0.1", PROCESS, PLACEHOLDER, &[]),
+        cx,
+    );
+    let request = outcome
+        .permission()
+        .expect("run-anything is confirmed again");
+    assert!(request.is_update());
+    assert!(manager.read_with(cx, |manager, _| manager.needs_permission("legacy")));
+    // An update that names its commands asks about those instead.
+    let outcome = fixture.install(&manager, &v03("legacy", "2.0.0", RULES), cx);
+    assert_eq!(outcome.permission().unwrap().rules().len(), 3);
+    // A refusal stands.
+    let outcome = fixture.install(
+        &manager,
+        &package_zip("refused", "1.0.1", PROCESS, PLACEHOLDER, &[]),
+        cx,
+    );
+    assert_eq!(outcome.permission(), None);
+}
+
 // The real thing: a sample component installed from a zip runs at once, and
 // an update replaces it while the IDE keeps running.
 

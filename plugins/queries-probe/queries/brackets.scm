@@ -1,0 +1,1 @@
+(STag "<" @open ">" @close)

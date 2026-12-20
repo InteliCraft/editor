@@ -63,32 +63,60 @@ index-url = "https://example.com/index.json"   # only when not the default
 [plugins.hello-toolwindow]
 enabled = false
 
-[plugins.lang-rust]
-process = "granted"   # or "denied"
+[[plugins.lang-rust.process]]
+command = "rust-analyzer"
+args = ["--version"]
+grant = "granted"     # or "denied"; no entry until you answer
+
+[[plugins.lang-rust.download]]
+host = "github.com"
+path = "/rust-lang/rust-analyzer/releases/**"
+grant = "granted"
 ```
 
-Plugins start enabled unless marked otherwise. A plugin that asks for
-`process` starts without it, and a prompt lists what it asks for: Allow
-grants it (the plugin restarts with it), Deny keeps it running without. An
-update that asks for more than the version it replaces prompts again; Deny
-there disables it when the new request is not `process`. Uninstalling forgets
-the plugin's entry; its settings and data directory stay.
+Plugins start enabled unless marked otherwise. What a plugin may run and
+what Intelicraft may download for it is decided rule by rule:
+
+- **The prompt.** A plugin whose manifest has process or download rules
+  starts without them, and a prompt lists every rule with a check box: the
+  command and its argument patterns, or the host and the path pattern.
+  Allow grants the ticked rules and denies the others (the plugin restarts
+  with them); Deny refuses them all and keeps the plugin running without.
+- **Settings › Plugins › <plugin> › Permissions** lists the same rules.
+  Tick or clear a box and press Apply: a revoked rule refuses the plugin's
+  next spawn or download at once, without a restart; a newly allowed one
+  restarts the plugin. A dash marks a rule you have not answered.
+- **Updates.** An update that asks for a rule the version it replaces did
+  not have prompts again; the answers already given stay, and answers
+  about rules the update dropped are forgotten. An update whose request
+  grew only in file system roots or editor access prompts too, and Deny
+  there disables it.
+- **`process = true`** (API 0.1 and 0.2) counts as the single rule "any
+  program". A `process = "granted"` line saved by an older Intelicraft is
+  read as that rule's answer. Leave to run any program does not carry
+  over an update: the next version asks again, since an update is when a
+  plugin can name its commands instead. A refusal stands.
+- Plain `http` is accepted only for the local machine.
+
+Uninstalling forgets the plugin's entry; its settings and data directory
+stay.
 
 ## Installing the sample plugins
 
 ```sh
 rustup target add wasm32-wasip2   # once
-cargo xtask install-plugins       # builds and installs hello-toolwindow, lang-rust, lang-xml and theme-dusk
+cargo xtask install-plugins       # builds and installs hello-toolwindow, lang-rust, lang-xml, theme-dusk and keymap-vscodeish
 ```
 
 | Sample | Shows |
 | --- | --- |
 | `hello-toolwindow` | An action in Tools, a notification, a tool window, a status bar widget and a settings page. |
-| `lang-rust` | A language server (rust-analyzer). |
-| `lang-xml` | XML highlighting from a tree-sitter grammar compiled to WebAssembly, with outline, bracket, fold and indent queries. |
+| `lang-rust` | A language server (rust-analyzer), downloaded from its GitHub releases into the plugin's data directory when it is not installed. Process and download rules. |
+| `lang-xml` | A plugin without code: the XML language on a tree-sitter grammar declared by repository and commit, with highlight, outline, bracket, fold and indent queries. `install-plugins` builds the grammar (see [Grammars](#grammars)). |
 | `theme-dusk` | A plugin without code: one `.theme.json` and one `.icls`. `install-plugins` copies it without building anything. |
 
-`test-probe` and `compat-v01` are fixtures of the plugin-host tests.
+`test-probe`, `queries-probe`, `compat-v01` and `compat-v02` are fixtures of the
+plugin-host tests.
 
 `--dest DIR` installs somewhere else; naming packages
 (`cargo xtask install-plugins hello-toolwindow`) installs only those.
@@ -111,9 +139,9 @@ Start `intelicraft <project>`: a "Hello" button appears on the right stripe,
 a counter widget in the status bar, "Hello: Greet" at the end of the main
 menu's Tools menu, and Settings › Tools › Hello Tool Window.
 
-A package may hold more than these two files: `lang-xml` ships
-`grammar/tree-sitter-xml.wasm` and `grammar/highlights.scm` next to its
-component, and `install-plugins` copies the package's directories along.
+A package may hold more than these two files: the grammars its manifest
+declares (`grammars/<name>.wasm`, which `install-plugins` builds), query
+files, themes. `install-plugins` copies the package's directories along.
 
 To run a package without installing it, lay out the same two files in any
 directory and pass it with `--plugins-dev`:
@@ -154,16 +182,21 @@ plugin_sdk::export_plugin!(Hello);
 ### API versions
 
 The WIT package in `/wit`, `intelicraft:plugin`, is the plugin API; its
-version is the API version, now **0.2**. A manifest names the version the
-plugin was built against (`api = "0.2"`), and the host loads it when the
+version is the API version, now **0.3**. A manifest names the version the
+plugin was built against (`api = "0.3"`), and the host loads it when the
 major version matches and the minor is not newer than its own. New minor
 versions only add, and the host keeps running components built against
-older ones: it links the frozen 0.1 WIT (`crates/plugin-host/wit/0.1`) next
-to 0.2 and picks the bindings by the plugin export a component has.
+older ones: it links the frozen 0.1 and 0.2 WIT
+(`crates/plugin-host/wit/0.1`, `crates/plugin-host/wit/0.2`) next to 0.3
+and picks the bindings by the plugin export a component has.
 
 API 0.2 added the `[settings]` schema, editor events, menu contributions and
-`root = "plugin"`. A 0.1 plugin keeps working unchanged; it just cannot use
-those. The SDK always builds for the newest API.
+`root = "plugin"`. API 0.3 added host downloads, extra tree-sitter queries,
+process and download rules, and the declarations of [plugins without
+code](#plugins-without-code): grammars, languages, themes, colour schemes,
+keymaps and default shortcuts; `component` became optional. Older plugins
+keep working unchanged; they just cannot use those. The SDK always builds
+for the newest API.
 
 ### The manifest
 
@@ -175,16 +208,23 @@ description = "Sample plugin."
 authors = ["Intelicraft contributors"]
 license = "MIT OR Apache-2.0"
 component = "plugin.wasm"
-api = "0.2"
+api = "0.3"
 
 [capabilities]
 editor = "read"                  # "none" (default), "read" or "write"
-process = false                  # the user must also allow it
 network = false                  # never granted
 
 [[capabilities.fs]]
 root = "project"                 # "project", "data" or "plugin"
 access = "read"                  # "read" or "read-write"
+
+[[capabilities.process]]         # API 0.3; the user allows each rule
+command = "git"
+args = ["status", "**"]
+
+[[capabilities.download]]        # API 0.3; the user allows each rule
+host = "github.com"
+path = "/owner/repo/releases/**"
 ```
 
 The directory roots a plugin can ask for:
@@ -197,6 +237,110 @@ The directory roots a plugin can ask for:
 
 Writable files belong under `data`. The `fs` interface and WASI (`std::fs`)
 see the same roots; links that leave a root are refused.
+
+### Running programs: `[[capabilities.process]]`
+
+`process::run` and `process::spawn` start a program only when a rule the
+user granted matches both the command and the arguments; otherwise they
+fail with `capability-denied`, naming the command.
+
+```toml
+[[capabilities.process]]
+command = "rust-analyzer"        # looked up on PATH
+args = ["--version"]
+
+[[capabilities.process]]
+command = "$data/bin/*"          # a file in the plugin's data directory
+                                 # args omitted: any arguments
+```
+
+| `command` | Matches |
+| --- | --- |
+| a name (`git`) | That name exactly, as the plugin passes it; the program is found on `PATH` when it runs. `/usr/bin/git` does not match `git`. |
+| an absolute path (`/usr/bin/env`) | That path. |
+| `$data/<glob>` | A file inside the plugin's data directory, links followed. `*` and `?` stay within one path component, `**` crosses them. |
+| `*` | Any program. |
+
+`args` holds one glob per argument (`*` is any run of characters, `?` one),
+and the count must match, unless the last pattern is `**`, which stands
+for any further arguments, none included. Leaving `args` out means
+`["**"]`; `args = []` means no arguments at all. The plugin may write a
+command in its data directory as `$data/...` instead of the host path.
+
+`process = true`, the only form before API 0.3, is the rule `command =
+"*"`.
+
+A language server's command is not a process rule: registering one asks
+for nothing. To keep that from running arbitrary files, the command of
+`LspServer` must be a program name (found on `PATH`) or a file inside the
+plugin's own data directory, as a host path or as `$data/...`; anything
+else is refused with `capability-denied`.
+
+### Downloads: `[[capabilities.download]]`
+
+Plugins have no network access. A plugin asks Intelicraft to fetch a file,
+and Intelicraft does so only from URLs a granted rule covers:
+
+```toml
+[[capabilities.download]]
+host = "github.com"                              # exact, no wildcard
+path = "/rust-lang/rust-analyzer/releases/**"    # default "/**"
+
+[[capabilities.download]]                        # where GitHub redirects release assets
+host = "release-assets.githubusercontent.com"
+path = "/github-production-release-asset/**"
+```
+
+```rust
+use plugin_sdk::downloads::{ArchiveKind, Download};
+
+let id = Download::new(url, "rust-analyzer/rust-analyzer")   // relative to the data directory
+    .sha256(hash)                                            // optional
+    .unpack(ArchiveKind::Gzip)
+    .title("Downloading rust-analyzer")
+    .start()?;
+
+fn on_download_finished(&mut self, id: u64, outcome: Result<&str, &str>) {
+    // Ok: the absolute host path of the file or directory. Err: why it failed.
+}
+```
+
+- **What is allowed.** The URL must be `https` on the standard port and
+  match a granted rule: the host exactly, the path by glob (`*` within one
+  segment, `**` across them; the query is not looked at). Every redirect
+  is checked the same way, so a rule must name each host on the way. No
+  host is implied: GitHub release downloads redirect to
+  `release-assets.githubusercontent.com` (formerly
+  `objects.githubusercontent.com`), which needs its own rule. `start`
+  fails with `capability-denied` for a URL no rule covers and with
+  `invalid-argument` for a malformed URL, hash or destination.
+- **Limits.** A download may be 512 MB and what it unpacks to eight times
+  that; a plugin may have four running. With a `sha256`, other bytes fail
+  the download.
+- **Unpacking.** `None` keeps the file, `Gzip` inflates one file, and
+  `TarGzip` and `Zip` unpack into a directory at `dest`. Entries with
+  absolute paths or `..`, and links and special files, fail the download.
+  Archives keep their executable bits; a single file that starts like a
+  program (ELF, Mach-O, `#!`) is made executable.
+- **Where it lands.** `dest` is relative to the plugin's data directory,
+  `<data dir>/intelicraft/plugin-data/<id>/`. The result is assembled
+  elsewhere and moved there in one rename, replacing what was at `dest`;
+  a failed or cancelled download leaves nothing. A plugin with a download
+  rule has this directory even when it does not ask for the `data` root:
+  it then gets host paths (for a language server command or a `$data/`
+  process rule) but cannot read the files itself. Ask for
+  `root = "data"` to see them under `/data`.
+- **Progress and cancelling.** The download runs in the background; the
+  status bar's progress slot shows its title and percentage. The plugin
+  cancels with `downloads::cancel(id)`; disabling, updating or
+  uninstalling the plugin cancels its downloads. A revoked rule stops
+  downloads that have not started and redirects not yet followed.
+- **Proxy.** Downloads go through Settings › HTTP Proxy, like the
+  marketplace.
+
+`plugins/lang-rust` uses all of it: it runs `rust-analyzer --version`,
+and when there is none downloads the latest release for the machine
+(`uname -sm`) and registers the downloaded file as the language server.
 
 ### Settings
 
@@ -288,26 +432,86 @@ plugin can add only its own actions, and they leave the menus with it.
 
 ### Grammars
 
-A plugin can ship a tree-sitter grammar compiled to WebAssembly and its
-highlight query; the editor then highlights the language's files with it:
+A plugin names the tree-sitter grammars it needs by repository and commit;
+it does not keep compiled grammars in its repository:
+
+```toml
+[grammars.xml]
+repository = "https://github.com/tree-sitter-grammars/tree-sitter-xml"
+rev = "4b64dd3a03ec002258d6268d712fd93716d6ab57"   # the full commit hash
+path = "xml"                                       # optional: the directory holding src/parser.c
+```
+
+Packing the plugin builds each one into the package:
+
+| File | Holds |
+| --- | --- |
+| `grammars/<name>.wasm` | `src/parser.c` and `src/scanner.c` of the commit, compiled as `tree-sitter build --wasm` compiles them. The host loads it from here. |
+| `grammars/<name>.toml` | `repository`, `rev`, `path`, `license` (the SPDX expression found) and `toolchain`. The marketplace shows them. |
+| `grammars/<name>.LICENSE` | The licence text of the grammar's source. |
+
+- **The name** is the parser's: `[grammars.xml]` needs `tree_sitter_xml`
+  in `parser.c`. A C++ scanner cannot be built.
+- **The licence** must be MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC,
+  Zlib or the Unlicense; anything else fails the pack. It is read from
+  `tree-sitter.json`, `package.json` or `Cargo.toml` (the grammar's
+  directory before the repository root), else recognised from the
+  `LICENSE`/`COPYING` files. A licence file recognised as something the
+  declaration does not name fails too.
+- **The compiler** is the clang of wasi-sdk 35.0, downloaded from its
+  GitHub release and checked against a pinned SHA-256
+  (`crates/plugin-pack/src/toolchain.rs`). The same commit gives the same
+  module everywhere. `INTELICRAFT_WASI_SDK=/path/to/wasi-sdk` uses another
+  copy instead.
+
+Locally:
+
+```sh
+cargo xtask plugin-pack path/to/plugin            # writes <id>-<version>.zip here
+cargo xtask plugin-pack path/to/plugin --out dist --include extra-dir
+```
+
+It builds the component when the plugin has one (a `component` in
+`plugin.toml` and a `Cargo.toml` beside it), builds the grammars, and packs
+the manifest, `README.md`, `icon.svg` and the files the manifest declares;
+`--include` adds more files or directories. The zip installs with Settings ›
+Plugins › ⚙ › Install Plugin from Disk…. wasi-sdk (about 200 MB) goes to
+`.cache/wasi-sdk/` and built grammars to `.cache/grammars/`, so a grammar
+is fetched and compiled once. `cargo xtask install-plugins` builds declared
+grammars the same way.
+
+In CI, the publish action (`InteliCraft/actions/publish@v1`, from v1.1.0)
+does the same with the same compiler and licence rules; see
+[Publishing to the marketplace](#publishing-to-the-marketplace).
+
+A language uses a declared grammar through `[[languages]]` (see
+[Plugins without code](#plugins-without-code)). A component can register
+one itself instead, with the highlight query:
 
 ```rust
-Grammar::new("xml", "grammar/tree-sitter-xml.wasm")
-    .highlights("grammar/highlights.scm")
+Grammar::new("xml", "grammars/xml.wasm")
+    .highlights("queries/highlights.scm")
     .file_glob("*.xml")
     .register()?;
 ```
 
-Paths are relative to the package. Build the grammar with
-`tree-sitter build --wasm`, or with clang alone as
-`plugins/lang-xml/grammar/build.sh` does. The module's grammar name is
-taken to be the language id, else the file name without `tree-sitter-`.
+Paths are relative to the package. The module's grammar name is taken to
+be the language id, else the file name without `tree-sitter-`.
 The language is created for the globs unless the editor knows it; a known
 language without a grammar, like XML, takes the plugin's. A plugin cannot
 replace a grammar built into the editor. Highlight capture names are the
 usual tree-sitter ones (`keyword`, `string`, `tag`, `property`…). Files
 already open when the grammar loads are highlighted with it, and go back to
 plain text when the plugin is disabled or uninstalled.
+
+API 0.2 plugins that ship a grammar module they built themselves keep
+working: `Grammar::new` takes any path inside the package.
+
+When two enabled plugins provide the same language id, the first one keeps
+it. The second one's declaration fails it with "the language `xml` is
+already provided by the plugin `lang-xml`" in Settings › Plugins; a grammar
+its component registers is skipped with a warning in the log. Disabling
+the first frees the id.
 
 ### Extra tree-sitter queries
 
@@ -316,10 +520,10 @@ reads (API 0.3), for its own language or another one with a grammar:
 
 ```rust
 Queries::new("xml")
-    .outline("grammar/outline.scm")
-    .brackets("grammar/brackets.scm")
-    .folds("grammar/folds.scm")
-    .indents("grammar/indents.scm")
+    .outline("queries/outline.scm")
+    .brackets("queries/brackets.scm")
+    .folds("queries/folds.scm")
+    .indents("queries/indents.scm")
     .register()?;
 ```
 
@@ -343,13 +547,39 @@ what it contributes; enabling the plugin applies the declarations at once
 it takes them back. A plugin with a component may declare the same
 tables: they are applied before its `activate` runs.
 
+The `lang-xml` sample is a whole language without a line of code: a
+grammar, the language on it and a directory of queries
+(`plugins/lang-xml/`):
+
 ```toml
-id = "theme-dusk"
-name = "Dusk Theme"
-version = "0.1.0"
+id = "lang-xml"
+name = "XML"
+version = "0.2.0"
 license = "MIT OR Apache-2.0"
 api = "0.3"
 
+[grammars.xml]
+repository = "https://github.com/tree-sitter-grammars/tree-sitter-xml"
+rev = "4b64dd3a03ec002258d6268d712fd93716d6ab57"
+path = "xml"
+
+[[languages]]
+id = "xml"
+name = "XML"
+grammar = "xml"
+files = ["*.xml", "*.xsd", "*.xsl", "*.xslt", "*.svg", "*.rng"]
+first-line = "^<\\?xml\\s"
+queries = "languages/xml"            # highlights, outline, brackets, folds, indents .scm
+block-comment = ["<!--", "-->"]
+brackets = [["(", ")"], ["[", "]"], ["{", "}"]]
+indent = "    "
+```
+
+Its repository holds `plugin.toml` and `languages/xml/*.scm`; packing adds
+`grammars/xml.wasm` ([Grammars](#grammars)). `theme-dusk` is the same for
+appearance:
+
+```toml
 [[themes]]
 path = "themes/dusk.theme.json"
 
@@ -359,11 +589,12 @@ path = "themes/Dusk.icls"
 
 | Table | Contributes |
 | --- | --- |
-| `[grammars.<name>]` | A tree-sitter grammar by `repository`, `rev` (a full commit hash) and optional `path`. The publish step builds it into `grammars/<name>.wasm` in the package; a package without that file fails to load with a message naming it. |
+| `[grammars.<name>]` | A tree-sitter grammar by `repository`, `rev` (a full commit hash) and optional `path`. Packing builds it into `grammars/<name>.wasm` in the package ([Grammars](#grammars)); a package without that file fails to load with a message naming it. |
 | `[[languages]]` | A language: `id`, `name`, `grammar` (a declared grammar or one the editor bundles, such as `json`), `files` globs, `first-line` (a regular expression for files the globs miss), `queries` (a directory holding any of `highlights.scm`, `brackets.scm`, `indents.scm`, `outline.scm`, `injections.scm`, `folds.scm`), `line-comment`, `block-comment` (Comment with Line/Block Comment), `brackets` (closed automatically, and Enter between them indents) and `indent` (one indent level, such as `"  "` or `"\t"`). |
 | `[[themes]]` | An IntelliJ `.theme.json`, read as IntelliJ reads one: `parentTheme` (a bundled theme such as `Islands Dark`), `dark`, named `colors` and `ui` keys. `editorScheme` names a scheme, or a scheme file path inside the package. It appears in Settings › Appearance › Theme and in the Home frame's theme switcher; its name must not be a bundled theme's. When the plugin goes, the default theme takes over. |
 | `[[color-schemes]]` | An IntelliJ editor color scheme (`.icls` or scheme `.xml`), with `parent_scheme`. It appears in Settings › Editor › Color Scheme. |
-| `[[keymaps]]`, `[[actions]]` | IntelliJ keymap files and default shortcuts (the keymap work of milestone 5). |
+| `[[keymaps]]` | An IntelliJ keymap `.xml` (`<keymap name=... parent=...>`), the format of IntelliJ's bundled keymaps. It appears in Settings › Keymap's keymap list while the plugin is enabled; its `parent` must be a bundled keymap or another loaded keymap. Editing it makes a copy, as IntelliJ does. Sample: `plugins/keymap-vscodeish`. |
+| `[[actions]]` | Default shortcuts for actions the plugin's component registers: `id`, `shortcut` in IntelliJ keystroke syntax (`"ctrl alt H"`; two strokes as `"ctrl K, ctrl C"`), and `keymaps`, a table of per-keymap shortcuts (`{ "Default for KDE" = "ctrl alt shift H" }`) that win over `shortcut`. They bind once the action is registered, unless the user changed that action's shortcuts, and go away with the plugin. |
 
 Every path is relative to the package and must stay inside it, links
 included. A language on a bundled grammar gets a grammar of its own id, so
@@ -399,12 +630,13 @@ has the details.
          - uses: actions/checkout@v5
          - uses: InteliCraft/actions/publish@v1
            with:
-             package: my-plugin   # the Cargo package
+             package: my-plugin   # the Cargo package; leave out for a plugin without code
              plugin-dir: .        # where plugin.toml, README.md and icon.svg are
    ```
 
    Publishing a GitHub release tagged with the manifest's version (`v1.0.0`)
-   builds the component for `wasm32-wasip2`, packs `<id>-<version>.zip`,
+   builds the component for `wasm32-wasip2` (when the plugin has one) and
+   the grammars the manifest declares, packs `<id>-<version>.zip`,
    attests its provenance and attaches it to the release. See
    [`InteliCraft/actions`](https://github.com/InteliCraft/actions) for every
    input. [`InteliCraft/hello-toolwindow`](https://github.com/InteliCraft/hello-toolwindow)
@@ -423,10 +655,12 @@ has the details.
    hour.
 
 The zip holds `plugin.toml` and the component (if the plugin has code) at
-its root, and optionally
-`README.md` (the marketplace page) and `icon.svg`. Intelicraft unpacks
-whatever else it holds as well, so a package that ships more files, such
-as a grammar, needs them in the zip.
+its root, optionally `README.md` (the marketplace page) and `icon.svg`,
+the files the manifest declares (queries, themes, color schemes, keymaps)
+and the built grammars under `grammars/`. Intelicraft unpacks whatever
+else it holds as well; files a component reads from its package go in
+with the action's `include` input (`--include` locally).
+`cargo xtask plugin-pack` writes the same zip.
 
 ## Limits
 

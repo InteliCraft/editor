@@ -6,7 +6,7 @@
 # The component lands in plugins/target/wasm32-wasip2/release/<name>.wasm.
 [workspace]
 resolver = "3"
-members = ["compat-v01", "compat-v02", "hello-toolwindow", "lang-rust", "lang-xml", "test-probe"]
+members = ["compat-v01", "compat-v02", "hello-toolwindow", "lang-rust", "queries-probe", "test-probe"]
 
 [workspace.package]
 version = "0.1.0"

@@ -329,6 +329,14 @@ name = "plugins-detail"
 size = "900x700"
 themes = ["dark", "light"]
 
+# An installed plugin's Permissions tab (milestone 5): a check box per
+# process and download rule. Ours alone: IntelliJ plugins have no
+# permissions, so there is no reference to compare with.
+[[scene]]
+name = "plugin-permissions"
+size = "900x700"
+themes = ["dark", "light"]
+
 # Settings pages backed by features (milestone 4). Our pages show only the
 # options that work, so ij-look/settings-*-dark.png (IntelliJ 2026.3) are
 # compared by eye. In memory: nothing is read from or written to the user's settings.

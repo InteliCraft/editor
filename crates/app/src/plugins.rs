@@ -60,6 +60,7 @@ impl Plugins {
             grammars: Rc::default(),
             pending_grammars: Rc::default(),
             declared: Rc::default(),
+            owners: Rc::default(),
         };
         manager.update(cx, |manager, _| {
             manager.set_editor_host(Rc::new(editor_host));
@@ -179,6 +180,9 @@ struct AppLanguageHost {
     pending_grammars: Rc<RefCell<HashSet<SharedString>>>,
     /// What each plugin's manifest declared and its queries, by plugin id.
     declared: Rc<RefCell<HashMap<SharedString, Declared>>>,
+    /// The plugin that provides each language id, declared or registered.
+    /// The first plugin to ask for an id keeps it until it stops.
+    owners: Rc<RefCell<HashMap<SharedString, SharedString>>>,
 }
 
 /// The declarations of one plugin, to take back when it stops.
@@ -203,6 +207,25 @@ impl AppLanguageHost {
         std::cell::RefMut::map(self.declared.borrow_mut(), |declared| {
             declared.entry(plugin_id.clone()).or_default()
         })
+    }
+
+    /// Gives `language_id` to `plugin_id` unless another plugin provides
+    /// it already: then the error names that plugin.
+    fn claim_language(
+        &self,
+        language_id: &SharedString,
+        plugin_id: &SharedString,
+    ) -> Result<(), String> {
+        let mut owners = self.owners.borrow_mut();
+        match owners.get(language_id) {
+            Some(owner) if owner != plugin_id => Err(format!(
+                "the language `{language_id}` is already provided by the plugin `{owner}`"
+            )),
+            _ => {
+                owners.insert(language_id.clone(), plugin_id.clone());
+                Ok(())
+            }
+        }
     }
 
     /// Whether some plugin is loading a grammar named `grammar`.
@@ -305,6 +328,11 @@ impl LanguageHost for AppLanguageHost {
             return;
         }
         let plugin_id = grammar.plugin_id().clone();
+        // Two plugins with the same language: the first one keeps it.
+        if let Err(taken) = self.claim_language(&language_id, &plugin_id) {
+            log::warn!("plugin {plugin_id}: its grammar is not used: {taken}");
+            return;
+        }
         let globs = grammar.file_globs().to_vec();
         let wasm_path = grammar.grammar_path().to_path_buf();
         let highlights_path = grammar.highlights_path().map(Path::to_path_buf);
@@ -345,6 +373,10 @@ impl LanguageHost for AppLanguageHost {
     ) -> Result<(), HostError> {
         let plugin_id = language.plugin_id().clone();
         let id = language.id().clone();
+        // Two plugins with the same language: the first one keeps it, and
+        // the second fails to load with a message naming the first.
+        self.claim_language(&id, &plugin_id)
+            .map_err(HostError::Failed)?;
         let queries = query_sources(language.queries())?;
         let highlights = language
             .queries()
@@ -494,6 +526,9 @@ impl LanguageHost for AppLanguageHost {
     }
 
     fn contributions_removed(&self, plugin_id: &str, cx: &mut App) {
+        self.owners
+            .borrow_mut()
+            .retain(|_, owner| owner.as_ref() != plugin_id);
         let declared = self.declared.borrow_mut().remove(plugin_id);
         if let Some(declared) = declared {
             for name in declared.queries {

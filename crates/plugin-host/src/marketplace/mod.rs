@@ -11,9 +11,10 @@ pub use client::{
     IndexFetch, MarketplaceClient, MarketplaceError, ProxySetting, RELEASE_HOSTS, proxy_url_for,
     set_proxy_resolver,
 };
+pub(crate) use client::{agent_for, is_loopback, resolve_location};
 pub use index::{
-    DEFAULT_INDEX_URL, INDEX_SCHEMA, IndexError, MarketplaceIndex, MarketplacePlugin,
-    MarketplaceVersion, SearchQuery, SortBy,
+    DEFAULT_INDEX_URL, INDEX_SCHEMA, IndexError, MarketplaceGrammar, MarketplaceIndex,
+    MarketplacePlugin, MarketplaceVersion, SearchQuery, SortBy,
 };
 pub use model::{
     AvailableUpdate, Marketplace, MarketplaceConfig, MarketplaceEvent, Operation,

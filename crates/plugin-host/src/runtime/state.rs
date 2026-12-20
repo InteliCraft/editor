@@ -4,7 +4,11 @@
 use std::{
     collections::{BTreeSet, HashSet},
     path::{Component as PathComponent, Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use gpui_kit::SharedString;
@@ -21,8 +25,10 @@ use super::{
     stdio::LogStream,
 };
 use crate::{
+    downloads::{self, ArchiveKind, Download, DownloadScope, UrlError},
     manifest::{API_VERSION, EditorAccess, FsAccess, FsRootKind},
     model::{self, EditorEventKind, HostError, PluginMenu},
+    rules::{self, SharedGrants},
     schema::SettingsSchema,
     settings::SettingsStore,
     ui,
@@ -67,6 +73,20 @@ use wit::intelicraft::plugin::{self as api, types as t};
 /// Longest id a plugin may give an action, tool window, widget or server.
 const MAX_ID_LEN: usize = 128;
 
+/// How many downloads one plugin may have running.
+const MAX_RUNNING_DOWNLOADS: usize = 4;
+
+/// How often a download reports its progress to the UI thread.
+const DOWNLOAD_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+
+/// A download of this plugin: set `cancel` to end it; `done` once its
+/// thread has reported the outcome.
+struct RunningDownload {
+    id: u64,
+    cancel: Arc<AtomicBool>,
+    done: Arc<AtomicBool>,
+}
+
 pub(crate) fn add_to_linker(linker: &mut Linker<PluginState>) -> wasmtime::Result<()> {
     wit::PluginWorld::add_to_linker::<_, HasSelf<_>>(linker, |state| state)?;
     wit02::PluginWorld::add_to_linker::<_, HasSelf<_>>(linker, |state| state)?;
@@ -82,7 +102,11 @@ pub(crate) struct PluginState {
     package_dir: PathBuf,
     fs: FsScope,
     editor: EditorAccess,
-    process: bool,
+    grants: SharedGrants,
+    data_dir: Option<PathBuf>,
+    download_temp: Option<PathBuf>,
+    max_download_bytes: u64,
+    downloads: Vec<RunningDownload>,
     process_cwd: Option<PathBuf>,
     process_timeout: std::time::Duration,
     settings: Arc<SettingsStore>,
@@ -131,7 +155,11 @@ impl PluginState {
             package_dir: spec.package_dir,
             fs: FsScope::new(spec.roots),
             editor: spec.editor,
-            process: spec.process,
+            grants: spec.grants,
+            data_dir: spec.data_dir,
+            download_temp: spec.download_temp,
+            max_download_bytes: spec.limits.max_download_bytes,
+            downloads: Vec::new(),
             process_cwd: spec.process_cwd,
             process_timeout: spec.limits.process_timeout,
             settings: spec.settings,
@@ -184,6 +212,155 @@ impl PluginState {
                 "`{relative}` is not a file inside the plugin package"
             ))),
             Err(_) => Err(HostError::NotFound(relative.to_owned())),
+        }
+    }
+}
+
+impl PluginState {
+    /// The command a plugin names, with a leading `$data/` replaced by its
+    /// data directory.
+    fn expand_command(&self, command: &str) -> Result<String, HostError> {
+        if !command.starts_with(rules::DATA_PREFIX) {
+            return Ok(command.to_owned());
+        }
+        rules::expand_data(command, self.data_dir.as_deref())
+            .map(|path| path.to_string_lossy().into_owned())
+            .ok_or_else(|| {
+                HostError::InvalidArgument(format!("`{command}`: the plugin has no data directory"))
+            })
+    }
+
+    /// The command of a language server: a program name looked up on
+    /// `PATH`, or a file in the plugin's own data directory (what a
+    /// download produced). Anything else would let a plugin run any file
+    /// without asking for `process`.
+    fn server_command(&self, command: &str) -> Result<String, HostError> {
+        let command = self.expand_command(command.trim())?;
+        if !command.contains(['/', '\\']) {
+            return Ok(command);
+        }
+        let inside = self
+            .data_dir
+            .as_deref()
+            .is_some_and(|data_dir| rules::data_relative(Path::new(&command), data_dir).is_some());
+        if inside {
+            Ok(command)
+        } else {
+            Err(HostError::CapabilityDenied(format!(
+                "`{command}`: a language server command is a program name or a file in the \
+                 plugin's data directory"
+            )))
+        }
+    }
+
+    fn start_download(&mut self, request: t::DownloadRequest) -> Result<u64, HostError> {
+        let (Some(data_dir), Some(temp_root)) = (&self.data_dir, &self.download_temp) else {
+            return Err(HostError::Failed(
+                "plugin data is not kept anywhere in this session".into(),
+            ));
+        };
+        let grants = self.grants.clone();
+        let scope = DownloadScope {
+            data_dir: data_dir.clone(),
+            temp_root: temp_root.clone(),
+            max_bytes: self.max_download_bytes,
+            proxy: None,
+            policy: Arc::new(move |host, path| grants.allows_download(host, path)),
+        };
+        downloads::check_url(&request.url, &scope.policy).map_err(|error| match error {
+            UrlError::Malformed(_) => HostError::InvalidArgument(error.to_string()),
+            UrlError::NotAllowed(_) => HostError::CapabilityDenied(error.to_string()),
+        })?;
+        let sha256 = request
+            .sha256
+            .map(|hash| {
+                downloads::check_sha256(&hash).ok_or_else(|| {
+                    HostError::InvalidArgument(format!("`{hash}` is not a SHA-256 in hex"))
+                })
+            })
+            .transpose()?;
+        let dest = downloads::check_dest(&request.dest).ok_or_else(|| {
+            HostError::InvalidArgument(format!(
+                "`{}` is not a relative path inside the plugin's data directory",
+                request.dest
+            ))
+        })?;
+        self.downloads
+            .retain(|download| !download.done.load(Ordering::SeqCst));
+        if self.downloads.len() >= MAX_RUNNING_DOWNLOADS {
+            return Err(HostError::Failed(format!(
+                "the plugin already has {MAX_RUNNING_DOWNLOADS} downloads running"
+            )));
+        }
+        let download = Download {
+            url: request.url,
+            sha256,
+            dest,
+            unpack: match request.unpack {
+                t::ArchiveKind::None => ArchiveKind::None,
+                t::ArchiveKind::Gzip => ArchiveKind::Gzip,
+                t::ArchiveKind::TarGzip => ArchiveKind::TarGzip,
+                t::ArchiveKind::Zip => ArchiveKind::Zip,
+            },
+        };
+
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let link = self.link.clone();
+        // The download outlives this call and never touches the store: it
+        // talks to the UI thread, which hands the outcome back to the
+        // plugin as a call of its own.
+        self.link.effect(Effect::DownloadStarted {
+            id,
+            title: request.title,
+            cancel: cancel.clone(),
+        });
+        let thread = std::thread::Builder::new()
+            .name(format!("plugin-download:{}", self.plugin_id))
+            .spawn({
+                let (cancel, done) = (cancel.clone(), done.clone());
+                move || {
+                    let mut reported = Instant::now();
+                    let outcome =
+                        downloads::run(&download, &scope, &cancel, &mut |received, total| {
+                            let finished = total == Some(received);
+                            if received == 0
+                                || finished
+                                || reported.elapsed() >= DOWNLOAD_PROGRESS_INTERVAL
+                            {
+                                reported = Instant::now();
+                                link.effect(Effect::DownloadProgress {
+                                    id,
+                                    received,
+                                    total,
+                                });
+                            }
+                        })
+                        .map(|path| path.to_string_lossy().into_owned());
+                    done.store(true, Ordering::SeqCst);
+                    link.effect(Effect::DownloadFinished { id, outcome });
+                }
+            });
+        if let Err(error) = thread {
+            let message = format!("cannot start the download: {error}");
+            self.link.effect(Effect::DownloadFinished {
+                id,
+                outcome: Err(message.clone()),
+            });
+            return Err(HostError::Failed(message));
+        }
+        self.downloads.push(RunningDownload { id, cancel, done });
+        Ok(id)
+    }
+}
+
+impl Drop for PluginState {
+    fn drop(&mut self) {
+        // The plugin is gone: nobody is left to hear of its downloads.
+        for download in &self.downloads {
+            download.cancel.store(true, Ordering::SeqCst);
         }
     }
 }
@@ -395,7 +572,7 @@ pub(crate) fn plugin_context(spec: &InstanceSpec) -> t::PluginContext {
                 EditorAccess::Read => t::EditorAccess::Read,
                 EditorAccess::Write => t::EditorAccess::Write,
             },
-            process: spec.process,
+            process: spec.grants.has_process(),
             network: false,
         },
     }
@@ -684,13 +861,14 @@ impl api::language::Host for PluginState {
                         "initialization-options is not JSON: {error}"
                     ))
                 })?;
+            let command = self.server_command(&config.command)?;
             claim_id(&mut self.lsp_servers, "language server", &config.id)?;
             self.link.effect(Effect::LspServer(
                 model::LspServerConfig::new(
                     self.plugin_id.clone(),
                     config.id,
                     config.language_id,
-                    config.command,
+                    command,
                 )
                 .with_file_globs(shared_list(config.file_globs))
                 .with_args(shared_list(config.args))
@@ -780,14 +958,15 @@ impl api::language::Host for PluginState {
 }
 
 impl api::downloads::Host for PluginState {
-    fn start(&mut self, _request: t::DownloadRequest) -> Result<u64, t::HostError> {
-        // Milestone 5 item 3 fills this in.
-        Err(t::HostError::Failed(
-            "downloads are not available yet".into(),
-        ))
+    fn start(&mut self, request: t::DownloadRequest) -> Result<u64, t::HostError> {
+        to_wit(self.start_download(request))
     }
 
-    fn cancel(&mut self, _id: u64) {}
+    fn cancel(&mut self, id: u64) {
+        if let Some(download) = self.downloads.iter().find(|download| download.id == id) {
+            download.cancel.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 impl api::settings::Host for PluginState {
@@ -827,10 +1006,20 @@ impl api::settings::Host for PluginState {
 
 impl api::process::Host for PluginState {
     fn spawn(&mut self, spec: t::ProcessSpec) -> Result<t::ProcessOutput, t::HostError> {
-        if !self.process {
+        if !self.grants.has_process() {
             return Err(t::HostError::CapabilityDenied(
                 "the plugin was not granted the `process` capability".into(),
             ));
+        }
+        let command = to_wit(self.expand_command(&spec.command))?;
+        if !self
+            .grants
+            .allows_process(&command, &spec.args, self.data_dir.as_deref())
+        {
+            return Err(t::HostError::CapabilityDenied(format!(
+                "no process rule the plugin was granted allows `{}` with these arguments",
+                spec.command
+            )));
         }
         let cwd = spec
             .cwd
@@ -839,15 +1028,7 @@ impl api::process::Host for PluginState {
         let timeout = self.process_timeout;
         to_wit(
             self.link
-                .untimed(|| {
-                    process::run(
-                        &spec.command,
-                        &spec.args,
-                        cwd.as_deref(),
-                        spec.stdin,
-                        timeout,
-                    )
-                })
+                .untimed(|| process::run(&command, &spec.args, cwd.as_deref(), spec.stdin, timeout))
                 .map(|output| t::ProcessOutput {
                     exit_code: output.exit_code,
                     stdout: output.stdout,

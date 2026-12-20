@@ -302,9 +302,10 @@ fn svg(data: &Data, palette: &Palette) -> Result<String> {
     writeln!(body, "</g>")?;
     y += 24;
 
-    // Legend.
+    // Legend: only the kinds that have tiles, so a finished milestone drops
+    // out.
     let mut x = PAD;
-    for kind in Kind::ALL {
+    for kind in Kind::ALL.into_iter().filter(|&kind| total.get(kind) > 0) {
         body.push_str(&tile(x, y, kind, palette));
         let label = format!("{} ({})", kind.label(), total.get(kind));
         writeln!(

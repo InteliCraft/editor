@@ -55,12 +55,14 @@
 //! # }
 //! ```
 
+mod downloads;
 mod hosts;
 mod manager;
 mod manifest;
 pub mod marketplace;
 mod model;
 mod package;
+mod rules;
 mod runtime;
 mod schema;
 mod settings;
@@ -75,8 +77,8 @@ pub use hosts::{
     RecordingLanguageHost, apply_text_edits, offset_of,
 };
 pub use manager::{
-    DOCUMENT_CHANGE_DEBOUNCE, DiscoveryError, InstallOutcome, PermissionRequest, PluginError,
-    PluginEvent, PluginHostConfig, PluginInfo, PluginManager, PluginStatus,
+    DOCUMENT_CHANGE_DEBOUNCE, DiscoveryError, InstallOutcome, PermissionRequest, PluginDownload,
+    PluginError, PluginEvent, PluginHostConfig, PluginInfo, PluginManager, PluginStatus,
 };
 pub use manifest::{
     API_VERSION, ActionShortcuts, Contributions, DownloadRule, EditorAccess, FsAccess, FsRequest,
@@ -93,6 +95,7 @@ pub use package::{
     ExpectedDigest, InstallError, STAGING_DIR_NAME, StagedPackage, file_digest, stage_dir,
     stage_zip,
 };
+pub use rules::CapabilityRule;
 pub use runtime::SandboxLimits;
 pub use schema::{
     EnumOption, MAX_SETTINGS_FIELDS, SchemaError, SettingField, SettingKind, SettingsSchema,

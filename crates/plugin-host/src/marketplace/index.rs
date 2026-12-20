@@ -10,8 +10,8 @@ use semver::Version;
 use serde::Deserialize;
 
 use crate::manifest::{
-    EditorAccess, FsAccess, FsRequest, FsRootKind, ProcessRule, RequestedCapabilities,
-    is_api_supported,
+    DownloadRule, EditorAccess, FsAccess, FsRequest, FsRootKind, ProcessRule,
+    RequestedCapabilities, is_api_supported,
 };
 
 /// The index schema this client reads.
@@ -253,7 +253,49 @@ pub struct MarketplaceVersion {
     published: Option<String>,
     prerelease: bool,
     capabilities: RequestedCapabilities,
+    grammars: Vec<MarketplaceGrammar>,
     attested: bool,
+}
+
+/// A tree-sitter grammar built into a release: where its source is and
+/// under which licence, as the package's `grammars/<name>.toml` records.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct MarketplaceGrammar {
+    name: String,
+    repository: String,
+    rev: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    license: Option<String>,
+}
+
+impl MarketplaceGrammar {
+    /// The grammar's name, as in `[grammars.<name>]`.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The git repository of its source.
+    pub fn repository(&self) -> &str {
+        &self.repository
+    }
+
+    /// The commit it was built from.
+    pub fn rev(&self) -> &str {
+        &self.rev
+    }
+
+    /// The subdirectory of the repository holding the grammar.
+    pub fn path(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
+
+    /// The licence of its source, an SPDX expression; `None` when the
+    /// package was not packed by the publish action or `plugin-pack`.
+    pub fn license(&self) -> Option<&str> {
+        self.license.as_deref()
+    }
 }
 
 impl MarketplaceVersion {
@@ -266,12 +308,21 @@ impl MarketplaceVersion {
                 .map(|request| FsRequest::new(request.root, request.access))
                 .collect(),
             raw.capabilities.editor,
-            if raw.capabilities.process {
-                vec![ProcessRule::any()]
-            } else {
-                Vec::new()
+            // `process_rules` came with API 0.3; `process` alone is an
+            // older index, or a plugin that asks for any process.
+            match raw.capabilities.process_rules {
+                Some(rules) if !rules.is_empty() => rules
+                    .into_iter()
+                    .map(|rule| ProcessRule::new(rule.command, rule.args))
+                    .collect(),
+                _ if raw.capabilities.process => vec![ProcessRule::any()],
+                _ => Vec::new(),
             },
-            Vec::new(),
+            raw.capabilities
+                .download
+                .into_iter()
+                .map(|rule| DownloadRule::new(rule.host, rule.path))
+                .collect(),
         );
         Some(Self {
             version,
@@ -282,6 +333,7 @@ impl MarketplaceVersion {
             published: raw.published,
             prerelease: raw.prerelease,
             capabilities,
+            grammars: raw.grammars,
             attested: raw.attested,
         })
     }
@@ -329,6 +381,11 @@ impl MarketplaceVersion {
     /// What the plugin asks for.
     pub fn capabilities(&self) -> &RequestedCapabilities {
         &self.capabilities
+    }
+
+    /// The grammars built into the package.
+    pub fn grammars(&self) -> &[MarketplaceGrammar] {
+        &self.grammars
     }
 
     /// Whether the asset has a build provenance attestation.
@@ -497,6 +554,8 @@ struct RawVersion {
     #[serde(default)]
     capabilities: RawCapabilities,
     #[serde(default)]
+    grammars: Vec<MarketplaceGrammar>,
+    #[serde(default)]
     attested: bool,
 }
 
@@ -507,7 +566,33 @@ struct RawCapabilities {
     #[serde(default)]
     process: bool,
     #[serde(default)]
+    process_rules: Option<Vec<RawProcessRule>>,
+    #[serde(default)]
+    download: Vec<RawDownloadRule>,
+    #[serde(default)]
     fs: Vec<RawFsRequest>,
+}
+
+#[derive(Deserialize)]
+struct RawProcessRule {
+    command: String,
+    #[serde(default = "any_args")]
+    args: Vec<String>,
+}
+
+fn any_args() -> Vec<String> {
+    vec!["**".to_owned()]
+}
+
+#[derive(Deserialize)]
+struct RawDownloadRule {
+    host: String,
+    #[serde(default = "any_path")]
+    path: String,
+}
+
+fn any_path() -> String {
+    "/**".to_owned()
 }
 
 #[derive(Deserialize)]
@@ -533,6 +618,15 @@ mod tests {
                 {"version": "1.1.0-beta.1", "api": "0.1", "url": "u", "sha256": "", "size": 1,
                  "prerelease": true},
                 {"version": "2.0.0", "api": "9.0", "url": "u", "sha256": "", "size": 1}
+                ,{"version": "0.9.0", "api": "0.3", "url": "u", "sha256": "", "size": 1,
+                 "capabilities": {"editor": "read", "process": true,
+                  "process_rules": [{"command": "rust-analyzer"},
+                                    {"command": "$data/bin/*", "args": ["--version"], "later": 1}],
+                  "download": [{"host": "github.com", "path": "/rust-lang/**"},
+                               {"host": "example.com"}]},
+                 "grammars": [{"name": "xml", "repository": "https://github.com/t/xml",
+                               "rev": "4b64dd3a03ec002258d6268d712fd93716d6ab57", "path": "xml",
+                               "license": "MIT", "toolchain": "wasi-sdk-35.0"}]}
              ]},
             {"id": "b", "name": "beta", "repo": "o/b", "stars": 9, "downloads": 5,
              "updated": "2026-06-01T00:00:00Z", "versions": []}
@@ -557,6 +651,40 @@ mod tests {
         assert_eq!(stable.sha256(), "ab");
         assert!(alpha.update_for(&Version::new(0, 9, 0)).is_some());
         assert!(alpha.update_for(&Version::new(1, 0, 0)).is_none());
+    }
+
+    #[test]
+    fn reads_rules_and_grammars() {
+        let index = MarketplaceIndex::parse(INDEX).unwrap();
+        let alpha = index.plugin("a").unwrap();
+        let version = alpha.version(&Version::new(0, 9, 0)).unwrap();
+        let capabilities = version.capabilities();
+        assert_eq!(
+            capabilities.process_rules(),
+            [
+                ProcessRule::new("rust-analyzer", vec!["**".into()]),
+                ProcessRule::new("$data/bin/*", vec!["--version".into()]),
+            ]
+        );
+        assert_eq!(
+            capabilities.download_rules(),
+            [
+                DownloadRule::new("github.com", "/rust-lang/**"),
+                DownloadRule::new("example.com", "/**"),
+            ]
+        );
+        let grammar = &version.grammars()[0];
+        assert_eq!(grammar.name(), "xml");
+        assert_eq!(grammar.repository(), "https://github.com/t/xml");
+        assert_eq!(grammar.rev(), "4b64dd3a03ec002258d6268d712fd93716d6ab57");
+        assert_eq!(grammar.path(), Some("xml"));
+        assert_eq!(grammar.license(), Some("MIT"));
+
+        // An index from before the rules: `process` alone is any process.
+        let old = alpha.version(&Version::new(1, 0, 0)).unwrap();
+        assert_eq!(old.capabilities().process_rules(), [ProcessRule::any()]);
+        assert!(old.capabilities().download_rules().is_empty());
+        assert!(old.grammars().is_empty());
     }
 
     #[test]

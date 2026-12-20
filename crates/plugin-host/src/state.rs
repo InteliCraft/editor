@@ -8,12 +8,21 @@
 //! [plugins.hello]
 //! enabled = false
 //!
-//! [plugins.lang-rust]
-//! process = "granted"   # or "denied"; absent until the user answers
+//! [[plugins.lang-rust.process]]
+//! command = "rust-analyzer"
+//! args = ["**"]
+//! grant = "granted"          # or "denied"; no entry until the user answers
+//!
+//! [[plugins.lang-rust.download]]
+//! host = "github.com"
+//! path = "/rust-lang/rust-analyzer/releases/**"
+//! grant = "granted"
 //! ```
 //!
 //! A plugin without an entry is enabled and has not been asked about
-//! `process`. The file is rewritten whole on every change.
+//! anything. Before per-rule grants the file held `process = "granted"`;
+//! that is read as the same answer to the rule `process = true` stands for
+//! (any command). The file is rewritten whole on every change.
 
 use std::{
     collections::BTreeMap,
@@ -22,10 +31,15 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::{
+    manifest::{DownloadRule, ProcessRule},
+    rules::CapabilityRule,
+};
+
 /// File name of the state file in the user's config directory.
 pub const STATE_FILE_NAME: &str = "plugin-state.toml";
 
-/// The user's answer to a plugin's request for the `process` capability.
+/// The user's answer to one rule a plugin asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PermissionGrant {
@@ -35,18 +49,87 @@ pub enum PermissionGrant {
     Denied,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct ProcessGrant {
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
+    grant: PermissionGrant,
+}
+
+impl ProcessGrant {
+    fn of(rule: &ProcessRule, grant: PermissionGrant) -> Self {
+        Self {
+            command: rule.command().to_owned(),
+            args: rule.args().to_vec(),
+            grant,
+        }
+    }
+
+    fn is(&self, rule: &ProcessRule) -> bool {
+        self.command == rule.command() && self.args == rule.args()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct DownloadGrant {
+    host: String,
+    path: String,
+    grant: PermissionGrant,
+}
+
+impl DownloadGrant {
+    fn is(&self, rule: &DownloadRule) -> bool {
+        self.host == rule.host() && self.path == rule.path()
+    }
+}
+
+/// `process` in a plugin's entry: the per-rule answers, or the single
+/// answer older versions saved.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum ProcessGrants {
+    Legacy(PermissionGrant),
+    Rules(Vec<ProcessGrant>),
+}
+
+impl Default for ProcessGrants {
+    fn default() -> Self {
+        Self::Rules(Vec::new())
+    }
+}
+
+impl ProcessGrants {
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Rules(rules) if rules.is_empty())
+    }
+
+    /// The per-rule form; the old single answer becomes the any-rule's.
+    fn rules_mut(&mut self) -> &mut Vec<ProcessGrant> {
+        if let Self::Legacy(grant) = *self {
+            *self = Self::Rules(vec![ProcessGrant::of(&ProcessRule::any(), grant)]);
+        }
+        match self {
+            Self::Rules(rules) => rules,
+            Self::Legacy(_) => unreachable!("converted above"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct PluginEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    process: Option<PermissionGrant>,
+    #[serde(default, skip_serializing_if = "ProcessGrants::is_empty")]
+    process: ProcessGrants,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    download: Vec<DownloadGrant>,
 }
 
 impl PluginEntry {
     fn is_empty(&self) -> bool {
-        self.enabled.is_none() && self.process.is_none()
+        self.enabled.is_none() && self.process.is_empty() && self.download.is_empty()
     }
 }
 
@@ -93,7 +176,13 @@ impl PluginStateFile {
                 Err(_) => None,
             })
             .unwrap_or_default();
-        Self { path, document }
+        let mut state = Self { path, document };
+        // The single `process` answer of older versions becomes the
+        // any-rule's; the file takes the new form on its next save.
+        for entry in state.document.plugins.values_mut() {
+            entry.process.rules_mut();
+        }
+        state
     }
 
     /// Whether the user left the plugin enabled; `true` when never asked.
@@ -112,24 +201,75 @@ impl PluginStateFile {
         });
     }
 
-    pub(crate) fn process_grant(&self, plugin_id: &str) -> Option<PermissionGrant> {
-        self.document
-            .plugins
-            .get(plugin_id)
-            .and_then(|entry| entry.process)
+    /// What the user answered about `rule` of the plugin, if asked.
+    pub(crate) fn rule_grant(
+        &self,
+        plugin_id: &str,
+        rule: &CapabilityRule,
+    ) -> Option<PermissionGrant> {
+        let entry = self.document.plugins.get(plugin_id)?;
+        match rule {
+            CapabilityRule::Process(rule) => match &entry.process {
+                ProcessGrants::Rules(grants) => grants
+                    .iter()
+                    .find(|grant| grant.is(rule))
+                    .map(|grant| grant.grant),
+                ProcessGrants::Legacy(grant) => rule.is_any().then_some(*grant),
+            },
+            CapabilityRule::Download(rule) => entry
+                .download
+                .iter()
+                .find(|grant| grant.is(rule))
+                .map(|grant| grant.grant),
+        }
     }
 
-    pub(crate) fn set_process_grant(&mut self, plugin_id: &str, grant: Option<PermissionGrant>) {
-        self.update(plugin_id, |entry| entry.process = grant);
+    /// Records the answer about `rule`; `None` forgets it, so the user is
+    /// asked again.
+    pub(crate) fn set_rule_grant(
+        &mut self,
+        plugin_id: &str,
+        rule: &CapabilityRule,
+        grant: Option<PermissionGrant>,
+    ) {
+        self.update(plugin_id, |entry| match rule {
+            CapabilityRule::Process(rule) => {
+                let grants = entry.process.rules_mut();
+                grants.retain(|existing| !existing.is(rule));
+                if let Some(grant) = grant {
+                    grants.push(ProcessGrant::of(rule, grant));
+                }
+            }
+            CapabilityRule::Download(rule) => {
+                entry.download.retain(|existing| !existing.is(rule));
+                if let Some(grant) = grant {
+                    entry.download.push(DownloadGrant {
+                        host: rule.host().to_owned(),
+                        path: rule.path().to_owned(),
+                        grant,
+                    });
+                }
+            }
+        });
     }
 
-    /// Every plugin whose `process` request was granted.
-    pub(crate) fn granted_process(&self) -> impl Iterator<Item = &str> {
-        self.document
-            .plugins
-            .iter()
-            .filter(|(_, entry)| entry.process == Some(PermissionGrant::Granted))
-            .map(|(id, _)| id.as_str())
+    /// Forgets the answers about rules the plugin no longer asks for.
+    pub(crate) fn keep_rule_grants(&mut self, plugin_id: &str, rules: &[CapabilityRule]) {
+        if !self.document.plugins.contains_key(plugin_id) {
+            return;
+        }
+        self.update(plugin_id, |entry| {
+            entry.process.rules_mut().retain(|grant| {
+                rules
+                    .iter()
+                    .any(|rule| matches!(rule, CapabilityRule::Process(rule) if grant.is(rule)))
+            });
+            entry.download.retain(|grant| {
+                rules
+                    .iter()
+                    .any(|rule| matches!(rule, CapabilityRule::Download(rule) if grant.is(rule)))
+            });
+        });
     }
 
     /// Drops everything recorded about a plugin (on uninstall).
@@ -198,27 +338,95 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> 
 mod tests {
     use super::*;
 
+    fn process(command: &str) -> CapabilityRule {
+        CapabilityRule::Process(ProcessRule::new(command, vec!["**".into()]))
+    }
+
     #[test]
     fn defaults_round_trip_and_empty_entries_vanish() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(STATE_FILE_NAME);
         let mut state = PluginStateFile::open(Some(path.clone()));
+        let download = CapabilityRule::Download(DownloadRule::new("github.com", "/a/**"));
         assert!(state.is_enabled("a"));
-        assert_eq!(state.process_grant("a"), None);
+        assert_eq!(state.rule_grant("a", &process("git")), None);
 
         state.set_enabled("a", false);
-        state.set_process_grant("b", Some(PermissionGrant::Denied));
-        state.set_process_grant("c", Some(PermissionGrant::Granted));
+        state.set_rule_grant("b", &process("git"), Some(PermissionGrant::Denied));
+        state.set_rule_grant("c", &process("git"), Some(PermissionGrant::Granted));
+        state.set_rule_grant("c", &download, Some(PermissionGrant::Denied));
         state.set_index_url(Some("http://example.test/index.json".into()));
 
-        let reopened = PluginStateFile::open(Some(path.clone()));
+        let mut reopened = PluginStateFile::open(Some(path.clone()));
         assert!(!reopened.is_enabled("a"));
-        assert_eq!(reopened.process_grant("b"), Some(PermissionGrant::Denied));
-        assert_eq!(reopened.granted_process().collect::<Vec<_>>(), ["c"]);
+        assert_eq!(
+            reopened.rule_grant("b", &process("git")),
+            Some(PermissionGrant::Denied)
+        );
+        assert_eq!(
+            reopened.rule_grant("c", &process("git")),
+            Some(PermissionGrant::Granted)
+        );
+        assert_eq!(
+            reopened.rule_grant("c", &download),
+            Some(PermissionGrant::Denied)
+        );
+        // Another rule of the same plugin was never answered.
+        assert_eq!(reopened.rule_grant("c", &process("cargo")), None);
         assert_eq!(reopened.index_url(), Some("http://example.test/index.json"));
 
+        // Rules the plugin dropped are forgotten.
+        reopened.keep_rule_grants("c", std::slice::from_ref(&download));
+        assert_eq!(reopened.rule_grant("c", &process("git")), None);
+        assert_eq!(
+            reopened.rule_grant("c", &download),
+            Some(PermissionGrant::Denied)
+        );
+
         state.set_enabled("a", true);
+        state.set_rule_grant("b", &process("git"), None);
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("[plugins.a]"), "{text}");
+        assert!(!text.contains("plugins.b"), "{text}");
+    }
+
+    #[test]
+    fn the_old_process_answer_becomes_the_any_rule() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(STATE_FILE_NAME);
+        std::fs::write(
+            &path,
+            "[plugins.old]\nprocess = \"granted\"\n\n[plugins.refused]\nenabled = false\nprocess = \"denied\"\n",
+        )
+        .unwrap();
+        let mut state = PluginStateFile::open(Some(path.clone()));
+        let any = CapabilityRule::Process(ProcessRule::any());
+        assert_eq!(
+            state.rule_grant("old", &any),
+            Some(PermissionGrant::Granted)
+        );
+        assert_eq!(
+            state.rule_grant("refused", &any),
+            Some(PermissionGrant::Denied)
+        );
+        assert!(!state.is_enabled("refused"));
+        // A narrower rule was never answered.
+        assert_eq!(state.rule_grant("old", &process("git")), None);
+
+        // The next save writes the per-rule form.
+        state.set_rule_grant("old", &process("git"), Some(PermissionGrant::Granted));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[[plugins.old.process]]"), "{text}");
+        assert!(text.contains("[[plugins.refused.process]]"), "{text}");
+        assert!(!text.contains("process = \"granted\""), "{text}");
+        let reopened = PluginStateFile::open(Some(path));
+        assert_eq!(
+            reopened.rule_grant("old", &any),
+            Some(PermissionGrant::Granted)
+        );
+        assert_eq!(
+            reopened.rule_grant("refused", &any),
+            Some(PermissionGrant::Denied)
+        );
     }
 }

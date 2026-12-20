@@ -167,7 +167,6 @@ pub fn is_wasm_grammar(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
 
     use gpui_kit::HighlightStyle;
     use gpui_kit::base::input::{HighlightStyleResolver, Rope};
@@ -197,15 +196,16 @@ mod tests {
         }
     }
 
-    /// The sample `lang-xml` plugin's grammar package.
-    fn grammar_dir() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/lang-xml/grammar")
-    }
-
     #[test]
     fn a_wasm_grammar_highlights_and_unregisters() {
-        let wasm = std::fs::read(grammar_dir().join("tree-sitter-xml.wasm")).unwrap();
-        let highlights = std::fs::read_to_string(grammar_dir().join("highlights.scm")).unwrap();
+        // The grammar the sample `lang-xml` plugin declares, built from
+        // source on first use (see `plugin_pack::testing`).
+        let Some(wasm) = plugin_pack::testing::xml_grammar_wasm() else {
+            return;
+        };
+        let highlights =
+            std::fs::read_to_string(plugin_pack::testing::xml_queries().join("highlights.scm"))
+                .unwrap();
         // A distinct name, so tests running in parallel do not share it.
         let name = "xml-wasm-test";
         register_wasm_grammar(name, "xml", &wasm, &highlights).unwrap();

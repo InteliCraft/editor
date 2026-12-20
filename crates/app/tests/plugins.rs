@@ -1,13 +1,15 @@
 //! End-to-end tests of the real sample plugin packages in the composed
-//! application: the `lang-xml` grammar highlighting an editor tab, and
+//! application: `lang-xml` packed as `cargo xtask plugin-pack` packs it,
+//! installed from that zip and highlighting an editor tab, and
 //! `hello-toolwindow` installed from a marketplace through Settings ›
 //! Plugins.
 //!
-//! The sample plugins are built for `wasm32-wasip2` on first use (`cargo
-//! build --release --target wasm32-wasip2 --manifest-path
+//! The sample components are built for `wasm32-wasip2` on first use
+//! (`cargo build --release --target wasm32-wasip2 --manifest-path
 //! plugins/Cargo.toml`, as `cargo xtask install-plugins` does). When that
 //! target is not installed the tests print how to install it and pass
-//! without running.
+//! without running. The grammar `lang-xml` declares is built from source
+//! on first use and cached in `.cache/` (see `plugin_pack::testing`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -77,30 +79,16 @@ fn built_components() -> Option<&'static Path> {
         .as_deref()
 }
 
-/// The files of the sample package `name`, as `cargo xtask
-/// install-plugins` lays them out: its `plugin.toml`, its component as
-/// `plugin.wasm`, and the files of its `grammar` directory.
+/// The files of the sample package `name`, as `cargo xtask plugin-pack`
+/// packs them: its `plugin.toml`, its component as `plugin.wasm`, and the
+/// files its manifest declares.
 fn package_files(name: &str, components: &Path) -> Vec<(String, Vec<u8>)> {
-    let source = plugins_workspace().join(name);
-    let mut files = vec![
-        (
-            "plugin.toml".to_owned(),
-            std::fs::read(source.join("plugin.toml")).unwrap(),
-        ),
-        (
-            "plugin.wasm".to_owned(),
-            std::fs::read(components.join(format!("{}.wasm", name.replace('-', "_")))).unwrap(),
-        ),
-    ];
-    let grammar = source.join("grammar");
-    if grammar.is_dir() {
-        for entry in std::fs::read_dir(grammar).unwrap() {
-            let path = entry.unwrap().path();
-            let file = path.file_name().unwrap().to_string_lossy();
-            files.push((format!("grammar/{file}"), std::fs::read(&path).unwrap()));
-        }
-    }
-    files
+    let component = components.join(format!("{}.wasm", name.replace('-', "_")));
+    plugin_pack::testing::sample_package(name, Some(&component), &[])
+        .expect("the package has no grammar to build")
+        .files()
+        .map(|(name, path)| (name.to_owned(), std::fs::read(path).unwrap()))
+        .collect()
 }
 
 struct Fixture {
@@ -197,31 +185,29 @@ async fn wait_until(
 }
 
 #[gpui_kit::test]
-async fn the_lang_xml_plugin_highlights_an_xml_file(cx: &mut TestAppContext) {
-    let Some(components) = built_components() else {
+async fn the_packed_lang_xml_plugin_highlights_an_xml_file(cx: &mut TestAppContext) {
+    // The zip `cargo xtask plugin-pack plugins/lang-xml` writes: a manifest
+    // without code, its queries, and the grammar built from its repository.
+    let Some(package) = plugin_pack::testing::sample_package("lang-xml", None, &[]) else {
         return;
     };
     let fixture = fixture();
-    let package = fixture.state.join("plugins/lang-xml");
-    for (name, bytes) in package_files("lang-xml", components) {
-        let path = package.join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, bytes).unwrap();
-    }
-    // Installed but disabled, so the file opens before the grammar exists.
-    std::fs::write(
-        fixture.state.join("plugin-state.toml"),
-        "[plugins.lang-xml]\nenabled = false\n",
-    )
-    .unwrap();
+    let zip = package.write_zip(&fixture.state.join("downloads")).unwrap();
+    // An empty registry, served locally: the install is from disk.
+    let server = FixtureServer::start();
+    server.serve("/index.json", index_json(&[]), None);
     let options = AppOptions::in_memory()
         .with_storage(Storage::Dir(fixture.state.clone()))
-        .with_plugins(plugin_config(&fixture));
+        .with_plugins(plugin_config(&fixture))
+        .with_marketplace(
+            MarketplaceConfig::new()
+                .with_index_url(server.url("/index.json"))
+                .with_proxy(ProxySetting::Direct),
+        );
     let manager = start(cx, options);
     let (window, workspace) = open(cx, &fixture.root).await;
 
-    // The file is open before the plugin runs, as a restored session's
-    // tabs are when plugins load after the first window.
+    // The file is open before the plugin is installed.
     let path = fixture.root.join("res/layout.xml");
     let tab = win(cx, window, |window, cx| {
         intelicraft::open_file(&workspace, &path, window, cx)
@@ -230,12 +216,19 @@ async fn the_lang_xml_plugin_highlights_an_xml_file(cx: &mut TestAppContext) {
     let editor = cx.read(|cx| tab.read(cx).editor().clone());
     assert!(!editor::is_wasm_grammar("xml"));
     assert!(cx.read(|cx| editor.read(cx).highlight_captures().is_empty()));
-    manager
-        .update(cx, |manager, cx| manager.enable("lang-xml", cx))
-        .unwrap();
 
-    // The plugin registers its grammar; the application compiles it,
-    // creates the language for `*.xml`, and the open tab takes it.
+    // Install Plugin from Disk…: unpacked, loaded and enabled at once.
+    let marketplace = cx.read(|cx| {
+        Intelicraft::plugins(cx)
+            .unwrap()
+            .marketplace()
+            .cloned()
+            .expect("the marketplace")
+    });
+    marketplace.update(cx, |marketplace, cx| marketplace.install_from_disk(zip, cx));
+
+    // The manifest declares the language on the packed grammar; the
+    // application compiles it, and the open tab takes it.
     wait_until(cx, &manager, window, "the XML grammar", |_, cx| {
         editor::is_wasm_grammar("xml")
             && LanguageRegistry::try_global(cx)
@@ -273,8 +266,8 @@ async fn the_lang_xml_plugin_highlights_an_xml_file(cx: &mut TestAppContext) {
         assert_eq!(language, Some(LanguageId::new("xml")));
     });
 
-    // The queries its component registered: the outline that fills
-    // Structure, and the fold regions.
+    // The queries of its `languages/xml` directory: the outline that
+    // fills Structure.
     let outline: Vec<String> = cx.read(|cx| {
         let symbols = editor.read(cx).outline_symbols(cx).unwrap_or_default();
         let children = symbols.first().and_then(|root| root.children.clone());
@@ -488,17 +481,16 @@ async fn plugins_without_code_add_languages_themes_and_schemes(cx: &mut TestAppC
         &plugins.join("theme-dusk"),
     );
     let xmlish = plugins.join("lang-xmlish");
-    let grammar = plugins_workspace().join("lang-xml/grammar");
+    let Some(grammar) = plugin_pack::testing::xml_grammar() else {
+        return;
+    };
+    let queries = plugin_pack::testing::xml_queries();
     std::fs::create_dir_all(xmlish.join("grammars")).unwrap();
     std::fs::create_dir_all(xmlish.join("queries")).unwrap();
     std::fs::write(xmlish.join("plugin.toml"), XMLISH_MANIFEST).unwrap();
-    std::fs::copy(
-        grammar.join("tree-sitter-xml.wasm"),
-        xmlish.join("grammars/xml.wasm"),
-    )
-    .unwrap();
+    std::fs::copy(grammar.wasm(), xmlish.join("grammars/xml.wasm")).unwrap();
     for query in ["highlights.scm", "outline.scm"] {
-        std::fs::copy(grammar.join(query), xmlish.join("queries").join(query)).unwrap();
+        std::fs::copy(queries.join(query), xmlish.join("queries").join(query)).unwrap();
     }
     let source = "<layout>\n  <button text=\"OK\"/>\n</layout>\n";
     std::fs::write(fixture.root.join("res/main.xmlish"), source).unwrap();
@@ -619,4 +611,87 @@ async fn plugins_without_code_add_languages_themes_and_schemes(cx: &mut TestAppC
         editor.read(cx).highlight_captures().is_empty()
     })
     .await;
+}
+
+/// A plugin without code declaring the language `shared-lang` on the
+/// bundled JSON grammar, under its own name.
+fn shared_language_plugin(plugins: &Path, id: &str, name: &str) {
+    let package = plugins.join(id);
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(
+        package.join("plugin.toml"),
+        format!(
+            "id = \"{id}\"\nname = \"{name}\"\nversion = \"0.1.0\"\napi = \"0.3\"\n\n\
+             [[languages]]\nid = \"shared-lang\"\nname = \"{name}\"\ngrammar = \"json\"\n\
+             files = [\"*.shared\"]\n"
+        ),
+    )
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn the_first_plugin_keeps_a_language_two_plugins_declare(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let plugins = fixture.state.join("plugins");
+    shared_language_plugin(&plugins, "shared-first", "First");
+    shared_language_plugin(&plugins, "shared-second", "Second");
+    std::fs::write(
+        fixture.state.join("plugin-state.toml"),
+        "[plugins.shared-second]\nenabled = false\n",
+    )
+    .unwrap();
+    let options = AppOptions::in_memory()
+        .with_storage(Storage::Dir(fixture.state.clone()))
+        .with_plugins(plugin_config(&fixture));
+    let manager = start(cx, options);
+    let (window, _workspace) = open(cx, &fixture.root).await;
+    wait_until(cx, &manager, window, "the first plugin", |_, cx| {
+        manager
+            .read(cx)
+            .plugin("shared-first")
+            .is_some_and(|plugin| *plugin.status() == PluginStatus::Active)
+    })
+    .await;
+    let language_name = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            LanguageRegistry::try_global(cx)
+                .and_then(|registry| registry.get(&LanguageId::new("shared-lang")))
+                .map(|language| language.name().to_string())
+        })
+    };
+    assert_eq!(language_name(cx).as_deref(), Some("First"));
+
+    // The second plugin fails with a message naming the first, and the
+    // language stays the first one's.
+    let error = manager
+        .update(cx, |manager, cx| manager.enable("shared-second", cx))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("`shared-lang` is already provided by the plugin `shared-first`"),
+        "{error}"
+    );
+    cx.read(|cx| {
+        let status = manager
+            .read(cx)
+            .plugin("shared-second")
+            .unwrap()
+            .status()
+            .clone();
+        assert!(
+            matches!(&status, PluginStatus::Failed(reason) if reason.contains("shared-first")),
+            "{status:?}"
+        );
+    });
+    assert_eq!(language_name(cx).as_deref(), Some("First"));
+
+    // Once the first is gone the id is free again.
+    manager
+        .update(cx, |manager, cx| manager.disable("shared-first", cx))
+        .unwrap();
+    assert_eq!(language_name(cx), None);
+    manager
+        .update(cx, |manager, cx| manager.enable("shared-second", cx))
+        .unwrap();
+    assert_eq!(language_name(cx).as_deref(), Some("Second"));
 }

@@ -66,9 +66,9 @@ impl LspServer {
 /// `highlights.scm`. The editor highlights files of the language with it.
 ///
 /// ```ignore
-/// Grammar::new("xml", "grammar/tree-sitter-xml.wasm")
+/// Grammar::new("xml", "grammars/xml.wasm")
 ///     .file_glob("*.xml")
-///     .highlights("grammar/highlights.scm")
+///     .highlights("queries/highlights.scm")
 ///     .register()?;
 /// ```
 #[derive(Clone, Debug)]

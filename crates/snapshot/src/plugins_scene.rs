@@ -67,10 +67,11 @@ fn index() -> MarketplaceIndex {
 
 /// A scratch plugins directory with `hello-toolwindow` 0.1.0 (an update is
 /// in the index) and `todo-highlighter` 1.4.2 (disabled).
-fn installed_plugins() -> (PathBuf, PathBuf) {
+fn installed_plugins(with_rules: bool) -> (PathBuf, PathBuf) {
     let base = std::env::temp_dir().join(format!(
-        "intelicraft-snapshot-plugins-{}",
-        std::process::id()
+        "intelicraft-snapshot-plugins-{}{}",
+        std::process::id(),
+        if with_rules { "-rules" } else { "" }
     ));
     let plugins = base.join("plugins");
     for (id, name, version) in [
@@ -88,13 +89,84 @@ fn installed_plugins() -> (PathBuf, PathBuf) {
         let _ = std::fs::write(dir.join("plugin.wasm"), b"");
     }
     let state = base.join("plugin-state.toml");
-    let _ = std::fs::write(&state, "[plugins.todo-highlighter]\nenabled = false\n");
+    let mut decisions = "[plugins.todo-highlighter]\nenabled = false\n".to_owned();
+    if with_rules {
+        let dir = plugins.join(RULED_ID);
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("plugin.toml"), RULED_MANIFEST);
+        let _ = std::fs::write(dir.join("plugin.wasm"), b"");
+        decisions.push_str(RULED_STATE);
+    }
+    let _ = std::fs::write(&state, decisions);
     (plugins, state)
 }
 
+/// An installed plugin with process and download rules, for the
+/// `plugin-permissions` scene.
+const RULED_ID: &str = "rust-analyzer-bridge";
+
+const RULED_MANIFEST: &str = r#"id = "rust-analyzer-bridge"
+name = "Rust Analyzer Bridge"
+version = "2.1.0"
+description = "rust-analyzer for Rust files."
+component = "plugin.wasm"
+api = "0.3"
+
+[[capabilities.process]]
+command = "rust-analyzer"
+args = ["--version"]
+
+[[capabilities.process]]
+command = "cargo"
+args = ["metadata", "**"]
+
+[[capabilities.process]]
+command = "$data/rust-analyzer/*"
+
+[[capabilities.download]]
+host = "github.com"
+path = "/rust-lang/rust-analyzer/releases/**"
+
+[[capabilities.download]]
+host = "release-assets.githubusercontent.com"
+path = "/github-production-release-asset/**"
+"#;
+
+/// The user's answers: one program refused, one download not answered.
+const RULED_STATE: &str = r#"
+[[plugins.rust-analyzer-bridge.process]]
+command = "rust-analyzer"
+args = ["--version"]
+grant = "granted"
+
+[[plugins.rust-analyzer-bridge.process]]
+command = "cargo"
+args = ["metadata", "**"]
+grant = "denied"
+
+[[plugins.rust-analyzer-bridge.process]]
+command = "$data/rust-analyzer/*"
+args = ["**"]
+grant = "granted"
+
+[[plugins.rust-analyzer-bridge.download]]
+host = "github.com"
+path = "/rust-lang/rust-analyzer/releases/**"
+grant = "granted"
+"#;
+
 fn dialog(selected: Option<&str>, window: &mut Window, cx: &mut App) -> Entity<SettingsDialog> {
+    dialog_over(selected, false, window, cx)
+}
+
+fn dialog_over(
+    selected: Option<&str>,
+    with_rules: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<SettingsDialog> {
     settings::init_with_path(None, cx);
-    let (plugins_dir, state) = installed_plugins();
+    let (plugins_dir, state) = installed_plugins(with_rules);
     let config = PluginHostConfig::new()
         .with_plugins_dir(plugins_dir)
         .with_state_file(state);
@@ -137,4 +209,14 @@ pub fn build_installed(window: &mut Window, cx: &mut App) -> AnyView {
 /// its newest release.
 pub fn build_detail(window: &mut Window, cx: &mut App) -> AnyView {
     dialog(Some("rust-analyzer-bridge"), window, cx).into()
+}
+
+/// An installed plugin's Permissions tab: a check box per process and
+/// download rule, one refused and one not answered yet.
+pub fn build_permissions(window: &mut Window, cx: &mut App) -> AnyView {
+    let dialog = dialog_over(Some(RULED_ID), true, window, cx);
+    if let Some(page) = dialog.read(cx).plugins_page().cloned() {
+        page.update(cx, |page, cx| page.show_permissions(cx));
+    }
+    dialog.into()
 }

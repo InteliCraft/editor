@@ -35,18 +35,18 @@ what it stands for.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Look and shell | 14 | 3 | 0 | 2 | 82% |
 | Editor | 12 | 0 | 0 | 10 | 55% |
-| Code insight | 12 | 0 | 0 | 5 | 71% |
+| Code insight | 14 | 0 | 0 | 3 | 82% |
 | Navigation | 13 | 0 | 0 | 2 | 87% |
 | Refactoring | 7 | 0 | 0 | 3 | 70% |
 | Project | 3 | 1 | 0 | 1 | 70% |
 | Version control | 12 | 0 | 0 | 5 | 71% |
 | Run and debug | 12 | 0 | 0 | 2 | 86% |
 | Languages | 9 | 0 | 0 | 6 | 60% |
-| Settings | 8 | 0 | 4 | 5 | 47% |
-| Plugins | 11 | 0 | 0 | 8 | 58% |
+| Settings | 11 | 0 | 4 | 2 | 65% |
+| Plugins | 19 | 0 | 0 | 0 | 100% |
 | Marketplace | 4 | 0 | 0 | 5 | 44% |
 | Distribution | 2 | 0 | 0 | 6 | 25% |
-| **All** | 119 | 4 | 4 | 60 | 65% |
+| **All** | 132 | 4 | 4 | 47 | 72% |
 <!-- progress:end -->
 
 The map and table come from [`docs/progress.toml`](docs/progress.toml), a
@@ -58,10 +58,13 @@ cargo xtask progress
 
 CI runs `cargo xtask progress --check` and fails when the map is stale.
 
-**Next:** milestone 5 makes plugins richer: grammars built in CI, themes,
-colour schemes and keymaps as plugins without code, language servers
-downloaded by the host, and an editable Settings › Keymap. Milestone 6 adds a
-marketplace server for ratings and download counts.
+**Latest:** milestone 5 made plugins richer: grammars built in CI from a
+repository and commit, themes, colour schemes, languages and keymaps as
+plugins without code, downloads made by the host (language servers),
+per-command process permissions, and an editable Settings › Keymap.
+
+**Next:** milestone 6 adds a marketplace server for ratings and download
+counts.
 
 ## Documentation
 

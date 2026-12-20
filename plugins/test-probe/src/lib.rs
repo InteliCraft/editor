@@ -5,6 +5,7 @@
 use plugin_sdk::{
     Plugin, PluginContext,
     actions::Action,
+    downloads::{self, ArchiveKind, Download},
     events::{self, EditorEvent, EditorEventKind},
     menus::{self, Menu, MenuAnchor, MenuPlacement},
     notifications::Notification,
@@ -12,6 +13,25 @@ use plugin_sdk::{
 
 struct Probe {
     project_root: Option<String>,
+    /// Language servers registered by `probe.lsp`, for unique ids.
+    lsp_servers: u32,
+}
+
+/// The download the `download-*` settings describe.
+fn configured_download() -> Download {
+    let setting = |key: &str| plugin_sdk::settings::get_string(key).unwrap_or_default();
+    let mut download = Download::new(setting("download-url"), setting("download-dest"))
+        .unpack(match setting("download-unpack").as_str() {
+            "gzip" => ArchiveKind::Gzip,
+            "tar-gzip" => ArchiveKind::TarGzip,
+            "zip" => ArchiveKind::Zip,
+            _ => ArchiveKind::None,
+        })
+        .title("Downloading the probe file");
+    if let Some(hash) = plugin_sdk::settings::get_string("download-sha256") {
+        download = download.sha256(hash);
+    }
+    download
 }
 
 fn report(probe: &str, outcome: impl Into<String>) {
@@ -59,6 +79,13 @@ impl Plugin for Probe {
             ("probe.schema", "Probe: Read Schema Settings"),
             ("probe.queries", "Probe: Register Queries"),
             ("probe.schema-bad", "Probe: Write a Bad Schema Setting"),
+            ("probe.spawn", "Probe: Spawn the Configured Process"),
+            ("probe.download", "Probe: Start the Configured Download"),
+            (
+                "probe.download-cancel",
+                "Probe: Start and Cancel a Download",
+            ),
+            ("probe.lsp", "Probe: Register a Language Server"),
         ] {
             Action::new(id, text).register()?;
         }
@@ -69,7 +96,10 @@ impl Plugin for Probe {
             .find(|root| root.kind == plugin_sdk::FsRootKind::Project)
             .map(|root| root.host_path.clone());
         println!("probe activated");
-        Ok(Self { project_root })
+        Ok(Self {
+            project_root,
+            lsp_servers: 0,
+        })
     }
 
     fn on_action(&mut self, id: &str) {
@@ -258,6 +288,40 @@ impl Plugin for Probe {
                     .join(" | "),
                 )
             }
+            // The `spawn` setting: the command, then one argument per line.
+            "probe.spawn" => {
+                let lines = plugin_sdk::settings::get_string("spawn").unwrap_or_default();
+                let mut parts = lines.lines();
+                let command = parts.next().unwrap_or_default();
+                let args: Vec<&str> = parts.collect();
+                report(
+                    id,
+                    describe(plugin_sdk::process::run(command, &args), |output| {
+                        String::from_utf8_lossy(&output.stdout).into_owned()
+                    }),
+                );
+            }
+            "probe.download" => report(
+                id,
+                describe(configured_download().start(), |_| "started".to_owned()),
+            ),
+            "probe.download-cancel" => report(
+                id,
+                describe(configured_download().start(), |download| {
+                    downloads::cancel(download);
+                    "cancelled".to_owned()
+                }),
+            ),
+            "probe.lsp" => {
+                self.lsp_servers += 1;
+                let command = plugin_sdk::settings::get_string("lsp-command").unwrap_or_default();
+                let server = plugin_sdk::language::LspServer::new(
+                    format!("probe-server-{}", self.lsp_servers),
+                    "probe",
+                    command,
+                );
+                report(id, describe(server.register(), |()| String::new()));
+            }
             "probe.schema-bad" => report(
                 id,
                 describe(plugin_sdk::settings::set("limit", "99"), |()| String::new()),
@@ -276,6 +340,16 @@ impl Plugin for Probe {
             }
         };
         report("event", line);
+    }
+
+    fn on_download_finished(&mut self, _id: u64, outcome: Result<&str, &str>) {
+        report(
+            "download-finished",
+            match outcome {
+                Ok(path) => format!("ok: {path}"),
+                Err(error) => format!("error: {error}"),
+            },
+        );
     }
 
     fn on_settings_changed(&mut self, key: &str, value: Option<&str>) {

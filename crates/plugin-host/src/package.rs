@@ -316,7 +316,7 @@ fn copy_tree(source: &Path, target: &Path, depth: usize) -> Result<(), InstallEr
 
 /// The path an archive entry may be written to, relative to the package:
 /// only normal components, no root, no `..`, no drive prefix.
-fn safe_relative_path(name: &str) -> Option<PathBuf> {
+pub(crate) fn safe_relative_path(name: &str) -> Option<PathBuf> {
     if name.contains('\\') || name.contains('\0') {
         return None;
     }

@@ -14,11 +14,15 @@ serde.workspace = true
 serde_json.workspace = true
 async-channel = "2"
 dirs = "6"
+# Unpacking what plugins have the host download (`.gz`, `.tar.gz`); both are
+# in the tree already.
+flate2 = "1"
 indexmap = "2"
 log = "0.4"
 semver = "1"
 sha2 = "0.10"
 tiny_http = { version = "0.12", optional = true }
+tar = { version = "0.4", default-features = false }
 tokio = { version = "1", default-features = false }
 toml = "1"
 # Marketplace downloads: the client and features the terminal's build script
@@ -41,6 +45,8 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 test-support = ["dep:tiny_http"]
 
 [dev-dependencies]
+# Lays out the sample plugins, building the grammars they declare.
+plugin-pack = { path = "../plugin-pack" }
 plugin-host = { path = ".", features = ["test-support"] }
 gpui-kit = { workspace = true, features = ["test-support"] }
 futures = "0.3"

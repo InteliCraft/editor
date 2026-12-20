@@ -4,25 +4,27 @@
 //!
 //! Grammar names are registry-wide, so each test uses its own.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use editor::{FileEditor, LanguageQuerySources};
 use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext};
 use lang_api::{LanguageConfig, LanguageRegistry};
 use regex::Regex;
 
-fn grammar_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/lang-xml/grammar")
-}
-
+/// A query file of the sample `lang-xml` plugin.
 fn read(name: &str) -> String {
-    std::fs::read_to_string(grammar_dir().join(name)).unwrap()
+    std::fs::read_to_string(plugin_pack::testing::xml_queries().join(name)).unwrap()
 }
 
 /// Registers the sample XML grammar and its queries as `name`, for files
-/// with the extension `name`.
-fn register_xml(name: &str, cx: &mut TestAppContext) {
-    let wasm = std::fs::read(grammar_dir().join("tree-sitter-xml.wasm")).unwrap();
+/// with the extension `name`. The grammar is the one `lang-xml` declares,
+/// built from source on first use; `false` when it cannot be built here
+/// (see `plugin_pack::testing`), and the test passes without running.
+#[must_use]
+fn register_xml(name: &str, cx: &mut TestAppContext) -> bool {
+    let Some(wasm) = plugin_pack::testing::xml_grammar_wasm() else {
+        return false;
+    };
     editor::register_wasm_grammar(name, "xml", &wasm, &read("highlights.scm")).unwrap();
     editor::register_language_queries(
         name,
@@ -45,6 +47,7 @@ fn register_xml(name: &str, cx: &mut TestAppContext) {
         editor::apply_language_editing(&language, cx);
         LanguageRegistry::global_mut(cx).register(language);
     });
+    true
 }
 
 fn setup(cx: &mut TestAppContext) {
@@ -100,7 +103,9 @@ const POM: &str =
 #[gpui_kit::test]
 fn outline_brackets_and_folds_come_from_the_queries(cx: &mut TestAppContext) {
     setup(cx);
-    register_xml("xml-outline", cx);
+    if !register_xml("xml-outline", cx) {
+        return;
+    }
     let caret = POM.find("<plugin").unwrap();
     let (editor, cx) = open(cx, "pom.xml-outline", POM, caret);
 
@@ -159,7 +164,9 @@ fn outline_brackets_and_folds_come_from_the_queries(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn enter_indents_by_the_indents_query(cx: &mut TestAppContext) {
     setup(cx);
-    register_xml("xml-indent", cx);
+    if !register_xml("xml-indent", cx) {
+        return;
+    }
     let text = "<a>\n  <b></b>\n</a>\n";
     let caret = text.find("</b>").unwrap();
     let (editor, cx) = open(cx, "doc.xml-indent", text, caret);
@@ -180,7 +187,9 @@ fn enter_indents_by_the_indents_query(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn comment_line_uses_the_declared_block_comment(cx: &mut TestAppContext) {
     setup(cx);
-    register_xml("xml-comment", cx);
+    if !register_xml("xml-comment", cx) {
+        return;
+    }
     let text = "<a>\n  <b/>\n</a>\n";
     let (editor, cx) = open(cx, "doc.xml-comment", text, text.find("<b").unwrap());
     cx.simulate_keystrokes("ctrl-/");
@@ -191,7 +200,9 @@ fn comment_line_uses_the_declared_block_comment(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_first_line_picks_the_language_of_an_unclaimed_file(cx: &mut TestAppContext) {
     setup(cx);
-    register_xml("xml-first-line", cx);
+    if !register_xml("xml-first-line", cx) {
+        return;
+    }
     let text = "<?xml version=\"1.0\"?>\n<root/>\n";
     let (editor, cx) = open(cx, "no-extension", text, 0);
     let (language, captures) = editor.read_with(cx, |editor, _| {
@@ -244,7 +255,9 @@ fn a_language_on_a_bundled_grammar_highlights_with_it(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn injections_highlight_an_embedded_language(cx: &mut TestAppContext) {
     setup(cx);
-    register_xml("xml-inject", cx);
+    if !register_xml("xml-inject", cx) {
+        return;
+    }
     // The text of `<data>` elements is JSON.
     editor::register_language_queries(
         "xml-inject",
@@ -272,7 +285,9 @@ fn injections_highlight_an_embedded_language(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn declared_brackets_close_automatically(cx: &mut TestAppContext) {
     setup(cx);
-    register_xml("xml-brackets", cx);
+    if !register_xml("xml-brackets", cx) {
+        return;
+    }
     let text = "<a>\n\n</a>\n";
     let caret = "<a>\n".len();
     let (editor, cx) = open(cx, "doc.xml-brackets", text, caret);
@@ -286,7 +301,9 @@ fn declared_brackets_close_automatically(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn enter_after_a_closed_element_keeps_the_indent(cx: &mut TestAppContext) {
     setup(cx);
-    register_xml("xml-indent-keep", cx);
+    if !register_xml("xml-indent-keep", cx) {
+        return;
+    }
     let text = "<a>\n  <b></b>\n</a>\n";
     let caret = text.find("</b>").unwrap() + "</b>".len();
     let (editor, cx) = open(cx, "doc.xml-indent-keep", text, caret);

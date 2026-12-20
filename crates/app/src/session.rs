@@ -19,7 +19,7 @@ use ij_assets::icons;
 use ij_theme::ActiveIjTheme as _;
 use lang_api::{Capability, ServiceRegistry, SharedLanguageService};
 use lang_lsp::{LspManagerEvent, LspServerManager, ServerKey};
-use plugin_host::{Notification, NotificationKind};
+use plugin_host::{Notification, NotificationKind, PluginDownload, PluginEvent};
 use project::{Project, ProjectView, ProjectViewEvent, VfsEvent};
 use run::RunController;
 use terminal::{TerminalOptions, TerminalToolWindow, TerminalToolWindowEvent};
@@ -277,6 +277,14 @@ impl ProjectSession {
             }));
         }
 
+        if let Some(plugins) = Intelicraft::plugins(cx) {
+            subscriptions.push(cx.subscribe(plugins.manager(), |this, _, event, cx| {
+                if let PluginEvent::DownloadsChanged { .. } = event {
+                    this.sync_progress(cx);
+                }
+            }));
+        }
+
         let mut this = Self {
             workspace: workspace.downgrade(),
             project,
@@ -377,6 +385,12 @@ impl ProjectSession {
     /// The run configurations and runs of this window.
     pub fn run_controller(&self) -> &Entity<RunController> {
         &self.runs
+    }
+
+    /// What the status bar's progress slot says: the first background
+    /// operation and how many more, or nothing when all is quiet.
+    pub fn progress_text(&self, cx: &gpui_kit::App) -> Option<SharedString> {
+        self.progress.read(cx).current_text().cloned()
     }
 
     /// The project root.
@@ -640,28 +654,32 @@ impl ProjectSession {
         }
     }
 
-    /// Shows what the language servers of this project are doing in the
-    /// status bar's progress slot: the first operation, and how many more.
+    /// Shows the background work in the status bar's progress slot: what
+    /// the language servers of this project are doing and the downloads
+    /// the host makes for plugins. The first operation, and how many more.
     fn sync_progress(&mut self, cx: &mut Context<Self>) {
-        let Some(servers) = &self.servers else {
-            return;
-        };
-        let running: Vec<_> = servers
-            .read(cx)
-            .progress()
-            .into_iter()
-            .filter(|(key, _)| key.root() == self.root)
-            .map(|(_, state)| state)
-            .collect();
-        let text = running.first().map(|state| {
-            let mut text = state.title().to_string();
-            if let Some(message) = state.message() {
-                text.push_str(": ");
-                text.push_str(message);
+        let mut running: Vec<String> = Vec::new();
+        if let Some(servers) = &self.servers {
+            for (key, state) in servers.read(cx).progress() {
+                if key.root() != self.root {
+                    continue;
+                }
+                let mut text = state.title().to_string();
+                if let Some(message) = state.message() {
+                    text.push_str(": ");
+                    text.push_str(message);
+                }
+                if let Some(percentage) = state.percentage() {
+                    text.push_str(&format!(" {percentage}%"));
+                }
+                running.push(text);
             }
-            if let Some(percentage) = state.percentage() {
-                text.push_str(&format!(" {percentage}%"));
-            }
+        }
+        if let Some(plugins) = Intelicraft::plugins(cx) {
+            running.extend(plugins.manager().read(cx).downloads().map(download_text));
+        }
+        let text = running.first().map(|first| {
+            let mut text = first.clone();
             if running.len() > 1 {
                 text.push_str(&format!(" (+{} more)", running.len() - 1));
             }
@@ -1027,4 +1045,16 @@ fn placeholder_tool_windows() -> Vec<ToolWindowDescriptor> {
             "No notifications",
         ),
     ]
+}
+
+/// A plugin's download as the progress slot words it: the title the plugin
+/// gave, then how far along it is.
+pub(crate) fn download_text(download: &PluginDownload) -> String {
+    const MB: f64 = 1024. * 1024.;
+    let title = download.title();
+    match (download.percentage(), download.received()) {
+        (Some(percentage), _) => format!("{title} {percentage}%"),
+        (None, 0) => title.to_string(),
+        (None, received) => format!("{title} {:.1} MB", received as f64 / MB),
+    }
 }

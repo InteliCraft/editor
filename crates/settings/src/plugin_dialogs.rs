@@ -10,11 +10,13 @@ use gpui_kit::{
     TestSupportExt as _, Window, div,
 };
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f};
-use ij_ui::PushButton;
+use ij_ui::{CheckBox, PushButton};
 use plugin_host::marketplace::{
     DEFAULT_INDEX_URL, Marketplace, MarketplaceClient, MarketplaceEvent,
 };
-use plugin_host::{EditorAccess, FsAccess, FsRootKind, PermissionRequest, RequestedCapabilities};
+use plugin_host::{
+    CapabilityRule, EditorAccess, FsAccess, FsRootKind, PermissionRequest, RequestedCapabilities,
+};
 
 /// One line per capability, as the prompt and the detail pane list them.
 pub fn capability_lines(capabilities: &RequestedCapabilities) -> Vec<SharedString> {
@@ -22,6 +24,17 @@ pub fn capability_lines(capabilities: &RequestedCapabilities) -> Vec<SharedStrin
     if capabilities.wants_process() {
         lines.push("Run programs on this computer".into());
     }
+    if !capabilities.download_rules().is_empty() {
+        lines.push("Have Intelicraft download files for it".into());
+    }
+    lines.extend(access_lines(capabilities));
+    lines
+}
+
+/// The lines for what is granted with the plugin itself: its file system
+/// roots and its editor access.
+fn access_lines(capabilities: &RequestedCapabilities) -> Vec<SharedString> {
+    let mut lines: Vec<SharedString> = Vec::new();
     for request in capabilities.fs() {
         let line = match (request.root(), request.access()) {
             (FsRootKind::Project, FsAccess::Read) => "Read the files of the open project",
@@ -40,6 +53,73 @@ pub fn capability_lines(capabilities: &RequestedCapabilities) -> Vec<SharedStrin
         EditorAccess::Write => lines.push("Read and edit open documents".into()),
     }
     lines
+}
+
+/// The heading over the rules of one kind, in the prompt and on the
+/// Permissions tab.
+pub(crate) fn rule_heading(rule: &CapabilityRule) -> &'static str {
+    match rule {
+        CapabilityRule::Process(_) => "Run these programs:",
+        CapabilityRule::Download(_) => "Download from these addresses:",
+    }
+}
+
+/// One rule as its check box names it: the command line pattern, or the
+/// host.
+pub(crate) fn rule_label(rule: &CapabilityRule) -> SharedString {
+    match rule {
+        CapabilityRule::Process(process) if process.is_any() => "Any program".into(),
+        CapabilityRule::Process(_) => rule.summary().into(),
+        CapabilityRule::Download(download) => download.host().to_owned().into(),
+    }
+}
+
+/// A rule's check box with, for a download, the path pattern on a line of
+/// its own under the host: paths are long, and the line wraps.
+pub(crate) fn rule_row(rule: &CapabilityRule, check_box: CheckBox, cx: &App) -> gpui_kit::Div {
+    let settings = *cx.ij_tokens().settings();
+    let text = *cx.ij_tokens().text();
+    let path = match rule {
+        CapabilityRule::Download(download) => Some(SharedString::from(download.path().to_owned())),
+        CapabilityRule::Process(_) => None,
+    };
+    div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .w_full()
+        .child(check_box)
+        .when_some(path, |this, path| {
+            this.child(
+                div()
+                    .w_full()
+                    .pl(ij_px(settings.check_box_indent(), cx))
+                    .text_color(text.info_foreground())
+                    .child(path),
+            )
+        })
+}
+
+/// The element id of a rule's check box: `<prefix>-<the rule as written>`.
+pub(crate) fn rule_id(prefix: &str, rule: &CapabilityRule) -> SharedString {
+    format!("{prefix}-{}", rule.summary()).into()
+}
+
+/// The rules in runs of one kind, each run under its heading.
+pub(crate) fn rule_groups<T: Clone>(
+    rules: &[(CapabilityRule, T)],
+) -> Vec<(&'static str, Vec<(CapabilityRule, T)>)> {
+    let mut groups: Vec<(&'static str, Vec<(CapabilityRule, T)>)> = Vec::new();
+    for (rule, value) in rules {
+        let heading = rule_heading(rule);
+        match groups.last_mut() {
+            Some((last, members)) if *last == heading => {
+                members.push((rule.clone(), value.clone()))
+            }
+            _ => groups.push((heading, vec![(rule.clone(), value.clone())])),
+        }
+    }
+    groups
 }
 
 /// Opens the permission prompt for `request` whenever `marketplace` raises
@@ -67,9 +147,12 @@ pub fn install_permission_prompts(marketplace: &Entity<Marketplace>, cx: &mut Ap
     .detach();
 }
 
-/// The prompt: what the plugin asks for, Deny and Allow.
+/// The prompt: what the plugin asks for, a check box per process and
+/// download rule, Deny and Allow.
 pub struct PermissionDialog {
     request: PermissionRequest,
+    /// The request's rules and whether Allow grants each.
+    rules: Vec<(CapabilityRule, bool)>,
     marketplace: Entity<Marketplace>,
     focus: FocusHandle,
 }
@@ -77,9 +160,32 @@ pub struct PermissionDialog {
 impl PermissionDialog {
     fn new(request: PermissionRequest, marketplace: Entity<Marketplace>, cx: &mut App) -> Self {
         Self {
+            rules: request
+                .rules()
+                .into_iter()
+                .map(|rule| (rule, true))
+                .collect(),
             request,
             marketplace,
             focus: cx.focus_handle(),
+        }
+    }
+
+    /// The rules listed, and whether Allow grants each.
+    pub fn rules(&self) -> &[(CapabilityRule, bool)] {
+        &self.rules
+    }
+
+    /// Ticks or clears one rule's box.
+    pub fn set_rule_allowed(
+        &mut self,
+        rule: &CapabilityRule,
+        allowed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((_, state)) = self.rules.iter_mut().find(|(listed, _)| listed == rule) {
+            *state = allowed;
+            cx.notify();
         }
     }
 
@@ -91,18 +197,37 @@ impl PermissionDialog {
     /// The dialog's title.
     pub fn title(&self) -> SharedString {
         let name = self.request.plugin_name();
-        if self.request.capabilities().wants_process() {
-            format!("Allow \u{201c}{name}\u{201d} to Run Programs?").into()
-        } else {
-            format!("\u{201c}{name}\u{201d} Asks for More Access").into()
-        }
+        let capabilities = self.request.capabilities();
+        let what = match (
+            capabilities.wants_process(),
+            !capabilities.download_rules().is_empty(),
+        ) {
+            (true, true) => "Run Programs and Download Files",
+            (true, false) => "Run Programs",
+            (false, true) => "Download Files",
+            (false, false) => {
+                return format!("\u{201c}{name}\u{201d} Asks for More Access").into();
+            }
+        };
+        format!("Allow \u{201c}{name}\u{201d} to {what}?").into()
     }
 
-    /// Answers and closes the dialog.
+    /// Answers and closes the dialog: Allow grants the ticked rules and
+    /// denies the others, Deny denies them all.
     pub fn answer(&mut self, allow: bool, window: &mut Window, cx: &mut Context<Self>) {
         let request = self.request.clone();
+        let allowed: Vec<CapabilityRule> = self
+            .rules
+            .iter()
+            .filter(|(_, allowed)| *allowed)
+            .map(|(rule, _)| rule.clone())
+            .collect();
         self.marketplace.update(cx, |marketplace, cx| {
-            marketplace.resolve_permission(&request, allow, cx)
+            if allow {
+                marketplace.resolve_permission_rules(&request, &allowed, cx)
+            } else {
+                marketplace.resolve_permission(&request, false, cx)
+            }
         });
         window.close_dialog(cx);
     }
@@ -125,13 +250,26 @@ impl Render for PermissionDialog {
         } else {
             format!("{name} asks for:")
         };
-        let wants_process = self.request.capabilities().wants_process();
-        let note = if wants_process {
-            "Programs run with your permissions, outside the plugin sandbox. \
-             Deny to keep the plugin running without them."
-        } else {
-            "Deny to disable the plugin."
+        let capabilities = self.request.capabilities();
+        let note = match (
+            capabilities.wants_process(),
+            !capabilities.download_rules().is_empty(),
+        ) {
+            (true, _) => {
+                "Programs run with your permissions, outside the plugin sandbox. \
+                 Deny to keep the plugin running without them."
+            }
+            (false, true) => {
+                "Intelicraft downloads the files and puts them in the plugin's own folder. \
+                 Deny to keep the plugin running without them."
+            }
+            (false, false) => "Deny to disable the plugin.",
         };
+        // What cannot be refused one by one: file system roots and editor
+        // access. The rules follow, each with its box.
+        let fixed = access_lines(capabilities);
+        let toggle = cx.entity().downgrade();
+        let groups = rule_groups(&self.rules);
         let allow = cx.entity().downgrade();
         let deny = allow.clone();
         div()
@@ -144,19 +282,42 @@ impl Render for PermissionDialog {
             .gap(ij_px(settings.row_gap(), cx))
             .text_color(text.foreground())
             .child(div().child(intro))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .pl(ij_px(settings.group_indent(), cx))
-                    .children(
-                        capability_lines(self.request.capabilities())
-                            .into_iter()
-                            .map(|line| {
-                                div().child(SharedString::from(format!("\u{2022} {line}")))
-                            }),
-                    ),
-            )
+            .when(!fixed.is_empty(), |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .pl(ij_px(settings.group_indent(), cx))
+                        .children(fixed.into_iter().map(|line| {
+                            div().child(SharedString::from(format!("\u{2022} {line}")))
+                        })),
+                )
+            })
+            .children(groups.into_iter().map(|(heading, rules)| {
+                let toggle = toggle.clone();
+                div().flex().flex_col().child(div().child(heading)).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .pl(ij_px(settings.group_indent(), cx))
+                        .children(rules.into_iter().map(|(rule, allowed)| {
+                            let toggle = toggle.clone();
+                            let toggled = rule.clone();
+                            let check_box = CheckBox::new(rule_id("plugin-permission-rule", &rule))
+                                .label(rule_label(&rule))
+                                .checked(allowed)
+                                .on_click(move |allowed, _, cx| {
+                                    toggle
+                                        .update(cx, |this, cx| {
+                                            this.set_rule_allowed(&toggled, *allowed, cx)
+                                        })
+                                        .ok();
+                                });
+                            rule_row(&rule, check_box, cx)
+                        })),
+                )
+            }))
             .child(div().text_color(text.info_foreground()).child(note))
             .child(
                 div()

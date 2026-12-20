@@ -4,7 +4,10 @@ use std::{
     collections::{BTreeSet, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -24,6 +27,7 @@ use crate::{
         Notification, PluginMenu, QueryFiles, StatusWidget, ToolWindow,
     },
     package::{InstallError, StagedPackage},
+    rules::{CapabilityRule, DATA_PREFIX, GrantedRules, SharedGrants},
     runtime::{
         Command, DeliveredEvent, Effect, Envelope, GrantedRoot, InstanceHandle, InstanceSpec,
         Message, PluginEngine, Request, SandboxLimits, Sink, spawn_instance,
@@ -52,6 +56,7 @@ pub struct PluginHostConfig {
     state_file: Option<PathBuf>,
     limits: SandboxLimits,
     process_grants: HashSet<String>,
+    download_grants: HashSet<String>,
 }
 
 impl PluginHostConfig {
@@ -122,10 +127,17 @@ impl PluginHostConfig {
         self
     }
 
-    /// Grants the `process` capability to one plugin. It still has to
-    /// request it in its manifest.
+    /// Grants one plugin every process rule its manifest asks for, unless
+    /// the user answered otherwise.
     pub fn with_process_granted(mut self, plugin_id: impl Into<String>) -> Self {
         self.process_grants.insert(plugin_id.into());
+        self
+    }
+
+    /// Grants one plugin every download rule its manifest asks for, unless
+    /// the user answered otherwise.
+    pub fn with_downloads_granted(mut self, plugin_id: impl Into<String>) -> Self {
+        self.download_grants.insert(plugin_id.into());
         self
     }
 
@@ -278,8 +290,53 @@ impl From<InstallError> for PluginError {
     }
 }
 
-/// A plugin asks for capabilities the user has to allow: `process` not
-/// answered yet, or more than the version it replaces asked for.
+/// A download the host is running for a plugin.
+#[derive(Clone, Debug)]
+pub struct PluginDownload {
+    plugin_id: SharedString,
+    id: u64,
+    title: SharedString,
+    received: u64,
+    total: Option<u64>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl PluginDownload {
+    /// The plugin that asked for it.
+    pub fn plugin_id(&self) -> &SharedString {
+        &self.plugin_id
+    }
+
+    /// Its id, as the plugin knows it.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// The text for the background-task indicator.
+    pub fn title(&self) -> &SharedString {
+        &self.title
+    }
+
+    /// Bytes received so far.
+    pub fn received(&self) -> u64 {
+        self.received
+    }
+
+    /// The size the server announced, if it did.
+    pub fn total(&self) -> Option<u64> {
+        self.total
+    }
+
+    /// How far along it is, 0 to 100, when the size is known.
+    pub fn percentage(&self) -> Option<u8> {
+        let total = self.total.filter(|total| *total > 0)?;
+        Some((self.received.min(total) * 100 / total) as u8)
+    }
+}
+
+/// A plugin asks for capabilities the user has to allow: process or
+/// download rules not answered yet, or more than the version it replaces
+/// asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PermissionRequest {
     plugin_id: SharedString,
@@ -323,6 +380,29 @@ impl PermissionRequest {
     pub fn is_update(&self) -> bool {
         self.update
     }
+
+    /// The process and download rules the user answers one by one, in
+    /// manifest order: processes first.
+    pub fn rules(&self) -> Vec<CapabilityRule> {
+        capability_rules(&self.capabilities)
+    }
+}
+
+/// Every rule `capabilities` asks for: processes, then downloads.
+fn capability_rules(capabilities: &RequestedCapabilities) -> Vec<CapabilityRule> {
+    capabilities
+        .process_rules()
+        .iter()
+        .cloned()
+        .map(CapabilityRule::Process)
+        .chain(
+            capabilities
+                .download_rules()
+                .iter()
+                .cloned()
+                .map(CapabilityRule::Download),
+        )
+        .collect()
 }
 
 /// What [`PluginManager::install`] did.
@@ -475,6 +555,17 @@ pub enum PluginEvent {
         /// The changed key.
         key: SharedString,
     },
+    /// A download the host runs for a plugin started, progressed or ended;
+    /// read [`PluginManager::downloads`].
+    DownloadsChanged {
+        /// The plugin.
+        plugin_id: SharedString,
+    },
+    /// The user changed which rules a plugin is granted.
+    PermissionsChanged {
+        /// The plugin.
+        plugin_id: SharedString,
+    },
     /// A plugin logged a line (also forwarded to the `log` crate).
     Log {
         /// The plugin.
@@ -507,6 +598,11 @@ struct PluginEntry {
     subscriptions: BTreeSet<EditorEventKind>,
     /// The menus the running plugin added its actions to.
     menu_entries: Vec<(ActionId, PluginMenu)>,
+    /// The rules the running plugin is held to, changed in place when the
+    /// user changes a grant.
+    grants: SharedGrants,
+    /// The downloads the host is running for it.
+    downloads: IndexMap<u64, PluginDownload>,
 }
 
 /// Discovers, runs and supervises plugins, and holds everything they
@@ -556,10 +652,6 @@ impl PluginManager {
             }
         });
         let state = PluginStateFile::open(config.state_file.clone());
-        let mut config = config;
-        config
-            .process_grants
-            .extend(state.granted_process().map(str::to_owned));
         Self {
             config,
             state,
@@ -592,39 +684,168 @@ impl PluginManager {
         self.config.project_root = root;
     }
 
-    /// Grants or revokes the `process` capability for one plugin, and
-    /// remembers the answer in the state file. Takes effect the next time
-    /// the plugin is enabled.
+    /// Answers every process rule of one plugin at once, and remembers
+    /// it in the state file. A running plugin is held to the new answer at
+    /// once; what it was newly allowed it learns the next time it starts.
     pub fn set_process_granted(&mut self, plugin_id: &str, granted: bool) {
-        if granted {
-            self.config.process_grants.insert(plugin_id.to_owned());
-        } else {
-            self.config.process_grants.remove(plugin_id);
-        }
         let grant = if granted {
             PermissionGrant::Granted
         } else {
             PermissionGrant::Denied
         };
-        self.state.set_process_grant(plugin_id, Some(grant));
+        let rules: Vec<CapabilityRule> = self
+            .plugin(plugin_id)
+            .map(|info| capability_rules(info.manifest().capabilities()))
+            .unwrap_or_default();
+        for rule in rules
+            .iter()
+            .filter(|rule| matches!(rule, CapabilityRule::Process(_)))
+        {
+            self.state.set_rule_grant(plugin_id, rule, Some(grant));
+        }
+        if !granted {
+            self.config.process_grants.remove(plugin_id);
+        }
+        self.sync_grants(plugin_id);
     }
 
-    /// What the user answered to a plugin's `process` request, if asked.
+    /// The user's answers about the process rules of a plugin, as one:
+    /// `None` while a rule is unanswered (or the plugin asks for none),
+    /// else granted when any rule is.
     pub fn process_grant(&self, plugin_id: &str) -> Option<PermissionGrant> {
-        self.state.process_grant(plugin_id).or_else(|| {
-            self.config
-                .process_grants
+        let grants: Vec<Option<PermissionGrant>> = self
+            .permissions(plugin_id)
+            .into_iter()
+            .filter(|(rule, _)| matches!(rule, CapabilityRule::Process(_)))
+            .map(|(_, grant)| grant)
+            .collect();
+        if grants.is_empty() || grants.contains(&None) {
+            return None;
+        }
+        Some(if grants.contains(&Some(PermissionGrant::Granted)) {
+            PermissionGrant::Granted
+        } else {
+            PermissionGrant::Denied
+        })
+    }
+
+    /// What the user answered about one rule of a plugin, if asked.
+    pub fn rule_grant(&self, plugin_id: &str, rule: &CapabilityRule) -> Option<PermissionGrant> {
+        self.state.rule_grant(plugin_id, rule).or_else(|| {
+            let granted = match rule {
+                CapabilityRule::Process(_) => &self.config.process_grants,
+                CapabilityRule::Download(_) => &self.config.download_grants,
+            };
+            granted
                 .contains(plugin_id)
                 .then_some(PermissionGrant::Granted)
         })
     }
 
-    /// Whether the plugin asks for `process` and the user has not answered.
+    /// Every process and download rule the plugin's manifest asks for, with
+    /// the user's answer: what Settings › Plugins › Permissions lists.
+    pub fn permissions(&self, plugin_id: &str) -> Vec<(CapabilityRule, Option<PermissionGrant>)> {
+        let Some(info) = self.plugin(plugin_id) else {
+            return Vec::new();
+        };
+        capability_rules(info.manifest().capabilities())
+            .into_iter()
+            .map(|rule| {
+                let grant = self.rule_grant(plugin_id, &rule);
+                (rule, grant)
+            })
+            .collect()
+    }
+
+    /// Records the user's answers about rules of a plugin and holds the
+    /// running plugin to them at once: a revoked rule refuses the next
+    /// spawn or download. A plugin that was allowed something new is
+    /// restarted, so it can act on it.
+    pub fn set_permissions(
+        &mut self,
+        plugin_id: &str,
+        answers: &[(CapabilityRule, PermissionGrant)],
+        cx: &mut Context<Self>,
+    ) -> Result<(), PluginError> {
+        if !self.plugins.contains_key(plugin_id) {
+            return Err(PluginError::UnknownPlugin(plugin_id.to_owned()));
+        }
+        let asked = capability_rules(self.plugins[plugin_id].info.manifest().capabilities());
+        let mut newly_granted = false;
+        let mut changed = false;
+        for (rule, grant) in answers {
+            if !asked.contains(rule) {
+                continue;
+            }
+            let before = self.rule_grant(plugin_id, rule);
+            if self.state.rule_grant(plugin_id, rule) != Some(*grant) {
+                self.state.set_rule_grant(plugin_id, rule, Some(*grant));
+                changed = true;
+            }
+            newly_granted |=
+                *grant == PermissionGrant::Granted && before != Some(PermissionGrant::Granted);
+        }
+        self.sync_grants(plugin_id);
+        if newly_granted && self.plugins[plugin_id].handle.is_some() {
+            self.disable(plugin_id, cx)?;
+            self.enable(plugin_id, cx)?;
+        }
+        if changed {
+            cx.emit(PluginEvent::PermissionsChanged {
+                plugin_id: plugin_id.to_owned().into(),
+            });
+            cx.notify();
+        }
+        Ok(())
+    }
+
+    /// Whether the plugin asks for a process or download rule the user has
+    /// not answered.
     pub fn needs_permission(&self, plugin_id: &str) -> bool {
-        self.plugin(plugin_id).is_some_and(|info| {
-            info.manifest().capabilities().wants_process()
-                && self.process_grant(plugin_id).is_none()
-        })
+        self.permissions(plugin_id)
+            .iter()
+            .any(|(_, grant)| grant.is_none())
+    }
+
+    /// The rules of the plugin the user allowed.
+    fn granted_rules(&self, plugin_id: &str) -> GrantedRules {
+        let mut granted = GrantedRules::default();
+        for (rule, grant) in self.permissions(plugin_id) {
+            if grant != Some(PermissionGrant::Granted) {
+                continue;
+            }
+            match rule {
+                CapabilityRule::Process(rule) => granted.process.push(rule),
+                CapabilityRule::Download(rule) => granted.download.push(rule),
+            }
+        }
+        granted
+    }
+
+    /// Hands the current grants to the plugin's threads.
+    fn sync_grants(&mut self, plugin_id: &str) {
+        let granted = self.granted_rules(plugin_id);
+        if let Some(entry) = self.plugins.get(plugin_id) {
+            entry.grants.set(granted);
+        }
+    }
+
+    /// The downloads the host is running for plugins.
+    pub fn downloads(&self) -> impl Iterator<Item = &PluginDownload> {
+        self.plugins
+            .values()
+            .flat_map(|entry| entry.downloads.values())
+    }
+
+    /// Cancels a running download; the plugin hears that it failed.
+    pub fn cancel_download(&self, plugin_id: &str, id: u64) {
+        if let Some(download) = self
+            .plugins
+            .get(plugin_id)
+            .and_then(|entry| entry.downloads.get(&id))
+        {
+            download.cancel.store(true, Ordering::SeqCst);
+        }
     }
 
     /// The configuration in effect.
@@ -716,6 +937,8 @@ impl PluginManager {
                 scheme_files: Vec::new(),
                 subscriptions: BTreeSet::new(),
                 menu_entries: Vec::new(),
+                grants: SharedGrants::default(),
+                downloads: IndexMap::new(),
             },
         );
         Ok(id)
@@ -742,6 +965,7 @@ impl PluginManager {
             if !has_component {
                 return Ok(None);
             }
+            self.sync_grants(plugin_id);
             let entry = &self.plugins[plugin_id];
             let spec = self.instance_spec(entry, generation)?;
             if self.engine.is_none() {
@@ -1000,14 +1224,17 @@ impl PluginManager {
         let grew = previous
             .as_ref()
             .is_some_and(|previous| capabilities.grew_from(previous.manifest().capabilities()));
-        let newly_wants_process = capabilities.wants_process()
-            && !previous
-                .as_ref()
-                .is_some_and(|previous| previous.manifest().capabilities().wants_process());
-        if newly_wants_process && previous.is_some() {
-            // An update that starts asking for processes is asked again.
-            self.config.process_grants.remove(&id);
-            self.state.set_process_grant(&id, None);
+        if previous.is_some() {
+            // Answers about rules the new version dropped are forgotten,
+            // and leave to run anything is confirmed again: `process =
+            // true` of API 0.1 and 0.2 was one switch, and an update is
+            // when a plugin is expected to narrow it.
+            let rules = capability_rules(capabilities);
+            self.state.keep_rule_grants(&id, &rules);
+            let any = CapabilityRule::Process(crate::manifest::ProcessRule::any());
+            if self.state.rule_grant(&id, &any) == Some(PermissionGrant::Granted) {
+                self.state.set_rule_grant(&id, &any, None);
+            }
         }
         let permission = (grew || self.needs_permission(&id)).then(|| PermissionRequest {
             plugin_id: id.clone().into(),
@@ -1031,31 +1258,56 @@ impl PluginManager {
     }
 
     /// Applies the user's answer to a [`PermissionRequest`]. Allow grants
-    /// `process` (when asked) and restarts the plugin so it takes effect.
-    /// Deny withholds `process`; when the request was only about other
-    /// capabilities an update added, Deny disables the plugin instead.
+    /// every process and download rule it lists and restarts the plugin so
+    /// it takes effect. Deny refuses them all and the plugin keeps running
+    /// without; when the request was only about other capabilities an
+    /// update added, Deny disables the plugin instead.
     pub fn resolve_permission(
         &mut self,
         request: &PermissionRequest,
         allow: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), PluginError> {
+        let allowed = if allow { request.rules() } else { Vec::new() };
+        self.resolve_permission_rules(request, allow, &allowed, cx)
+    }
+
+    /// Applies a per-rule answer to a [`PermissionRequest`]: the rules in
+    /// `allowed` are granted, the request's other rules denied. `accept`
+    /// is the answer to what cannot be withheld on its own (file system
+    /// roots, editor access): without it, a request that lists no rule
+    /// disables the plugin.
+    pub fn resolve_permission_rules(
+        &mut self,
+        request: &PermissionRequest,
+        accept: bool,
+        allowed: &[CapabilityRule],
+        cx: &mut Context<Self>,
+    ) -> Result<(), PluginError> {
         let plugin_id = request.plugin_id().as_ref();
         if !self.plugins.contains_key(plugin_id) {
             return Err(PluginError::UnknownPlugin(plugin_id.to_owned()));
         }
-        let wants_process = request.capabilities().wants_process();
-        if wants_process {
-            self.set_process_granted(plugin_id, allow);
-        }
-        if allow {
-            if wants_process && self.plugins[plugin_id].info.is_enabled() {
-                self.disable(plugin_id, cx)?;
-                self.enable(plugin_id, cx)?;
+        let rules = request.rules();
+        if rules.is_empty() {
+            if !accept {
+                self.set_enabled(plugin_id, false, cx)?;
             }
-        } else if !wants_process {
-            self.set_enabled(plugin_id, false, cx)?;
+            cx.notify();
+            return Ok(());
         }
+        let answers: Vec<(CapabilityRule, PermissionGrant)> = rules
+            .into_iter()
+            .map(|rule| {
+                let grant = if accept && allowed.contains(&rule) {
+                    PermissionGrant::Granted
+                } else {
+                    PermissionGrant::Denied
+                };
+                (rule, grant)
+            })
+            .collect();
+        self.set_permissions(plugin_id, &answers, cx)?;
         cx.notify();
         Ok(())
     }
@@ -1094,6 +1346,7 @@ impl PluginManager {
             ))));
         }
         self.config.process_grants.remove(plugin_id);
+        self.config.download_grants.remove(plugin_id);
         self.state.forget(plugin_id);
         Ok(())
     }
@@ -1345,6 +1598,29 @@ impl PluginManager {
         let package = mount(FsRootKind::Plugin, FsAccess::Read, &entry.info.dir)?;
         let package_dir = package.host_path.clone();
         let mut roots = vec![package];
+        // A plugin's own directory, `<data dir>/<id>/`: mounted when the
+        // manifest asks for the `data` root, and made all the same for a
+        // plugin that downloads or runs files from `$data/`, which then
+        // gets host paths but cannot read the directory itself.
+        let uses_data = requested
+            .fs()
+            .iter()
+            .any(|request| request.root() == FsRootKind::Data)
+            || !requested.download_rules().is_empty()
+            || requested
+                .process_rules()
+                .iter()
+                .any(|rule| rule.command().starts_with(DATA_PREFIX));
+        let data_dir = match &self.config.data_dir {
+            Some(data_dir) if uses_data => {
+                let dir = data_dir.join(manifest.id());
+                std::fs::create_dir_all(&dir)
+                    .and_then(|()| dir.canonicalize())
+                    .map(Some)
+                    .map_err(|error| format!("cannot create {}: {error}", dir.display()))?
+            }
+            _ => None,
+        };
         for request in requested.fs() {
             match request.root() {
                 FsRootKind::Project => {
@@ -1353,11 +1629,8 @@ impl PluginManager {
                     }
                 }
                 FsRootKind::Data => {
-                    if let Some(data_dir) = &self.config.data_dir {
-                        let dir = data_dir.join(manifest.id());
-                        std::fs::create_dir_all(&dir)
-                            .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
-                        roots.push(mount(FsRootKind::Data, request.access(), &dir)?);
+                    if let Some(dir) = &data_dir {
+                        roots.push(mount(FsRootKind::Data, request.access(), dir)?);
                     }
                 }
                 FsRootKind::Plugin => {}
@@ -1376,8 +1649,14 @@ impl PluginManager {
             package_dir,
             roots,
             editor: requested.editor(),
-            process: requested.wants_process()
-                && self.config.process_grants.contains(manifest.id()),
+            grants: entry.grants.clone(),
+            download_temp: data_dir.as_ref().and_then(|_| {
+                self.config
+                    .data_dir
+                    .as_ref()
+                    .map(|data_dir| data_dir.join(crate::downloads::TEMP_DIR_NAME))
+            }),
+            data_dir,
             process_cwd: self.config.project_root.clone(),
             settings: entry.settings.clone(),
             schema: Arc::new(manifest.settings().clone()),
@@ -1430,6 +1709,16 @@ impl PluginManager {
             });
         }
         entry.subscriptions.clear();
+        // Nobody is left to hear of its downloads.
+        let downloads = std::mem::take(&mut entry.downloads);
+        for download in downloads.values() {
+            download.cancel.store(true, Ordering::SeqCst);
+        }
+        if !downloads.is_empty() {
+            cx.emit(PluginEvent::DownloadsChanged {
+                plugin_id: plugin_id.clone(),
+            });
+        }
         let menus: HashSet<PluginMenu> = std::mem::take(&mut entry.menu_entries)
             .into_iter()
             .map(|(action_id, menu)| {
@@ -1615,6 +1904,45 @@ impl PluginManager {
                 }
                 ActionRegistry::global_mut(cx).add_to_group(menu.group_id(), action_id, anchor);
                 cx.emit(PluginEvent::MenuContributionsChanged { plugin_id, menu });
+            }
+            Effect::DownloadStarted { id, title, cancel } => {
+                entry.downloads.insert(
+                    id,
+                    PluginDownload {
+                        plugin_id: plugin_id.clone(),
+                        id,
+                        title: title.into(),
+                        received: 0,
+                        total: None,
+                        cancel,
+                    },
+                );
+                cx.emit(PluginEvent::DownloadsChanged { plugin_id });
+                cx.notify();
+            }
+            Effect::DownloadProgress {
+                id,
+                received,
+                total,
+            } => {
+                if let Some(download) = entry.downloads.get_mut(&id) {
+                    download.received = received;
+                    download.total = total;
+                    cx.emit(PluginEvent::DownloadsChanged { plugin_id });
+                    cx.notify();
+                }
+            }
+            Effect::DownloadFinished { id, outcome } => {
+                if entry.downloads.shift_remove(&id).is_some() {
+                    if let Err(error) = &outcome {
+                        log::warn!("plugin {plugin_id}: download {id} failed: {error}");
+                    }
+                    if let Some(handle) = &entry.handle {
+                        handle.send(Command::DownloadFinished { id, outcome });
+                    }
+                    cx.emit(PluginEvent::DownloadsChanged { plugin_id });
+                    cx.notify();
+                }
             }
             Effect::MenuRemoved { action_id, menu } => {
                 entry
