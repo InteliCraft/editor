@@ -10,12 +10,16 @@ A native, JVM-free IDE whose interface matches the IntelliJ Community "New UI"
 - **Plugins:** WebAssembly components (Wasmtime, Component Model, WIT). IntelliJ
   JVM plugins are not supported.
 
+[**intelicraft.dev**](https://intelicraft.dev) ·
+[Plugins](https://intelicraft.dev/plugins) ·
+[Publishing a plugin](https://intelicraft.dev/docs/publishing)
+
 Intelicraft is an independent project, not affiliated with or endorsed by
 JetBrains.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/showcase-light.png">
-  <img alt="Intelicraft with a Rust project open, Islands Dark" src="docs/showcase-dark.png">
+  <img alt="Intelicraft on its own repository: a Rust plugin open in the editor and the terminal below, Islands Dark" src="docs/showcase-dark.png">
 </picture>
 
 ## Status
@@ -69,14 +73,37 @@ host downloads, per-command permissions and an editable Settings › Keymap.
 ## Documentation
 
 - [Architecture](docs/architecture.md)
-- [Writing plugins](docs/plugins.md)
+- [Writing plugins](docs/plugins.md), and publishing them to the marketplace
+- [Marketplace API](docs/marketplace-api.md): the contract between the
+  editor, [the server](https://github.com/InteliCraft/marketplace),
+  [the website](https://github.com/InteliCraft/website) and plugin CI
 - [Debugger](docs/debugger.md)
 - [Terminal](docs/terminal.md)
+- [Editor fork gate](docs/editor-fork-gate.md): what the editor does on
+  gpui-base as published, and what would need a fork
+
+## Related repositories
+
+| Repository | What it is |
+| --- | --- |
+| [website](https://github.com/InteliCraft/website) | [intelicraft.dev](https://intelicraft.dev): the landing page, plugin pages and GitHub sign-in for ratings |
+| [marketplace](https://github.com/InteliCraft/marketplace) | [plugins.intelicraft.dev](https://plugins.intelicraft.dev): the signed index, counted downloads, publishing from CI and ratings |
+| [plugins](https://github.com/InteliCraft/plugins) | The registry of which plugins exist |
+| [actions](https://github.com/InteliCraft/actions) | `InteliCraft/actions/publish`, which builds, attests and lists a plugin release |
+| [hello-toolwindow](https://github.com/InteliCraft/hello-toolwindow) | A sample plugin |
 
 ## Building
 
 ```sh
 cargo run
+```
+
+The sample plugins in `plugins/` build for WebAssembly; install them into
+your plugins directory with:
+
+```sh
+rustup target add wasm32-wasip2
+cargo xtask install-plugins
 ```
 
 Refresh the imported IntelliJ data (pinned commit in `xtask/src/main.rs`):
