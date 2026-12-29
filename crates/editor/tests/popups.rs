@@ -14,7 +14,8 @@ use lang_api::{
 };
 use lsp_types::{
     CodeAction, CodeActionContext, CodeActionKind, CodeActionOrCommand, CompletionContext,
-    CompletionItem, CompletionItemKind, CompletionResponse, Hover, HoverContents, MarkupContent,
+    CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit,
+    CompletionTriggerKind, Hover, HoverContents, InlayHint, InsertTextFormat, MarkupContent,
     MarkupKind, Position, Range, TextEdit, WorkspaceEdit,
 };
 
@@ -22,7 +23,9 @@ use lsp_types::{
 /// offers one code action that renames `old` to `new` on the first line.
 #[derive(Default)]
 struct FakeService {
-    completions: Mutex<usize>,
+    completions: Mutex<Vec<CompletionContext>>,
+    item: Mutex<Option<CompletionItem>>,
+    inlays: Mutex<Vec<Range>>,
 }
 
 fn ready<T: Send + 'static>(value: T) -> LangFuture<T> {
@@ -37,7 +40,11 @@ impl LanguageService for FakeService {
     fn supports(&self, capability: Capability) -> bool {
         matches!(
             capability,
-            Capability::Completion | Capability::Hover | Capability::CodeActions
+            Capability::Completion
+                | Capability::CompletionResolve
+                | Capability::Hover
+                | Capability::CodeActions
+                | Capability::InlayHints
         )
     }
 
@@ -53,13 +60,20 @@ impl LanguageService for FakeService {
         Ok(())
     }
 
+    fn completion_trigger_characters(&self) -> Vec<String> {
+        vec![".".to_string()]
+    }
+
     fn completion(
         &self,
         _: &DocumentId,
         _: Position,
-        _: Option<CompletionContext>,
+        context: Option<CompletionContext>,
     ) -> LangFuture<Option<CompletionResponse>> {
-        *self.completions.lock().unwrap() += 1;
+        self.completions.lock().unwrap().push(context.unwrap());
+        if let Some(item) = self.item.lock().unwrap().clone() {
+            return ready(Some(CompletionResponse::Array(vec![item])));
+        }
         let item = |label: &str, kind| CompletionItem {
             label: label.to_owned(),
             kind: Some(kind),
@@ -71,6 +85,28 @@ impl LanguageService for FakeService {
             item("beta", CompletionItemKind::FUNCTION),
             item("bravo", CompletionItemKind::FIELD),
         ])))
+    }
+
+    fn resolve_completion(&self, mut item: CompletionItem) -> LangFuture<CompletionItem> {
+        if item.data.is_some() {
+            item.additional_text_edits = Some(vec![TextEdit::new(
+                Range::default(),
+                "use api::beta;\n".to_owned(),
+            )]);
+        }
+        ready(item)
+    }
+
+    fn inlay_hints(&self, _: &DocumentId, range: Range) -> LangFuture<Vec<InlayHint>> {
+        self.inlays.lock().unwrap().push(range);
+        ready(vec![
+            serde_json::from_value(serde_json::json!({
+                "position": { "line": 0, "character": 5 },
+                "label": ": i32",
+                "kind": 1
+            }))
+            .unwrap(),
+        ])
     }
 
     fn hover(&self, _: &DocumentId, _: Position) -> LangFuture<Option<Hover>> {
@@ -176,7 +212,7 @@ fn typing_opens_the_completion_list_and_enter_inserts_the_selection(cx: &mut Tes
     cx.simulate_input("b");
     draw(cx);
     assert!(
-        *service.completions.lock().unwrap() > 0,
+        !service.completions.lock().unwrap().is_empty(),
         "typing asks the service"
     );
     assert_eq!(labels(&editor, cx), ["beta", "bravo"]);
@@ -193,6 +229,108 @@ fn typing_opens_the_completion_list_and_enter_inserts_the_selection(cx: &mut Tes
     draw(cx);
     assert!(labels(&editor, cx).is_empty(), "Escape closes the list");
     assert_eq!(text(&editor, cx), "fn main() {\n    bravo a\n}\n");
+}
+
+#[gpui_kit::test]
+fn dot_completes_members_without_replacing_the_receiver(cx: &mut TestAppContext) {
+    let (editor, service, cx) = open(cx, "", 0);
+    cx.simulate_input("profile");
+    cx.simulate_input(".");
+    draw(cx);
+    assert_eq!(labels(&editor, cx), ["alpha", "beta", "bravo"]);
+    {
+        let contexts = service.completions.lock().unwrap();
+        let last = contexts.last().unwrap();
+        assert_eq!(last.trigger_kind, CompletionTriggerKind::TRIGGER_CHARACTER);
+        assert_eq!(last.trigger_character.as_deref(), Some("."));
+    }
+
+    cx.simulate_input("b");
+    draw(cx);
+    assert_eq!(labels(&editor, cx), ["beta", "bravo"]);
+    {
+        let contexts = service.completions.lock().unwrap();
+        let last = contexts.last().unwrap();
+        assert_eq!(last.trigger_kind, CompletionTriggerKind::INVOKED);
+        assert_eq!(last.trigger_character, None);
+    }
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert_eq!(text(&editor, cx), "profile.beta");
+}
+
+#[gpui_kit::test]
+fn completion_resolves_an_import_and_keeps_the_argument_selected(cx: &mut TestAppContext) {
+    let prefix = "/*😀*/ ";
+    let (editor, service, cx) = open(cx, prefix, prefix.len());
+    *service.item.lock().unwrap() = Some(CompletionItem {
+        label: "beta".to_owned(),
+        insert_text_format: Some(InsertTextFormat::SNIPPET),
+        text_edit: Some(CompletionTextEdit::Edit(TextEdit::new(
+            Range::new(Position::new(0, 7), Position::new(0, 9)),
+            "beta(${1:name})$0".to_owned(),
+        ))),
+        data: Some(serde_json::json!({"source": "api"})),
+        ..Default::default()
+    });
+    cx.simulate_input("be");
+    draw(cx);
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    let expected = "use api::beta;\n/*😀*/ beta(name)";
+    assert_eq!(text(&editor, cx), expected);
+    let selection = editor.read_with(cx, |editor, cx| {
+        editor.editor_state().read(cx).selected_range()
+    });
+    assert_eq!(&expected[selection], "name");
+}
+
+#[gpui_kit::test]
+fn eager_imports_use_the_original_document_for_all_ranges(cx: &mut TestAppContext) {
+    let (editor, service, cx) = open(cx, "be!", 2);
+    *service.item.lock().unwrap() = Some(CompletionItem {
+        label: "beta".to_owned(),
+        insert_text: Some("beta()".to_owned()),
+        additional_text_edits: Some(vec![
+            TextEdit::new(Range::default(), "use api::beta;\n".to_owned()),
+            TextEdit::new(
+                Range::new(Position::new(0, 2), Position::new(0, 3)),
+                ";".to_owned(),
+            ),
+        ]),
+        ..Default::default()
+    });
+    cx.simulate_keystrokes("ctrl-space");
+    draw(cx);
+    cx.simulate_keystrokes("tab");
+    draw(cx);
+    assert_eq!(text(&editor, cx), "use api::beta;\nbeta();");
+}
+
+#[gpui_kit::test]
+fn inlays_refresh_when_a_service_attaches_without_typing(cx: &mut TestAppContext) {
+    let source = "let x = 1;";
+    let (editor, service, cx) = open(cx, source, 0);
+    let equals_x = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, cx| {
+            editor
+                .editor_state()
+                .read(cx)
+                .range_to_bounds(&(6..7))
+                .unwrap()
+                .origin
+                .x
+        })
+    };
+    let before = equals_x(cx);
+    cx.executor().advance_clock(Duration::from_millis(150));
+    draw(cx);
+    assert_eq!(
+        service.inlays.lock().unwrap().last().unwrap().end,
+        Position::new(0, 10)
+    );
+    assert!(equals_x(cx) > before);
+    assert_eq!(text(&editor, cx), source);
 }
 
 #[gpui_kit::test]

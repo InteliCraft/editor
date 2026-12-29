@@ -14,6 +14,7 @@
 //! delay); the views are built by `FileEditor`'s render and placed by
 //! [`anchored_popup`] from the engine's current-frame layout.
 
+mod completion;
 mod documentation;
 mod hint;
 mod intentions;
@@ -27,7 +28,7 @@ use std::time::Duration;
 use gpui_kit::base::input::{EditorState, Enter, Escape, InputOverlayKind, MoveDown, MoveUp};
 use gpui_kit::{
     Action, AnyElement, AppContext as _, AvailableSpace, Bounds, Context, Entity, IntoElement,
-    Pixels, Size, Styled as _, Task, Window, canvas, deferred, point,
+    Pixels, Size, Styled as _, Task, WeakEntity, Window, canvas, deferred, point,
 };
 use lsp_types::Hover;
 
@@ -46,6 +47,7 @@ const ENGINE_HOVER_DELAY: Duration = Duration::from_millis(150);
 
 /// The popups' state, mirrored from the engine's.
 pub(crate) struct EditorPopups {
+    file: WeakEntity<crate::FileEditor>,
     lookup: Lookup,
     intentions: Intentions,
     documentation: Option<Documentation>,
@@ -74,8 +76,9 @@ impl Documentation {
 }
 
 impl EditorPopups {
-    pub(crate) fn new(tooltip_delay: Duration) -> Self {
+    fn new(tooltip_delay: Duration, file: WeakEntity<crate::FileEditor>) -> Self {
         Self {
+            file,
             lookup: Lookup::default(),
             intentions: Intentions::default(),
             documentation: None,
@@ -230,16 +233,13 @@ impl EditorPopups {
         cx.notify();
         // The engine may be mid-update (the action came through it), so the
         // edit runs once it finished.
+        let file = self.file.clone();
         window.defer(cx, move |window, cx| {
+            let Some(file) = file.upgrade() else { return };
+            let service = file.read(cx).language_service();
             editor.update(cx, |state, cx| {
-                let cursor = state.cursor();
-                let end = if replace {
-                    lookup::identifier_end(state.text(), cursor)
-                } else {
-                    cursor
-                };
-                state.insert_completion(&item, start.min(cursor)..end, window, cx);
                 state.dismiss_completion_overlay(cx);
+                completion::accept(state, service, item, start, replace, window, cx);
             });
         });
         true
@@ -383,8 +383,12 @@ fn place(
 }
 
 /// Creates the popups entity.
-pub(crate) fn new_popups(tooltip_delay: Duration, cx: &mut gpui_kit::App) -> Entity<EditorPopups> {
-    cx.new(|_| EditorPopups::new(tooltip_delay))
+pub(crate) fn new_popups(
+    tooltip_delay: Duration,
+    file: WeakEntity<crate::FileEditor>,
+    cx: &mut gpui_kit::App,
+) -> Entity<EditorPopups> {
+    cx.new(|_| EditorPopups::new(tooltip_delay, file))
 }
 
 #[cfg(test)]

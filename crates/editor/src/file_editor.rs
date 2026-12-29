@@ -421,6 +421,7 @@ impl FileEditor {
         let caret_blink = cx.new(|_| CaretBlink::new(options.blink_period()));
         let popups = new_popups(
             Duration::from_millis(editor_tokens.tooltip_delay_ms().max(0) as u64),
+            cx.weak_entity(),
             cx,
         );
         install_action_handler(&state, &popups, cx);

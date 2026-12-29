@@ -43,9 +43,9 @@ use lang_api::{
 };
 use lsp_types::{
     CodeAction, CodeActionContext, CodeActionOrCommand, CodeActionTriggerKind, CompletionContext,
-    CompletionResponse, DocumentChangeOperation, DocumentChanges, ExecuteCommandParams,
-    GotoDefinitionResponse, InlayHint, LocationLink, NumberOrString, OneOf, Position,
-    SemanticTokens, SemanticTokensLegend, TextDocumentContentChangeEvent, TextEdit, Uri,
+    CompletionResponse, CompletionTriggerKind, DocumentChangeOperation, DocumentChanges,
+    ExecuteCommandParams, GotoDefinitionResponse, InlayHint, LocationLink, NumberOrString, OneOf,
+    Position, SemanticTokens, SemanticTokensLegend, TextDocumentContentChangeEvent, TextEdit, Uri,
     WorkspaceEdit,
 };
 
@@ -272,7 +272,9 @@ fn connect_view(
     };
     state.update(cx, |editor, cx| {
         install_providers(editor, &adapter);
-        cx.notify();
+        // The text may have rendered before the server finished starting.
+        // Schedule the initial inlays and semantic tokens even without an edit.
+        editor.refresh(cx);
     });
 
     let edits_sync = sync.clone();
@@ -498,11 +500,24 @@ impl CompletionProvider for LspCompletionProvider {
         &self,
         text: &Rope,
         offset: usize,
-        trigger: CompletionContext,
+        mut trigger: CompletionContext,
         _: &mut Window,
         cx: &mut App,
     ) -> Task<Result<CompletionResponse>> {
         let position = self.adapter.position(text, offset);
+        // GPUI passes the entire accumulated query (e.g. "profile." or
+        // "profile.na"). LSP only allows an advertised trigger character.
+        if trigger.trigger_kind == CompletionTriggerKind::TRIGGER_CHARACTER {
+            trigger.trigger_character = trigger.trigger_character.as_deref().and_then(|query| {
+                self.trigger_characters
+                    .iter()
+                    .find(|character| !character.is_empty() && query.ends_with(character.as_str()))
+                    .cloned()
+            });
+            if trigger.trigger_character.is_none() {
+                trigger.trigger_kind = CompletionTriggerKind::INVOKED;
+            }
+        }
         let request =
             self.adapter
                 .service

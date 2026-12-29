@@ -184,8 +184,8 @@ impl Lookup {
             return changed;
         }
         let cursor = state.cursor();
-        let start = menu.trigger_start_offset.unwrap_or(cursor).min(cursor);
-        let query = typed_query(state.text(), start, cursor);
+        let query = typed_query(state.text(), cursor);
+        let start = cursor - query.len();
         if refilter || start != self.start || query != self.query {
             self.start = start;
             self.query = query;
@@ -289,11 +289,16 @@ pub(crate) fn word_start_matches(query: &str, label: &str) -> Option<Vec<Range<u
     Some(ranges)
 }
 
-fn typed_query(text: &Rope, start: usize, cursor: usize) -> String {
-    if start >= cursor || !text.is_char_boundary(start) || !text.is_char_boundary(cursor) {
-        return String::new();
-    }
-    text.slice(start..cursor).to_string()
+fn typed_query(text: &Rope, cursor: usize) -> String {
+    // A provider can trigger on punctuation in the middle of a latched
+    // query. Only the identifier after it filters and replaces list items.
+    let len = text
+        .chars_at(cursor)
+        .reversed()
+        .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+        .map(char::len_utf8)
+        .sum::<usize>();
+    text.slice(cursor - len..cursor).to_string()
 }
 
 /// The lookup's geometry and colors for one render.

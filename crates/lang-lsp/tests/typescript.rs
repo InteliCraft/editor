@@ -121,6 +121,20 @@ fn diagnostics_and_hover(config: LspServerConfig, root: &Path, file: &Path) {
             .unwrap();
         assert!(symbols.is_some());
 
+        if server.id() == "typescript" {
+            // The plugin asks for literal argument names under the unified
+            // js/ts section. The fixture contains greet("world") on line 6.
+            assert!(service.supports(Capability::InlayHints));
+            let range = lsp_types::Range::new(Position::default(), Position::new(6, 0));
+            let hints = deadline("inlay hints", service.inlay_hints(&document, range))
+                .await
+                .unwrap();
+            assert!(
+                hints.iter().any(|hint| hint.position.line == 5),
+                "expected an argument hint at greet(\"world\"), got {hints:?}"
+            );
+        }
+
         deadline("shutdown", server.shutdown()).await;
         deadline("exit", io).await;
         deadline("pump", pump).await;
@@ -136,7 +150,17 @@ fn typescript_server_in_a_node_project() {
     };
     let config = LspServerConfig::new("typescript", compiler.command())
         .args(compiler.args())
-        .args(["--lsp", "--stdio"]);
+        .args(["--lsp", "--stdio"])
+        .settings(json!({
+            "js/ts": {
+                "suggest": { "autoImports": true },
+                "inlayHints": {
+                    "parameterNames": { "enabled": "literals" },
+                    "variableTypes": { "enabled": true },
+                    "functionLikeReturnTypes": { "enabled": true }
+                }
+            }
+        }));
     diagnostics_and_hover(config, &root, &root.join("src/main.ts"));
 }
 

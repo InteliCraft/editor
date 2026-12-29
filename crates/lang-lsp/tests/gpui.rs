@@ -431,3 +431,82 @@ async fn unregister_stops_every_root_and_cancels_pending_starts(cx: &mut TestApp
         assert!(manager.progress().is_empty());
     });
 }
+
+#[gpui_kit::test]
+async fn manual_restart_keeps_open_documents_and_other_roots_running(cx: &mut TestAppContext) {
+    let manager = cx.new(|_| {
+        let mut manager = LspServerManager::with_launcher(Arc::new(launch_in_memory));
+        manager.register_config(fake_config());
+        manager
+    });
+    let selected = ServerKey::new("fake", "/project");
+    let other = ServerKey::new("fake", "/other");
+    let selected_service = manager
+        .update(cx, |manager, cx| {
+            manager.ensure_project_server(
+                LspServerConfig::new("fake", "/project/bin/fake").request_timeout(None),
+                selected.root(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    let other_service = manager
+        .update(cx, |manager, cx| manager.ensure_server(other.clone(), cx))
+        .await
+        .unwrap();
+    selected_service
+        .open_document(&lang_api::DocumentSnapshot::new(
+            document(),
+            "rust".into(),
+            lang_api::DocumentVersion::INITIAL,
+            "// TODO",
+        ))
+        .unwrap();
+    cx.run_until_parked();
+    let original = selected_service.server();
+    let untouched = other_service.server();
+    original.stderr_log().push("only project".into());
+    manager.read_with(cx, |manager, _| {
+        assert!(
+            manager
+                .recent_log(&selected)
+                .join("\n")
+                .contains("only project")
+        );
+        assert!(
+            !manager
+                .recent_log(&other)
+                .join("\n")
+                .contains("only project")
+        );
+    });
+    manager.update(cx, |manager, cx| {
+        manager.restart_server(&selected, cx);
+        assert_eq!(manager.status(&selected), Some(ServerStatus::Restarting));
+        assert_eq!(manager.status(&other), Some(ServerStatus::Running));
+    });
+    cx.run_until_parked();
+    manager.read_with(cx, |manager, _| {
+        let running = manager.service(&selected).unwrap();
+        assert!(Arc::ptr_eq(&running, &selected_service));
+        assert!(!original.is_running());
+        assert!(untouched.is_running());
+        assert_eq!(
+            running.server().server_info().unwrap().version.as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            manager.project_config(&selected).unwrap().command(),
+            Path::new("/project/bin/fake")
+        );
+        assert_eq!(
+            running
+                .diagnostics_for(&document())
+                .unwrap()
+                .diagnostics()
+                .len(),
+            1
+        );
+    });
+}

@@ -123,6 +123,8 @@ pub type ServerLauncher =
 type Waiter = oneshot::Sender<Result<Arc<LspLanguageService>, SharedString>>;
 
 struct ServerSlot {
+    log: process::LineLog,
+    stderr: process::LineLog,
     /// A project-specific command survives crash restarts without changing other roots.
     project_config: Option<LspServerConfig>,
     status: ServerStatus,
@@ -140,6 +142,8 @@ struct ServerSlot {
 impl ServerSlot {
     fn new() -> Self {
         Self {
+            log: process::LineLog::default(),
+            stderr: process::LineLog::default(),
             project_config: None,
             status: ServerStatus::Starting,
             service: None,
@@ -206,18 +210,7 @@ impl LspServerManager {
             let shutdown = self.stop_server(&key, cx);
             let slot = self.servers.remove(&key).expect("key came from servers");
             cx.emit(LspManagerEvent::ProgressChanged(key));
-            // Cancel the event pump, but keep the transport alive to deliver
-            // shutdown and exit. Dropping stuck I/O kills the child process.
-            if let Some(io) = slot._io {
-                cx.background_spawn(async move {
-                    shutdown.await;
-                    smol::future::or(io, async {
-                        smol::Timer::after(std::time::Duration::from_secs(2)).await;
-                    })
-                    .await;
-                })
-                .detach();
-            }
+            drain_transport(shutdown, slot._io, cx);
         }
     }
 
@@ -236,6 +229,68 @@ impl LspServerManager {
 
     pub fn status(&self, key: &ServerKey) -> Option<ServerStatus> {
         self.servers.get(key).map(|slot| slot.status.clone())
+    }
+
+    /// The actual launch command for this root, including project-local tools.
+    pub fn project_config(&self, key: &ServerKey) -> Option<&LspServerConfig> {
+        self.servers
+            .get(key)?
+            .project_config
+            .as_ref()
+            .or_else(|| self.config(key.server_id()))
+    }
+
+    /// A bounded history of lifecycle events and server messages, followed
+    /// by the latest process's stderr. Available after failed starts too.
+    pub fn recent_log(&self, key: &ServerKey) -> Vec<String> {
+        let Some(slot) = self.servers.get(key) else {
+            return Vec::new();
+        };
+        let mut lines = slot.log.lines();
+        lines.extend(
+            slot.stderr
+                .lines()
+                .into_iter()
+                .map(|line| format!("[stderr] {line}")),
+        );
+        lines
+    }
+
+    /// Record a project-local executable lookup failure before process launch.
+    pub fn unavailable(&mut self, key: ServerKey, reason: SharedString, cx: &mut Context<Self>) {
+        if self.servers.contains_key(&key) || !self.configs.contains_key(key.server_id()) {
+            return;
+        }
+        let status = ServerStatus::Failed(reason.clone());
+        let mut slot = ServerSlot::new();
+        slot.log.push(reason.to_string());
+        slot.status = status.clone();
+        self.servers.insert(key.clone(), slot);
+        cx.emit(LspManagerEvent::StatusChanged { key, status });
+    }
+
+    /// Replace one process, keeping the language service and its open
+    /// documents alive. Other projects using the same server are unaffected.
+    pub fn restart_server(&mut self, key: &ServerKey, cx: &mut Context<Self>) {
+        let Some(slot) = self.servers.get_mut(key) else {
+            return;
+        };
+        if matches!(
+            slot.status,
+            ServerStatus::Starting | ServerStatus::Restarting
+        ) {
+            return;
+        }
+        slot.restarts = RestartTracker::default();
+        slot._events = None;
+        if let Some(service) = &slot.service {
+            let server = service.server();
+            let shutdown = cx.background_spawn(async move { server.shutdown().await });
+            drain_transport(shutdown, slot._io.take(), cx);
+        }
+        slot.progress.clear();
+        cx.emit(LspManagerEvent::ProgressChanged(key.clone()));
+        self.launch(key.clone(), ServerStatus::Restarting, cx);
     }
 
     /// The service of a running server.
@@ -371,6 +426,8 @@ impl LspServerManager {
         };
         slot.generation += 1;
         slot.status = status.clone();
+        slot.log
+            .push(format!("{status:?} {}", config.command().display()));
         let generation = slot.generation;
         let launcher = self.launcher.clone();
         let task_key = key.clone();
@@ -392,12 +449,16 @@ impl LspServerManager {
             let io = cx.background_spawn(io);
             let pumped = this.update(cx, |this, cx| {
                 let pump = this.pump_events(key.clone(), generation, events, cx);
-                if let Some(slot) = this.servers.get_mut(&key) {
-                    slot._io = Some(io);
-                    slot._events = Some(pump);
+                let slot = this.servers.get_mut(&key)?;
+                if slot.generation != generation || slot.status == ServerStatus::Stopped {
+                    return None;
                 }
+                slot.stderr = server.stderr_log();
+                slot._io = Some(io);
+                slot._events = Some(pump);
+                Some(())
             });
-            if pumped.is_err() {
+            if !matches!(pumped, Ok(Some(()))) {
                 return;
             }
             let initializing = server.clone();
@@ -469,6 +530,10 @@ impl LspServerManager {
             }
         };
         slot.status = status.clone();
+        slot.log.push(match &status {
+            ServerStatus::Failed(message) => format!("Failed to start. {message}"),
+            _ => "Running".to_string(),
+        });
         cx.emit(LspManagerEvent::StatusChanged {
             key: key.clone(),
             status,
@@ -536,12 +601,16 @@ impl LspServerManager {
                 cx.emit(LspManagerEvent::ProgressChanged(key.clone()));
             }
             ServerEvent::LogMessage(params) => {
+                slot.log.push(params.message.clone());
                 log::info!(target: "lsp", "[{}] {}", key.server_id, params.message);
             }
-            ServerEvent::ShowMessage(message) => cx.emit(LspManagerEvent::Message {
-                key: key.clone(),
-                message,
-            }),
+            ServerEvent::ShowMessage(message) => {
+                slot.log.push(message.message.clone());
+                cx.emit(LspManagerEvent::Message {
+                    key: key.clone(),
+                    message,
+                });
+            }
             ServerEvent::ApplyEdit(request) => cx.emit(LspManagerEvent::ApplyEdit {
                 key: key.clone(),
                 request,
@@ -578,6 +647,8 @@ impl LspServerManager {
                     .map(|config| config.policy())
                     .unwrap_or_else(crate::RestartPolicy::never);
                 let tail = slot_stderr_tail(slot);
+                slot.log
+                    .push(format!("Unexpected exit ({:?}){tail}", exit.status()));
                 log::warn!(
                     target: "lsp",
                     "[{}] exited unexpectedly ({:?}){tail}",
@@ -599,6 +670,21 @@ impl LspServerManager {
             }
         }
     }
+}
+
+// Keep the old transport alive to deliver shutdown and exit. Dropping
+// stuck I/O after the timeout kills the child process.
+fn drain_transport(shutdown: Task<()>, io: Option<Task<()>>, cx: &mut Context<LspServerManager>) {
+    cx.background_spawn(async move {
+        shutdown.await;
+        if let Some(io) = io {
+            smol::future::or(io, async {
+                smol::Timer::after(std::time::Duration::from_secs(2)).await;
+            })
+            .await;
+        }
+    })
+    .detach();
 }
 
 fn slot_stderr_tail(slot: &ServerSlot) -> String {
