@@ -32,6 +32,26 @@ TypeScript 7 or later. It prefers the project's own compiler and offers
 to install the pinned version if needed. Disabling either plugin leaves
 its projects without that server.
 
+Python, Go, C and C++ also have built-in highlighting. Their official
+language plugins use executables on the editor's PATH.
+
+| Plugin | Executable | Project markers |
+| --- | --- | --- |
+| Python (`lang-python`) | `basedpyright-langserver` | `pyproject.toml`, `pyrightconfig.json`, `setup.py`, `requirements.txt` |
+| Go (`lang-go`) | `gopls` | `go.work`, `go.mod` |
+| C and C++ (`lang-cpp`) | `clangd` | `compile_commands.json`, `compile_flags.txt`, `.clangd`, `CMakeLists.txt` |
+
+Open **Settings › Language Servers** to inspect a server's project root,
+executable, reported version and log or to restart it. Completion suggestions,
+imports and inlay hints depend on the server. TypeScript plugin 0.1.1 enables
+auto-import suggestions and requests type and parameter hints.
+
+When you open a supported file, Intelicraft can suggest a matching plugin
+once per session. **View Plugin** opens its Marketplace entry for review.
+Recommendations require a verified index and an attested stable release.
+You can turn them off in **Settings › Required Plugins**. On the same page,
+select installed plugins to get a warning if they become unavailable.
+
 ## Managing plugins
 
 Settings › Plugins has two tabs:

@@ -40,12 +40,12 @@ items = [
   { name = "Breadcrumbs", status = "done" },
   { name = "Comment line and block", status = "done" },
   { name = "In-file Find and Replace", status = "done" },
-  { name = "Multiple carets", status = "planned", milestone = "later", weight = 2 },
-  { name = "Live templates and snippets", status = "planned", milestone = "later", weight = 2 },
+  { name = "Multiple carets", status = "done", weight = 2 },
+  { name = "Live templates and snippets", status = "partial", weight = 2 },
   { name = "Postfix completion", status = "planned", milestone = "later" },
   { name = "Markdown preview", status = "planned", milestone = "later", weight = 2 },
   { name = "Spell checking", status = "planned", milestone = "later" },
-  { name = "Local History", status = "planned", milestone = "later", weight = 2 },
+  { name = "Local History", status = "partial", weight = 2 },
 ]
 
 [[area]]
@@ -53,6 +53,7 @@ name = "Code insight"
 items = [
   { name = "LSP client with retries", status = "done", weight = 3 },
   { name = "Completion and documentation popups", status = "done", weight = 2 },
+  { name = "Automatic completion, auto-imports and inlay hints", status = "partial", weight = 2 },
   { name = "Diagnostics, Problems tool window", status = "done", weight = 2 },
   { name = "Intentions and quick fixes", status = "done", weight = 2 },
   { name = "Parameter Info, Quick Definition", status = "done" },
@@ -107,7 +108,7 @@ items = [
   { name = "Annotate (blame)", status = "done" },
   { name = "Shelf", status = "done" },
   { name = "Fetch, Pull, Push, Update Project", status = "done" },
-  { name = "Merge conflict resolution", status = "planned", milestone = "later", weight = 3 },
+  { name = "Merge conflict resolution", status = "partial", weight = 3 },
   { name = "Rebase, cherry-pick, stash UI", status = "planned", milestone = "later", weight = 2 },
 ]
 
@@ -130,7 +131,7 @@ items = [
   { name = "TypeScript and JavaScript (tsc, Deno, Bun)", status = "done", weight = 3 },
   { name = "Highlighting for Python, Go, C, Java, YAML and more", status = "done", weight = 2 },
   { name = "XML (plugin grammar)", status = "done" },
-  { name = "Python, Go, C and C++ language servers", status = "planned", milestone = "later", weight = 3 },
+  { name = "Python, Go, C and C++ language servers", status = "done", weight = 3 },
   { name = "Java (JVM-free, through a language server)", status = "planned", milestone = "later", weight = 3 },
 ]
 
@@ -138,8 +139,8 @@ items = [
 name = "Settings"
 items = [
   { name = "Settings dialog: tree, search, Apply", status = "done", weight = 2 },
-  { name = "Pages backed by real features (15)", status = "done", weight = 4 },
-  { name = "Placeholder pages without a feature yet (16)", status = "stub", weight = 4 },
+  { name = "Editor, appearance, build and tool preferences", status = "done", weight = 4 },
+  { name = "Scopes, quick lists, backups, MCP and plugin requirements", status = "partial", weight = 4 },
   { name = "Keymaps: IntelliJ XML, per-desktop default", status = "done", weight = 2 },
   { name = "Editable Settings > Keymap, custom keymaps", status = "done", weight = 3 },
   { name = "Color scheme editing", status = "planned", milestone = "later", weight = 2 },
@@ -151,6 +152,7 @@ items = [
   { name = "Wasmtime component host, WIT API 0.2", status = "done", weight = 3 },
   { name = "SDK, sample plugins", status = "done", weight = 2 },
   { name = "Install, update, uninstall, permissions", status = "done", weight = 2 },
+  { name = "Plugin recommendations and language server management", status = "done", weight = 2 },
   { name = "Settings > Plugins, marketplace client", status = "done", weight = 2 },
   { name = "Plugin grammars, settings forms, events, menus", status = "done", weight = 2 },
   { name = "Grammars built in CI from a repo and commit", status = "done", weight = 2 },

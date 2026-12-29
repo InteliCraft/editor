@@ -1,21 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="438" viewBox="0 0 880 438" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
 <rect width="880" height="438" rx="6" fill="#0d1117"/>
-<text x="16" y="34" font-size="20" font-weight="600" fill="#e6edf3">Intelicraft: 74.2% done</text>
-<text x="864" y="33" font-size="13" fill="#8b949e" text-anchor="end">143 of 190 work units done or partial · 43 planned</text>
+<text x="16" y="34" font-size="20" font-weight="600" fill="#e6edf3">Intelicraft: 79.6% done</text>
+<text x="864" y="33" font-size="13" fill="#8b949e" text-anchor="end">163 of 194 work units done or partial · 31 planned</text>
 <g><title>All work, by status</title>
-<rect x="16.00" y="48" width="620.38" height="10" fill="#2ea043"/>
-<rect x="636.38" y="48" width="17.85" height="10" fill="#d29922"/>
-<rect x="654.23" y="48" width="17.85" height="10" fill="#db6d28"/>
-<rect x="672.08" y="48" width="191.92" height="10" fill="#6e7681" fill-opacity="0.45"/>
+<rect x="16.00" y="48" width="638.19" height="10" fill="#2ea043"/>
+<rect x="654.19" y="48" width="74.31" height="10" fill="#d29922"/>
+<rect x="728.49" y="48" width="135.51" height="10" fill="#6e7681" fill-opacity="0.45"/>
 </g>
 <rect x="16" y="72" width="14" height="14" rx="2" fill="#2ea043"/>
-<text x="35" y="83" font-size="12" fill="#8b949e">Done (139)</text>
+<text x="35" y="83" font-size="12" fill="#8b949e">Done (146)</text>
 <rect x="114" y="72" width="14" height="14" rx="2" fill="#d29922"/>
-<text x="133" y="83" font-size="12" fill="#8b949e">Partial (4)</text>
-<rect x="218" y="72" width="14" height="14" rx="2" fill="#db6d28"/>
-<text x="237" y="83" font-size="12" fill="#8b949e">Stub (4)</text>
-<rect x="303.5" y="72.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
-<text x="322" y="83" font-size="12" fill="#8b949e">Planned: later (43)</text>
+<text x="133" y="83" font-size="12" fill="#8b949e">Partial (17)</text>
+<rect x="224.5" y="72.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
+<text x="243" y="83" font-size="12" fill="#8b949e">Planned: later (31)</text>
 <text x="16" y="115" font-size="13" fill="#e6edf3">Look and shell</text>
 <text x="214" y="115" font-size="12" fill="#8b949e" text-anchor="end">82%</text>
 <g><title>Islands Dark and Light, imported from IntelliJ data: done</title>
@@ -56,7 +53,7 @@
 <rect x="532.5" y="104.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
 </g>
 <text x="16" y="139" font-size="13" fill="#e6edf3">Editor</text>
-<text x="214" y="139" font-size="12" fill="#8b949e" text-anchor="end">55%</text>
+<text x="214" y="139" font-size="12" fill="#8b949e" text-anchor="end">73%</text>
 <g><title>Editing, undo, selection, clipboard: done</title>
 <rect x="226" y="128" width="14" height="14" rx="2" fill="#2ea043"/>
 <rect x="243" y="128" width="14" height="14" rx="2" fill="#2ea043"/>
@@ -83,30 +80,30 @@
 <g><title>In-file Find and Replace: done</title>
 <rect x="413" y="128" width="14" height="14" rx="2" fill="#2ea043"/>
 </g>
-<g><title>Multiple carets: planned, later</title>
-<rect x="430.5" y="128.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
-<rect x="447.5" y="128.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
+<g><title>Multiple carets: done</title>
+<rect x="430" y="128" width="14" height="14" rx="2" fill="#2ea043"/>
+<rect x="447" y="128" width="14" height="14" rx="2" fill="#2ea043"/>
 </g>
-<g><title>Live templates and snippets: planned, later</title>
-<rect x="464.5" y="128.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
-<rect x="481.5" y="128.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
+<g><title>Live templates and snippets: partial</title>
+<rect x="464" y="128" width="14" height="14" rx="2" fill="#d29922"/>
+<rect x="481" y="128" width="14" height="14" rx="2" fill="#d29922"/>
+</g>
+<g><title>Local History: partial</title>
+<rect x="498" y="128" width="14" height="14" rx="2" fill="#d29922"/>
+<rect x="515" y="128" width="14" height="14" rx="2" fill="#d29922"/>
 </g>
 <g><title>Postfix completion: planned, later</title>
-<rect x="498.5" y="128.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
-</g>
-<g><title>Markdown preview: planned, later</title>
-<rect x="515.5" y="128.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
 <rect x="532.5" y="128.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
 </g>
-<g><title>Spell checking: planned, later</title>
+<g><title>Markdown preview: planned, later</title>
 <rect x="549.5" y="128.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
-</g>
-<g><title>Local History: planned, later</title>
 <rect x="566.5" y="128.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
+</g>
+<g><title>Spell checking: planned, later</title>
 <rect x="583.5" y="128.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
 </g>
 <text x="16" y="163" font-size="13" fill="#e6edf3">Code insight</text>
-<text x="214" y="163" font-size="12" fill="#8b949e" text-anchor="end">82%</text>
+<text x="214" y="163" font-size="12" fill="#8b949e" text-anchor="end">79%</text>
 <g><title>LSP client with retries: done</title>
 <rect x="226" y="152" width="14" height="14" rx="2" fill="#2ea043"/>
 <rect x="243" y="152" width="14" height="14" rx="2" fill="#2ea043"/>
@@ -137,10 +134,14 @@
 <rect x="430" y="152" width="14" height="14" rx="2" fill="#2ea043"/>
 <rect x="447" y="152" width="14" height="14" rx="2" fill="#2ea043"/>
 </g>
+<g><title>Automatic completion, auto-imports and inlay hints: partial</title>
+<rect x="464" y="152" width="14" height="14" rx="2" fill="#d29922"/>
+<rect x="481" y="152" width="14" height="14" rx="2" fill="#d29922"/>
+</g>
 <g><title>Native (non-LSP) inspections: planned, later</title>
-<rect x="464.5" y="152.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
-<rect x="481.5" y="152.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
 <rect x="498.5" y="152.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
+<rect x="515.5" y="152.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
+<rect x="532.5" y="152.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
 </g>
 <text x="16" y="187" font-size="13" fill="#e6edf3">Navigation</text>
 <text x="214" y="187" font-size="12" fill="#8b949e" text-anchor="end">87%</text>
@@ -217,7 +218,7 @@
 <rect x="294.5" y="224.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
 </g>
 <text x="16" y="259" font-size="13" fill="#e6edf3">Version control</text>
-<text x="214" y="259" font-size="12" fill="#8b949e" text-anchor="end">71%</text>
+<text x="214" y="259" font-size="12" fill="#8b949e" text-anchor="end">79%</text>
 <g><title>Branch widget and popup: done</title>
 <rect x="226" y="248" width="14" height="14" rx="2" fill="#2ea043"/>
 <rect x="243" y="248" width="14" height="14" rx="2" fill="#2ea043"/>
@@ -246,10 +247,10 @@
 <g><title>Fetch, Pull, Push, Update Project: done</title>
 <rect x="413" y="248" width="14" height="14" rx="2" fill="#2ea043"/>
 </g>
-<g><title>Merge conflict resolution: planned, later</title>
-<rect x="430.5" y="248.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
-<rect x="447.5" y="248.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
-<rect x="464.5" y="248.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
+<g><title>Merge conflict resolution: partial</title>
+<rect x="430" y="248" width="14" height="14" rx="2" fill="#d29922"/>
+<rect x="447" y="248" width="14" height="14" rx="2" fill="#d29922"/>
+<rect x="464" y="248" width="14" height="14" rx="2" fill="#d29922"/>
 </g>
 <g><title>Rebase, cherry-pick, stash UI: planned, later</title>
 <rect x="481.5" y="248.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
@@ -286,7 +287,7 @@
 <rect x="447.5" y="272.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
 </g>
 <text x="16" y="307" font-size="13" fill="#e6edf3">Languages</text>
-<text x="214" y="307" font-size="12" fill="#8b949e" text-anchor="end">60%</text>
+<text x="214" y="307" font-size="12" fill="#8b949e" text-anchor="end">80%</text>
 <g><title>Rust (rust-analyzer, Cargo): done</title>
 <rect x="226" y="296" width="14" height="14" rx="2" fill="#2ea043"/>
 <rect x="243" y="296" width="14" height="14" rx="2" fill="#2ea043"/>
@@ -304,10 +305,10 @@
 <g><title>XML (plugin grammar): done</title>
 <rect x="362" y="296" width="14" height="14" rx="2" fill="#2ea043"/>
 </g>
-<g><title>Python, Go, C and C++ language servers: planned, later</title>
-<rect x="379.5" y="296.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
-<rect x="396.5" y="296.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
-<rect x="413.5" y="296.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
+<g><title>Python, Go, C and C++ language servers: done</title>
+<rect x="379" y="296" width="14" height="14" rx="2" fill="#2ea043"/>
+<rect x="396" y="296" width="14" height="14" rx="2" fill="#2ea043"/>
+<rect x="413" y="296" width="14" height="14" rx="2" fill="#2ea043"/>
 </g>
 <g><title>Java (JVM-free, through a language server): planned, later</title>
 <rect x="430.5" y="296.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
@@ -315,12 +316,12 @@
 <rect x="464.5" y="296.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
 </g>
 <text x="16" y="331" font-size="13" fill="#e6edf3">Settings</text>
-<text x="214" y="331" font-size="12" fill="#8b949e" text-anchor="end">65%</text>
+<text x="214" y="331" font-size="12" fill="#8b949e" text-anchor="end">76%</text>
 <g><title>Settings dialog: tree, search, Apply: done</title>
 <rect x="226" y="320" width="14" height="14" rx="2" fill="#2ea043"/>
 <rect x="243" y="320" width="14" height="14" rx="2" fill="#2ea043"/>
 </g>
-<g><title>Pages backed by real features (15): done</title>
+<g><title>Editor, appearance, build and tool preferences: done</title>
 <rect x="260" y="320" width="14" height="14" rx="2" fill="#2ea043"/>
 <rect x="277" y="320" width="14" height="14" rx="2" fill="#2ea043"/>
 <rect x="294" y="320" width="14" height="14" rx="2" fill="#2ea043"/>
@@ -335,11 +336,11 @@
 <rect x="379" y="320" width="14" height="14" rx="2" fill="#2ea043"/>
 <rect x="396" y="320" width="14" height="14" rx="2" fill="#2ea043"/>
 </g>
-<g><title>Placeholder pages without a feature yet (16): stub</title>
-<rect x="413" y="320" width="14" height="14" rx="2" fill="#db6d28"/>
-<rect x="430" y="320" width="14" height="14" rx="2" fill="#db6d28"/>
-<rect x="447" y="320" width="14" height="14" rx="2" fill="#db6d28"/>
-<rect x="464" y="320" width="14" height="14" rx="2" fill="#db6d28"/>
+<g><title>Scopes, quick lists, backups, MCP and plugin requirements: partial</title>
+<rect x="413" y="320" width="14" height="14" rx="2" fill="#d29922"/>
+<rect x="430" y="320" width="14" height="14" rx="2" fill="#d29922"/>
+<rect x="447" y="320" width="14" height="14" rx="2" fill="#d29922"/>
+<rect x="464" y="320" width="14" height="14" rx="2" fill="#d29922"/>
 </g>
 <g><title>Color scheme editing: planned, later</title>
 <rect x="481.5" y="320.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
@@ -360,29 +361,33 @@
 <rect x="311" y="344" width="14" height="14" rx="2" fill="#2ea043"/>
 <rect x="328" y="344" width="14" height="14" rx="2" fill="#2ea043"/>
 </g>
-<g><title>Settings &gt; Plugins, marketplace client: done</title>
+<g><title>Plugin recommendations and language server management: done</title>
 <rect x="345" y="344" width="14" height="14" rx="2" fill="#2ea043"/>
 <rect x="362" y="344" width="14" height="14" rx="2" fill="#2ea043"/>
 </g>
-<g><title>Plugin grammars, settings forms, events, menus: done</title>
+<g><title>Settings &gt; Plugins, marketplace client: done</title>
 <rect x="379" y="344" width="14" height="14" rx="2" fill="#2ea043"/>
 <rect x="396" y="344" width="14" height="14" rx="2" fill="#2ea043"/>
 </g>
-<g><title>Grammars built in CI from a repo and commit: done</title>
+<g><title>Plugin grammars, settings forms, events, menus: done</title>
 <rect x="413" y="344" width="14" height="14" rx="2" fill="#2ea043"/>
 <rect x="430" y="344" width="14" height="14" rx="2" fill="#2ea043"/>
 </g>
-<g><title>Plugins without code: themes, schemes, keymaps: done</title>
+<g><title>Grammars built in CI from a repo and commit: done</title>
 <rect x="447" y="344" width="14" height="14" rx="2" fill="#2ea043"/>
 <rect x="464" y="344" width="14" height="14" rx="2" fill="#2ea043"/>
-<rect x="481" y="344" width="14" height="14" rx="2" fill="#2ea043"/>
 </g>
-<g><title>Host-made downloads (language servers): done</title>
+<g><title>Plugins without code: themes, schemes, keymaps: done</title>
+<rect x="481" y="344" width="14" height="14" rx="2" fill="#2ea043"/>
 <rect x="498" y="344" width="14" height="14" rx="2" fill="#2ea043"/>
 <rect x="515" y="344" width="14" height="14" rx="2" fill="#2ea043"/>
 </g>
-<g><title>Finer process permissions: done</title>
+<g><title>Host-made downloads (language servers): done</title>
 <rect x="532" y="344" width="14" height="14" rx="2" fill="#2ea043"/>
+<rect x="549" y="344" width="14" height="14" rx="2" fill="#2ea043"/>
+</g>
+<g><title>Finer process permissions: done</title>
+<rect x="566" y="344" width="14" height="14" rx="2" fill="#2ea043"/>
 </g>
 <text x="16" y="379" font-size="13" fill="#e6edf3">Marketplace</text>
 <text x="214" y="379" font-size="12" fill="#8b949e" text-anchor="end">92%</text>

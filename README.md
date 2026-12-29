@@ -38,19 +38,19 @@ what it stands for.
 | Area | Done | Partial | Stub | Planned | Progress |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Look and shell | 14 | 3 | 0 | 2 | 82% |
-| Editor | 12 | 0 | 0 | 10 | 55% |
-| Code insight | 14 | 0 | 0 | 3 | 82% |
+| Editor | 14 | 4 | 0 | 4 | 73% |
+| Code insight | 14 | 2 | 0 | 3 | 79% |
 | Navigation | 13 | 0 | 0 | 2 | 87% |
 | Refactoring | 7 | 0 | 0 | 3 | 70% |
 | Project | 3 | 1 | 0 | 1 | 70% |
-| Version control | 12 | 0 | 0 | 5 | 71% |
+| Version control | 12 | 3 | 0 | 2 | 79% |
 | Run and debug | 12 | 0 | 0 | 2 | 86% |
-| Languages | 9 | 0 | 0 | 6 | 60% |
-| Settings | 11 | 0 | 4 | 2 | 65% |
-| Plugins | 19 | 0 | 0 | 0 | 100% |
+| Languages | 12 | 0 | 0 | 3 | 80% |
+| Settings | 11 | 4 | 0 | 2 | 76% |
+| Plugins | 21 | 0 | 0 | 0 | 100% |
 | Marketplace | 11 | 0 | 0 | 1 | 92% |
 | Distribution | 2 | 0 | 0 | 6 | 25% |
-| **All** | 139 | 4 | 4 | 43 | 74% |
+| **All** | 146 | 17 | 0 | 31 | 80% |
 <!-- progress:end -->
 
 The map and table come from [`docs/progress.toml`](docs/progress.toml), a
@@ -73,6 +73,7 @@ host downloads, per-command permissions and an editable Settings › Keymap.
 ## Documentation
 
 - [Architecture](docs/architecture.md)
+- [Editing and recovery](docs/editing.md)
 - [Writing plugins](docs/plugins.md), and publishing them to the marketplace
 - [Marketplace API](docs/marketplace-api.md): the contract between the
   editor, [the server](https://github.com/InteliCraft/marketplace),
@@ -90,7 +91,7 @@ host downloads, per-command permissions and an editable Settings › Keymap.
 | [marketplace](https://github.com/InteliCraft/marketplace) | [plugins.intelicraft.dev](https://plugins.intelicraft.dev): the signed index, counted downloads, publishing from CI and ratings |
 | [plugins](https://github.com/InteliCraft/plugins) | The registry of which plugins exist |
 | [actions](https://github.com/InteliCraft/actions) | `InteliCraft/actions/publish`, which builds, attests and lists a plugin release |
-| [official-plugins](https://github.com/InteliCraft/official-plugins) | The Rust, XML and Dusk plugins, released to the marketplace |
+| [official-plugins](https://github.com/InteliCraft/official-plugins) | Official language and theme plugins |
 | [hello-toolwindow](https://github.com/InteliCraft/hello-toolwindow) | A sample plugin |
 
 ## Building
