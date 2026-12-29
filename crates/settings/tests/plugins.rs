@@ -70,6 +70,7 @@ impl Harness {
                     id: "hello",
                     stars: 5,
                     downloads: 900,
+                    rating: Some((4.5, 12)),
                     tags: &["demo"],
                     versions: hello,
                 },
@@ -77,6 +78,7 @@ impl Harness {
                     id: "other",
                     stars: 50,
                     downloads: 10,
+                    rating: None,
                     tags: &[],
                     versions: other,
                 },
@@ -84,6 +86,7 @@ impl Harness {
                     id: "runner",
                     stars: 20,
                     downloads: 1,
+                    rating: Some((3.0, 2)),
                     tags: &["lang"],
                     versions: runner,
                 },
@@ -199,18 +202,26 @@ impl Harness {
 }
 
 #[gpui_kit::test]
-async fn the_marketplace_lists_by_stars_filters_and_installs(cx: &mut TestAppContext) {
+async fn the_marketplace_lists_by_rating_filters_and_installs(cx: &mut TestAppContext) {
     let harness = Harness::new(cx).await;
     let page = harness.page(cx);
-    assert_eq!(harness.visible(cx), ["other", "runner", "hello"]);
+    // Best rated first; `other`, which nobody rated, comes last.
+    assert_eq!(harness.visible(cx), ["hello", "runner", "other"]);
     assert!(harness.exists("plugin-row-other", cx));
     assert!(harness.exists("plugins-section-marketplace", cx));
     assert!(!harness.exists("plugins-section-installed", cx));
 
     harness.search("/tag:lang", cx);
     assert_eq!(harness.visible(cx), ["runner"]);
+    harness.search("/sortBy:installs", cx);
+    assert_eq!(harness.visible(cx), ["hello", "other", "runner"]);
+    harness.search("/sortBy:rating", cx);
+    assert_eq!(harness.visible(cx), ["hello", "runner", "other"]);
+    // What the orders were called before the index had ratings.
     harness.search("/sortBy:downloads", cx);
     assert_eq!(harness.visible(cx), ["hello", "other", "runner"]);
+    harness.search("/sortBy:stars", cx);
+    assert_eq!(harness.visible(cx), ["hello", "runner", "other"]);
     harness.search("/sortBy:name", cx);
     assert_eq!(harness.visible(cx), ["hello", "other", "runner"]);
     harness.search("HEL", cx);
@@ -228,7 +239,8 @@ async fn the_marketplace_lists_by_stars_filters_and_installs(cx: &mut TestAppCon
     assert!(harness.exists("plugin-enabled-hello", cx));
     assert!(!harness.exists("plugin-install-hello", cx));
 
-    // The detail pane: README, capabilities, links, the unverified note.
+    // The detail pane: installs, README, capabilities, links, the
+    // unverified note.
     harness.click("plugin-row-other", cx);
     assert_eq!(
         page.read_with(cx, |page, _| page.selected().cloned()),
@@ -236,6 +248,9 @@ async fn the_marketplace_lists_by_stars_filters_and_installs(cx: &mut TestAppCon
     );
     for id in [
         "plugin-detail-name",
+        "plugin-detail-installs",
+        "plugin-detail-homepage",
+        "plugin-detail-rate",
         "plugin-detail-install",
         "plugin-detail-capabilities",
         "plugin-detail-unverified",
@@ -244,6 +259,75 @@ async fn the_marketplace_lists_by_stars_filters_and_installs(cx: &mut TestAppCon
     ] {
         assert!(harness.exists(id, cx), "{id}");
     }
+    // Nobody rated it, and its release names no CI run.
+    assert!(!harness.exists("plugin-detail-rating", cx));
+    assert!(!harness.exists("plugin-detail-provenance", cx));
+}
+
+#[gpui_kit::test]
+async fn rated_plugins_show_their_stars_and_unrated_ones_none(cx: &mut TestAppContext) {
+    let harness = Harness::new(cx).await;
+    // The list: stars with the number of ratings, only for rated plugins.
+    assert!(harness.exists("plugin-row-rating-hello", cx));
+    assert!(harness.exists("plugin-row-rating-runner", cx));
+    assert!(harness.exists("plugin-row-other", cx));
+    assert!(!harness.exists("plugin-row-rating-other", cx));
+
+    // The detail pane's header: the stars, and the link to rate.
+    harness.click("plugin-row-hello", cx);
+    for id in [
+        "plugin-detail-rating",
+        "plugin-detail-installs",
+        "plugin-detail-rate",
+    ] {
+        assert!(harness.exists(id, cx), "{id}");
+    }
+    // The published repository is not a chosen one: no notice.
+    assert!(!harness.exists("plugins-unsigned-repository", cx));
+
+    // An installed plugin's row shows its version, not the rating; its
+    // details still do.
+    harness.click("plugin-install-hello", cx);
+    assert!(harness.exists("plugin-enabled-hello", cx));
+    assert!(!harness.exists("plugin-row-rating-hello", cx));
+    assert!(harness.exists("plugin-detail-rating", cx));
+}
+
+#[gpui_kit::test]
+async fn a_chosen_repository_without_a_signature_is_marked_unsigned(cx: &mut TestAppContext) {
+    let harness = Harness::new(cx).await;
+    assert!(!harness.exists("plugins-unsigned-repository", cx));
+
+    // Manage Plugin Repositories…: another repository, which does not sign.
+    let custom = FixtureServer::start();
+    custom.serve(
+        "/index.json",
+        index_json(&[IndexPlugin {
+            id: "custom",
+            stars: 0,
+            downloads: 3,
+            rating: None,
+            tags: &[],
+            versions: vec![release(&custom, "custom", "1.0.0", false)],
+        }]),
+        None,
+    );
+    harness.marketplace.update(cx, |marketplace, cx| {
+        marketplace.set_index_url(Some(custom.url("/index.json")), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(harness.visible(cx), ["custom"]);
+    assert!(harness.exists("plugins-unsigned-repository", cx));
+    harness.marketplace.read_with(cx, |marketplace, _| {
+        assert!(!marketplace.is_index_verified())
+    });
+
+    // Back to the published one.
+    harness
+        .marketplace
+        .update(cx, |marketplace, cx| marketplace.set_index_url(None, cx));
+    cx.run_until_parked();
+    assert!(!harness.exists("plugins-unsigned-repository", cx));
 }
 
 #[gpui_kit::test]

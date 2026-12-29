@@ -17,49 +17,64 @@ definition and Find Usages\n- Inlay type hints\n- `cargo check` on save\n\n## Re
 Install the server with `rustup component add rust-analyzer`.\n";
 
 fn index() -> MarketplaceIndex {
+    // An attested release names the CI run that built it.
     let version = |version: &str, process: bool, attested: bool| {
-        serde_json::json!({
+        let mut release = serde_json::json!({
             "version": version, "api": "0.1",
             "url": format!("https://github.com/example/x/releases/download/v{version}/x.zip"),
+            "download_url": format!("https://plugins.intelicraft.dev/v1/download/x/{version}"),
             "sha256": "00", "size": 1, "published": "2026-12-01T00:00:00Z",
             "prerelease": false, "attested": attested,
             "capabilities": {
                 "process": process, "editor": "read",
                 "fs": [{"root": "project", "access": "read"}],
             },
-        })
+        });
+        if attested {
+            release["provenance"] = serde_json::json!({
+                "repo": "example/x",
+                "workflow": format!("example/x/.github/workflows/release.yml@refs/tags/v{version}"),
+                "commit": "4b64dd3a03ec002258d6268d712fd93716d6ab57",
+                "run_url": "https://github.com/example/x/actions/runs/1",
+            });
+        }
+        release
     };
     let plugin = |id: &str,
                   name: &str,
                   description: &str,
-                  stars: u64,
-                  downloads: u64,
+                  rating: Option<(f64, u64)>,
+                  installs: u64,
                   verified: bool,
                   tags: &[&str],
                   versions: Vec<serde_json::Value>| {
-        serde_json::json!({
+        let mut plugin = serde_json::json!({
             "id": id, "name": name, "description": description,
             "repo": format!("example/{id}"), "tags": tags, "verified": verified,
-            "stars": stars, "downloads": downloads, "updated": "2026-12-01T00:00:00Z",
+            "installs": installs, "updated": "2026-12-01T00:00:00Z",
             "readme": if id == "rust-analyzer-bridge" { README.to_owned() } else { format!("# {name}\n\n{description}") },
             "icon": if verified { Some(ICON) } else { None },
             "versions": versions,
-        })
+        });
+        if let Some((average, count)) = rating {
+            plugin["rating"] = serde_json::json!({"average": average, "count": count});
+        }
+        plugin
     };
     let index = serde_json::json!({
-        "schema": 1,
+        "schema": 2,
         "plugins": [
             plugin("rust-analyzer-bridge", "Rust Analyzer Bridge", "rust-analyzer for Rust files.",
-                   412, 18_400, true, &["language", "rust"],
+                   Some((4.7, 212)), 18_400, true, &["language", "rust"],
                    vec![version("2.1.0", true, false), version("2.0.3", true, true)]),
             plugin("hello-toolwindow", "Hello Tool Window", "A sample tool window with a counter.",
-                   38, 1_250, false, &["demo"], vec![version("0.2.0", false, true), version("0.1.0", false, true)]),
+                   Some((4.0, 9)), 1_250, false, &["demo"], vec![version("0.2.0", false, true), version("0.1.0", false, true)]),
             plugin("todo-highlighter", "TODO Highlighter", "Highlights TODO and FIXME comments.",
-                   129, 6_020, true, &["editor"], vec![version("1.4.2", false, true)]),
+                   Some((3.4, 41)), 6_020, true, &["editor"], vec![version("1.4.2", false, true)]),
             plugin("toml-tools", "TOML Tools", "Formatting and validation for TOML files.",
-                   77, 3_310, false, &["language"], vec![version("0.9.1", false, true)]),
+                   Some((4.3, 18)), 3_310, false, &["language"], vec![version("0.9.1", false, true)]),
             plugin("git-blame-plus", "Git Blame Plus", "Inline blame with commit details.",
-                   15, 420, false, &["vcs"], vec![version("0.3.0", true, false)]),
+                   None, 420, false, &["vcs"], vec![version("0.3.0", true, false)]),
         ],
     });
     MarketplaceIndex::parse(&index.to_string()).expect("the scene's index parses")
@@ -196,7 +211,7 @@ fn dialog_over(
     dialog
 }
 
-/// The unified page: Installed, then Marketplace sorted by stars, the
+/// The unified page: Installed, then Marketplace sorted by rating, the
 /// first installed plugin (with an update) selected.
 pub fn build_marketplace(window: &mut Window, cx: &mut App) -> AnyView {
     dialog(Some("hello-toolwindow"), window, cx).into()
@@ -207,9 +222,9 @@ pub fn build_installed(window: &mut Window, cx: &mut App) -> AnyView {
     dialog(Some("todo-highlighter"), window, cx).into()
 }
 
-/// A verified marketplace plugin's details: Install with the version
-/// selector, the README and capabilities, and the unverified-build note of
-/// its newest release.
+/// A verified marketplace plugin's details: its rating and installs,
+/// Install with the version selector, the README and capabilities, and the
+/// unverified-build note of its newest release.
 pub fn build_detail(window: &mut Window, cx: &mut App) -> AnyView {
     dialog(Some("rust-analyzer-bridge"), window, cx).into()
 }

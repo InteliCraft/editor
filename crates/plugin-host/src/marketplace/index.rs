@@ -24,6 +24,16 @@ pub use plugin_manifest::index::INDEX_SCHEMA;
 /// A grammar built into a release, as the index lists it.
 pub type MarketplaceGrammar = Grammar;
 
+/// The users' rating of a plugin: the average of 1–5 stars and how many
+/// rated.
+pub type MarketplaceRating = Rating;
+
+/// The CI run that built and published a release.
+pub type MarketplaceProvenance = Provenance;
+
+/// Where plugins have their pages on the website; people rate them there.
+const WEBSITE_PLUGINS_URL: &str = "https://intelicraft.dev/plugins";
+
 /// Where the marketplace index is published.
 pub const DEFAULT_INDEX_URL: &str = "https://intelicraft.github.io/plugins/index.json";
 
@@ -120,7 +130,7 @@ pub struct MarketplacePlugin {
     tags: Vec<String>,
     verified: bool,
     stars: u64,
-    downloads: u64,
+    installs: u64,
     rating: Option<Rating>,
     updated: Option<String>,
     readme: Option<String>,
@@ -145,7 +155,7 @@ impl MarketplacePlugin {
             tags: raw.tags,
             verified: raw.verified,
             stars: raw.stars,
-            downloads: raw.installs,
+            installs: raw.installs,
             rating: raw.rating,
             updated: raw.updated,
             readme: raw.readme,
@@ -184,6 +194,11 @@ impl MarketplacePlugin {
         format!("https://github.com/{}/issues", self.repo)
     }
 
+    /// The plugin's page on intelicraft.dev, where signed-in users rate it.
+    pub fn rating_url(&self) -> String {
+        format!("{WEBSITE_PLUGINS_URL}/{}", self.id)
+    }
+
     /// The homepage, or else the repository's page.
     pub fn homepage(&self) -> String {
         self.homepage.clone().unwrap_or_else(|| self.repo_url())
@@ -199,19 +214,21 @@ impl MarketplacePlugin {
         self.verified
     }
 
-    /// The repository's stars: the plugin's rating.
+    /// The repository's GitHub stars.
     pub fn stars(&self) -> u64 {
         self.stars
     }
 
-    /// Downloads of every version, added up.
-    pub fn downloads(&self) -> u64 {
-        self.downloads
+    /// Installs of every version, added up. A schema-1 index counts
+    /// downloads of the release assets instead.
+    pub fn installs(&self) -> u64 {
+        self.installs
     }
 
-    /// The users' rating; `None` from an index without ratings.
-    pub fn rating(&self) -> Option<Rating> {
-        self.rating
+    /// The users' rating; `None` while nobody has rated the plugin, and
+    /// from an index without ratings.
+    pub fn rating(&self) -> Option<MarketplaceRating> {
+        self.rating.filter(|rating| rating.count > 0)
     }
 
     /// When the newest stable version was published (RFC 3339).
@@ -384,7 +401,7 @@ impl MarketplaceVersion {
     }
 
     /// The CI run that built and published it (schema 2).
-    pub fn provenance(&self) -> Option<&Provenance> {
+    pub fn provenance(&self) -> Option<&MarketplaceProvenance> {
         self.provenance.as_ref()
     }
 }
@@ -392,11 +409,12 @@ impl MarketplaceVersion {
 /// How the marketplace list is ordered.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SortBy {
-    /// Most stars first (the default).
+    /// Best rated first (the default): by the average, then by how many
+    /// rated; plugins nobody rated come last, most GitHub stars first.
     #[default]
-    Stars,
-    /// Most downloads first.
-    Downloads,
+    Rating,
+    /// Most installs first.
+    Installs,
     /// By name, A to Z.
     Name,
     /// Most recently updated first.
@@ -405,22 +423,40 @@ pub enum SortBy {
 
 impl SortBy {
     /// Every order, as the search options list them.
-    pub const ALL: [Self; 4] = [Self::Stars, Self::Downloads, Self::Name, Self::Updated];
+    pub const ALL: [Self; 4] = [Self::Rating, Self::Installs, Self::Name, Self::Updated];
 
     /// The `/sortBy:` value.
     pub fn keyword(self) -> &'static str {
         match self {
-            Self::Stars => "stars",
-            Self::Downloads => "downloads",
+            Self::Rating => "rating",
+            Self::Installs => "installs",
             Self::Name => "name",
             Self::Updated => "updated",
         }
     }
 
+    /// The order's name in the search options.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rating => "Rating",
+            Self::Installs => "Installs",
+            Self::Name => "Name",
+            Self::Updated => "Updated",
+        }
+    }
+
+    /// The order `text` names: a [`keyword`](Self::keyword), or `stars` and
+    /// `downloads`, as rating and installs were called before index
+    /// schema 2.
     fn parse(text: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
             .find(|sort| sort.keyword().eq_ignore_ascii_case(text))
+            .or_else(|| match text.to_ascii_lowercase().as_str() {
+                "stars" => Some(Self::Rating),
+                "downloads" => Some(Self::Installs),
+                _ => None,
+            })
     }
 }
 
@@ -490,8 +526,19 @@ impl SearchQuery {
 
     fn sort(&self, plugins: &mut [&MarketplacePlugin]) {
         match self.sort {
-            SortBy::Stars => plugins.sort_by_key(|plugin| Reverse(plugin.stars)),
-            SortBy::Downloads => plugins.sort_by_key(|plugin| Reverse(plugin.downloads)),
+            SortBy::Rating => plugins.sort_by(|a, b| {
+                let key = |plugin: &MarketplacePlugin| {
+                    let rating = plugin.rating();
+                    (
+                        rating.map_or(0.0, |rating| rating.average),
+                        rating.map_or(0, |rating| rating.count),
+                        plugin.stars,
+                    )
+                };
+                let (a, b) = (key(a), key(b));
+                b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)).then(b.2.cmp(&a.2))
+            }),
+            SortBy::Installs => plugins.sort_by_key(|plugin| Reverse(plugin.installs)),
             SortBy::Name => plugins.sort_by_key(|plugin| plugin.name.to_lowercase()),
             // RFC 3339 timestamps in UTC sort as text.
             SortBy::Updated => plugins.sort_by(|a, b| b.updated.cmp(&a.updated)),
@@ -606,7 +653,8 @@ mod tests {
         )
         .unwrap();
         let plugin = index.plugin("a").unwrap();
-        assert_eq!(plugin.downloads(), 4);
+        assert_eq!(plugin.installs(), 4);
+        assert_eq!(plugin.rating_url(), "https://intelicraft.dev/plugins/a");
         let rating = plugin.rating().unwrap();
         assert_eq!((rating.average, rating.count), (4.5, 2));
         let version = &plugin.versions()[0];
@@ -632,11 +680,62 @@ mod tests {
                 .map(|plugin| plugin.id().to_owned())
                 .collect()
         };
+        // Nobody rated in a schema-1 index: the GitHub stars order it.
         assert_eq!(ids(""), ["b", "a"]);
+        assert_eq!(ids("/sortBy:rating"), ["b", "a"]);
+        assert_eq!(ids("/sortBy:installs"), ["a", "b"]);
+        // What the orders were called before schema 2.
         assert_eq!(ids("/sortBy:downloads"), ["a", "b"]);
+        assert_eq!(ids("/sortBy:stars"), ["b", "a"]);
+        assert_eq!(ids("/sortBy:Installs"), ["a", "b"]);
         assert_eq!(ids("/sortBy:name"), ["a", "b"]);
         assert_eq!(ids("/sortBy:updated"), ["b", "a"]);
         assert_eq!(ids("/tag:lang"), ["a"]);
         assert_eq!(ids("BET"), ["b"]);
+    }
+
+    #[test]
+    fn sorts_by_rating_then_count_with_the_unrated_last() {
+        let plugin = |id: &str, rating: Option<(f64, u64)>, stars: u64, installs: u64| {
+            let mut plugin = serde_json::json!({
+                "id": id, "repo": format!("o/{id}"), "stars": stars, "installs": installs,
+                "versions": [],
+            });
+            if let Some((average, count)) = rating {
+                plugin["rating"] = serde_json::json!({"average": average, "count": count});
+            }
+            plugin
+        };
+        let index = serde_json::json!({"schema": 2, "plugins": [
+            plugin("unrated", None, 900, 5),
+            plugin("good-few", Some((4.5, 2)), 1, 70),
+            plugin("fair", Some((3.0, 400)), 50, 9000),
+            plugin("good-many", Some((4.5, 31)), 0, 60),
+            // An average without raters is not a rating.
+            plugin("empty", Some((5.0, 0)), 2, 1),
+        ]});
+        let index = MarketplaceIndex::parse(&index.to_string()).unwrap();
+        let ids = |query: &str| -> Vec<String> {
+            index
+                .search(&SearchQuery::parse(query))
+                .iter()
+                .map(|plugin| plugin.id().to_owned())
+                .collect()
+        };
+        let by_rating = ["good-many", "good-few", "fair", "unrated", "empty"];
+        assert_eq!(ids(""), by_rating);
+        assert_eq!(ids("/sortBy:rating"), by_rating);
+        assert_eq!(ids("/sortBy:stars"), by_rating);
+        let by_installs = ["fair", "good-few", "good-many", "unrated", "empty"];
+        assert_eq!(ids("/sortBy:installs"), by_installs);
+        assert_eq!(ids("/sortBy:downloads"), by_installs);
+        assert_eq!(SearchQuery::parse("x").sort_by(), SortBy::Rating);
+        assert_eq!(
+            SearchQuery::parse("/sortBy:downloads").sort_by(),
+            SortBy::Installs
+        );
+        assert_eq!(index.plugin("empty").unwrap().rating(), None);
+        // An unknown order stays text, as before.
+        assert_eq!(SearchQuery::parse("/sortBy:size").text(), "/sortby:size");
     }
 }

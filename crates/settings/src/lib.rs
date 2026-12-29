@@ -39,6 +39,7 @@ mod nodejs;
 mod notifications;
 mod page;
 mod plugin_dialogs;
+mod plugin_rating;
 mod plugin_settings;
 mod plugins;
 mod plugins_page;

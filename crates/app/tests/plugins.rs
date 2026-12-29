@@ -314,6 +314,7 @@ async fn installing_from_the_marketplace_adds_the_plugin_to_the_window(cx: &mut 
             id: ID,
             stars: 7,
             downloads: 100,
+            rating: None,
             tags: &["demo"],
             versions: vec![(
                 "0.2.0".into(),

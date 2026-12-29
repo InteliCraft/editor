@@ -57,7 +57,8 @@ refuse a `schema` newer than they know.
 ```
 
 - Versions are newest first. Yanked versions and hidden plugins are left out.
-- `rating` is absent when nobody has rated. `installs` counts deduplicated
+- `rating` is absent when nobody has rated (readers also treat
+  `"count": 0` as unrated). `installs` counts deduplicated
   installs (see downloads). Schema 1 named the plugin count `downloads`;
   readers accept both.
 - `capabilities.process` is `true` whenever `process_rules` is non-empty, so
@@ -78,13 +79,21 @@ ed25519 <key-id> <base64 signature>
 key. The editor pins the public keys it trusts (several, for rotation) and
 requires a valid signature from one of them for the default index URL.
 
+- The signature's URL is the index URL plus `.sig`; index URLs carry no
+  query string.
+- The server serves the index and its signature from one in-memory snapshot
+  and swaps both at once, so a pair fetched back to back matches unless a
+  publish lands in between. On a mismatch the editor fetches the pair once
+  more.
+
 ## Downloads
 
 ### `GET /v1/download/<id>/<version>`
 
 Counts an install and answers `302 Found` with `Location:` the version's
 GitHub asset `url`. 404 for an unknown or yanked version. A client must
-still check the SHA-256 from the signed index.
+still check the SHA-256 from the signed index. The editor does not fall
+back to `url` when this fails.
 
 Counting: one install per (client IP, plugin, version, UTC day). The server
 keeps only a hash of those with a random salt that lives in memory for the

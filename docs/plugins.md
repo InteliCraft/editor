@@ -27,9 +27,10 @@ Settings › Plugins has two tabs:
 - **Marketplace** lists the plugins of the registry,
   [`InteliCraft/plugins`](https://github.com/InteliCraft/plugins), from its
   `index.json`. The search field filters by name and description, and takes
-  `/tag:<tag>` and `/sortBy:stars|downloads|name|updated` (stars by default:
-  a plugin's GitHub stars are its rating). Pre-releases show only when the
-  version selector's "Pre-releases" box is ticked.
+  `/tag:<tag>` and `/sortBy:rating|installs|name|updated` (rating by
+  default; `stars` and `downloads` still work as other names for the first
+  two). Pre-releases show only when the version selector's "Pre-releases" box
+  is ticked.
 - **Installed** lists what is on this machine, with Update for the plugins
   that have one, and the development packages separately.
 
@@ -44,7 +45,33 @@ only from the index's host, `github.com`, `objects.githubusercontent.com` and
 `release-assets.githubusercontent.com` (checked on every redirect). Archives
 are unpacked into `<plugins dir>/.staging/` and must not hold absolute paths,
 `..` or links; the finished package replaces `<plugins dir>/<id>/` in one
-rename. Releases without a GitHub build attestation show "Unverified build".
+rename. Releases without a GitHub build attestation show "Unverified build";
+a release the index has build provenance for shows "Built by `<workflow>` at
+`<commit>`", linking the CI run.
+
+**Ratings and installs.** An index of schema 2 (the marketplace server,
+[`docs/marketplace-api.md`](marketplace-api.md)) carries each plugin's
+rating, the average of the users' 1–5 stars and how many rated, and its
+install count. A list row shows the installs and five stars with the number
+of ratings; the detail pane adds the average and "Rate on intelicraft.dev",
+which opens the plugin's page on the website: ratings are given there, the
+editor only shows them. A plugin nobody has rated shows no stars and sorts
+after the rated ones. Installs and updates fetch a release through the
+index's `download_url` when it has one, so the server counts the install and
+redirects to the GitHub asset; the size and SHA-256 are checked all the same.
+A schema-1 index has no ratings and counts GitHub downloads instead.
+
+**The signed index.** The marketplace server signs its index: next to
+`index.json` it publishes `index.json.sig`, an Ed25519 signature over the
+index's exact bytes (`ed25519 <key-id> <base64>`). The editor pins the public
+keys it trusts in `crates/plugin-host/src/marketplace/keys.rs` (several, so a
+key can be rotated) and, once that list has a key, refuses the default
+repository's index when the signature is missing, malformed, by another key
+or does not match. The signature is cached beside the index, so a `304 Not
+Modified` costs no second request, and the cached pair is checked again each
+time it is used. A repository set in Manage Plugin Repositories… need not be
+signed; the list then says "Unsigned repository". The key list is empty until
+the server is deployed, and until then no index is checked.
 
 The marketplace checks for updates at startup and every 24 hours, and shows
 "Plugin updates available" with an Update link; Settings › Plugins and its

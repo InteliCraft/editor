@@ -15,6 +15,7 @@ use semver::Version;
 
 use super::client::{MarketplaceClient, MarketplaceError, ProxySetting};
 use super::index::{DEFAULT_INDEX_URL, MarketplaceIndex};
+use super::keys::TRUSTED_KEYS;
 use crate::manager::{PermissionRequest, PluginManager};
 use crate::package::{self, StagedPackage};
 
@@ -27,6 +28,7 @@ pub struct MarketplaceConfig {
     index_url: Option<String>,
     cache_dir: Option<PathBuf>,
     proxy: Option<ProxySetting>,
+    trusted_keys: Option<Vec<[u8; 32]>>,
 }
 
 impl MarketplaceConfig {
@@ -58,6 +60,14 @@ impl MarketplaceConfig {
     /// Uses `proxy` instead of the resolver's.
     pub fn with_proxy(mut self, proxy: ProxySetting) -> Self {
         self.proxy = Some(proxy);
+        self
+    }
+
+    /// Trusts `keys` (Ed25519 public keys) to sign the index instead of the
+    /// pinned [`TRUSTED_KEYS`]. With any key trusted, the index must be
+    /// signed by one unless the user chose another repository.
+    pub fn with_trusted_keys(mut self, keys: impl Into<Vec<[u8; 32]>>) -> Self {
+        self.trusted_keys = Some(keys.into());
         self
     }
 }
@@ -149,6 +159,7 @@ pub struct Marketplace {
     manager: Entity<PluginManager>,
     config: MarketplaceConfig,
     index: Option<Arc<MarketplaceIndex>>,
+    index_verified: bool,
     loading: bool,
     load_error: Option<SharedString>,
     operations: HashMap<SharedString, Operation>,
@@ -175,6 +186,7 @@ impl Marketplace {
             manager,
             config,
             index: None,
+            index_verified: false,
             loading: false,
             load_error: None,
             operations: HashMap::new(),
@@ -211,12 +223,28 @@ impl Marketplace {
         self.manager
             .update(cx, |manager, _| manager.set_index_url(url));
         self.index = None;
+        self.index_verified = false;
         self.refresh(cx);
     }
 
-    /// The client for the current index URL.
+    /// Whether the user chose a repository of their own (Manage Plugin
+    /// Repositories…) instead of the published one.
+    pub fn is_custom_repository(&self, cx: &App) -> bool {
+        self.manager.read(cx).index_url().is_some()
+    }
+
+    /// The client for the current index URL. The published repository must
+    /// be signed by a trusted key once there is one; a repository the user
+    /// chose may be unsigned.
     pub fn client(&self, cx: &App) -> MarketplaceClient {
-        let mut client = MarketplaceClient::new(self.index_url(cx));
+        let trusted_keys = self
+            .config
+            .trusted_keys
+            .clone()
+            .unwrap_or_else(|| TRUSTED_KEYS.to_vec());
+        let mut client = MarketplaceClient::new(self.index_url(cx))
+            .with_signature_required(!self.is_custom_repository(cx) && !trusted_keys.is_empty())
+            .with_trusted_keys(trusted_keys);
         if let Some(dir) = &self.config.cache_dir {
             client = client.with_cache_dir(dir);
         }
@@ -229,6 +257,12 @@ impl Marketplace {
     /// The last index fetched.
     pub fn index(&self) -> Option<&Arc<MarketplaceIndex>> {
         self.index.as_ref()
+    }
+
+    /// Whether the last index fetched carries a valid signature by a
+    /// trusted key. A repository the user chose may be unsigned.
+    pub fn is_index_verified(&self) -> bool {
+        self.index.is_some() && self.index_verified
     }
 
     /// Whether the index is being fetched.
@@ -251,10 +285,11 @@ impl Marketplace {
         self.errors.get(plugin_id)
     }
 
-    /// Uses `index` as if it had just been fetched (previews, offline
-    /// scenes).
+    /// Uses `index` as if it had just been fetched, unsigned (previews,
+    /// offline scenes).
     pub fn set_index(&mut self, index: MarketplaceIndex, cx: &mut Context<Self>) {
         self.index = Some(Arc::new(index));
+        self.index_verified = false;
         self.load_error = None;
         cx.emit(MarketplaceEvent::IndexLoaded);
         cx.notify();
@@ -301,6 +336,7 @@ impl Marketplace {
                 this.loading = false;
                 match result {
                     Ok(fetch) => {
+                        this.index_verified = fetch.is_verified();
                         this.index = Some(Arc::new(fetch.into_index()));
                         this.load_error = None;
                         cx.emit(MarketplaceEvent::IndexLoaded);

@@ -24,7 +24,8 @@ use ij_assets::{IconSize, IjIcon, icons};
 use ij_theme::{ActiveIjTheme as _, IjColor, ij_px, ij_px_f, ij_radius};
 use ij_ui::{ActionButton, CheckBox, LinkLabel, OnOffButton, PushButton, SearchField};
 use plugin_host::marketplace::{
-    Marketplace, MarketplaceIndex, MarketplacePlugin, MarketplaceVersion, Operation, SearchQuery,
+    Marketplace, MarketplaceIndex, MarketplacePlugin, MarketplaceProvenance, MarketplaceRating,
+    MarketplaceVersion, Operation, SearchQuery, SortBy,
 };
 use plugin_host::{
     CapabilityRule, PermissionGrant, PermissionRequest, PluginManager, PluginStatus,
@@ -35,6 +36,7 @@ use crate::plugin_dialogs::{
     capability_lines, open_permission_dialog, open_repository_dialog, rule_groups, rule_id,
     rule_label, rule_row,
 };
+use crate::plugin_rating::{RatingStars, rating_text};
 use crate::plugins::slot;
 use crate::widgets::ui_font;
 
@@ -90,8 +92,8 @@ struct Row {
     id: SharedString,
     name: SharedString,
     verified: bool,
-    stars: Option<u64>,
-    downloads: Option<u64>,
+    rating: Option<MarketplaceRating>,
+    installs: Option<u64>,
     version: Option<SharedString>,
     vendor: Option<SharedString>,
     dimmed: bool,
@@ -489,8 +491,8 @@ impl PluginsPage {
                     id: plugin.id().to_owned().into(),
                     name: plugin.name().to_owned().into(),
                     verified: plugin.is_verified(),
-                    stars: Some(plugin.stars()),
-                    downloads: Some(plugin.downloads()),
+                    rating: plugin.rating(),
+                    installs: Some(plugin.installs()),
                     version: None,
                     vendor: plugin
                         .repo()
@@ -538,8 +540,8 @@ impl PluginsPage {
                 id: info.id().to_owned().into(),
                 name: manifest.name().to_owned().into(),
                 verified: entry.as_ref().is_some_and(MarketplacePlugin::is_verified),
-                stars: None,
-                downloads: None,
+                rating: None,
+                installs: None,
                 version: Some(manifest.version().to_string().into()),
                 vendor: None,
                 dimmed: !manager.is_enabled_by_user(info.id()),
@@ -668,12 +670,19 @@ impl PluginsPage {
                 (message.into(), text.info_foreground())
             })
         });
+        // A repository the user chose need not sign its index.
+        let unsigned = marketplace.is_some_and(|marketplace| {
+            marketplace.index().is_some()
+                && marketplace.is_custom_repository(cx)
+                && !marketplace.is_index_verified()
+        });
         let count = sections.len();
         div()
             .id("plugins-list")
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.list_scroll)
+            .when(unsigned, |this| this.child(unsigned_notice(cx)))
             .children(sections.into_iter().enumerate().map(|(ix, section)| {
                 let last = ix + 1 == count;
                 self.render_section(section, last, cx)
@@ -841,8 +850,9 @@ impl PluginsPage {
                                     .when(row.verified, |this| this.child(verified_badge(cx))),
                             )
                             .child(meta_line(
-                                row.stars,
-                                row.downloads,
+                                &id,
+                                row.installs,
+                                row.rating,
                                 row.version.clone().or(row.vendor.clone()),
                                 cx,
                             )),
@@ -1092,18 +1102,33 @@ impl PluginsPage {
                         |this| this.child(verified_badge(cx)),
                     ),
             )
-            .when_some(
-                entry.as_ref().map(MarketplacePlugin::homepage),
-                |this, url| {
-                    this.child(
-                        div().mt(ij_px(plugins.detail_name_gap(), cx)).child(
+            .when_some(entry.as_ref(), |this, entry| {
+                let homepage = entry.homepage();
+                let rate = entry.rating_url();
+                this.child(
+                    div()
+                        .mt(ij_px(plugins.list_line_gap(), cx))
+                        .child(detail_metrics(entry, cx)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_x(ij_px(plugins.meta_gap() * 2, cx))
+                        .mt(ij_px(plugins.detail_name_gap(), cx))
+                        .child(
                             LinkLabel::new("plugin-detail-homepage", "Plugin homepage")
                                 .external(true)
-                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                                .on_click(move |_, _, cx| cx.open_url(&homepage)),
+                        )
+                        .child(
+                            LinkLabel::new("plugin-detail-rate", "Rate on intelicraft.dev")
+                                .external(true)
+                                .on_click(move |_, _, cx| cx.open_url(&rate)),
                         ),
-                    )
-                },
-            )
+                )
+            })
             .child(div().mt(ij_px(plugins.detail_row_gap(), cx)).child(buttons))
             .when_some(error, |this, error| {
                 this.child(
@@ -1125,6 +1150,19 @@ impl PluginsPage {
                         "Unverified build: GitHub has no build attestation for this release",
                         cx,
                     )))
+                },
+            )
+            .when_some(
+                chosen.as_ref().and_then(MarketplaceVersion::provenance),
+                |this, provenance| {
+                    let run = provenance.run_url.clone();
+                    this.child(
+                        div().mt(ij_px(settings.row_gap(), cx)).child(
+                            LinkLabel::new("plugin-detail-provenance", built_by(provenance))
+                                .external(true)
+                                .on_click(move |_, _, cx| cx.open_url(&run)),
+                        ),
+                    )
                 },
             )
             .when(needs_permission || denied, |this| {
@@ -1241,14 +1279,6 @@ impl PluginsPage {
             .flex()
             .flex_col()
             .gap(ij_px(settings.row_gap() * 2, cx))
-            .when(entry.is_some(), |this| {
-                this.child(meta_line(
-                    entry.as_ref().map(MarketplacePlugin::stars),
-                    entry.as_ref().map(MarketplacePlugin::downloads),
-                    None,
-                    cx,
-                ))
-            })
             .when_some(
                 entry.as_ref().filter(|entry| !entry.tags().is_empty()),
                 |this, entry| this.child(tag_row(entry.tags(), cx)),
@@ -1489,13 +1519,13 @@ impl PluginsHeader {
     }
 }
 
-/// The filter menu's sort orders, as `/sortBy:` options.
-const SORT_OPTIONS: [(&str, &str); 4] = [
-    ("Rating", "/sortBy:stars"),
-    ("Downloads", "/sortBy:downloads"),
-    ("Name", "/sortBy:name"),
-    ("Updated", "/sortBy:updated"),
-];
+/// The filter menu's sort orders, with the `/sortBy:` option each puts in
+/// the search field.
+fn sort_options() -> impl Iterator<Item = (&'static str, String)> {
+    SortBy::ALL
+        .into_iter()
+        .map(|sort| (sort.label(), format!("/sortBy:{}", sort.keyword())))
+}
 
 impl RenderOnce for PluginsHeader {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -1543,11 +1573,11 @@ impl RenderOnce for PluginsHeader {
                                     .tooltip("Sort and Filter")
                                     .popup_menu(move |menu, _, _| {
                                         let mut menu = menu.label("Sort By");
-                                        for (label, option) in SORT_OPTIONS {
+                                        for (label, option) in sort_options() {
                                             let search = filter_search.clone();
                                             menu = menu.item(PopupMenuItem::new(label).on_click(
                                                 move |_, window, cx| {
-                                                    set_option(&search, option, window, cx)
+                                                    set_option(&search, &option, window, cx)
                                                 },
                                             ));
                                         }
@@ -1639,38 +1669,168 @@ fn verified_badge(cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// An icon and a number of the metadata line.
+fn metric(icon: ij_assets::IconKey, value: String, cx: &App) -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .gap(ij_px(cx.ij_tokens().plugins().list_line_gap() / 2, cx))
+        .child(IjIcon::new(icon).size(IconSize::XSmall))
+        .child(SharedString::from(value))
+}
+
+/// The stars of a rating and what follows them. Nothing is drawn for a
+/// plugin nobody rated.
+fn rating_stars(
+    id: SharedString,
+    rating: MarketplaceRating,
+    after: String,
+    cx: &App,
+) -> AnyElement {
+    div()
+        .id(ElementId::from(id))
+        .test_support()
+        .flex()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .gap(ij_px(cx.ij_tokens().plugins().list_line_gap(), cx))
+        .child(RatingStars::new(rating.average))
+        .child(SharedString::from(after))
+        .into_any_element()
+}
+
+/// A list row's second line: installs, the rating's stars with how many
+/// rated, and the version or the vendor.
 fn meta_line(
-    stars: Option<u64>,
-    downloads: Option<u64>,
+    id: &SharedString,
+    installs: Option<u64>,
+    rating: Option<MarketplaceRating>,
     version: Option<SharedString>,
     cx: &App,
 ) -> AnyElement {
     let plugins = *cx.ij_tokens().plugins();
     let text = *cx.ij_tokens().text();
-    let item = |icon, value: String| {
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(ij_px(plugins.list_line_gap() / 2, cx))
-            .child(IjIcon::new(icon).size(IconSize::XSmall))
-            .child(SharedString::from(value))
-    };
     div()
         .flex()
         .flex_row()
         .items_center()
         .gap(ij_px(plugins.meta_gap(), cx))
+        .overflow_hidden()
         .text_size(ui_font(plugins.meta_font_delta(), cx))
         .text_color(text.info_foreground())
         .whitespace_nowrap()
-        .when_some(downloads, |this, downloads| {
-            this.child(item(icons::general::DOWNLOAD, compact_count(downloads)))
+        .when_some(installs, |this, installs| {
+            this.child(metric(
+                icons::general::DOWNLOAD,
+                compact_count(installs),
+                cx,
+            ))
         })
-        .when_some(stars, |this, stars| {
-            this.child(item(icons::nodes::STAR, compact_count(stars)))
+        .when_some(rating, |this, rating| {
+            this.child(rating_stars(
+                format!("plugin-row-rating-{id}").into(),
+                rating,
+                format!("({})", compact_count(rating.count)),
+                cx,
+            ))
         })
-        .when_some(version, |this, version| this.child(version))
+        .when_some(version, |this, version| {
+            this.child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(version),
+            )
+        })
+        .into_any_element()
+}
+
+/// The line under the detail pane's name: the rating's stars, its average
+/// and how many rated, then the installs.
+fn detail_metrics(plugin: &MarketplacePlugin, cx: &App) -> AnyElement {
+    let plugins = *cx.ij_tokens().plugins();
+    let text = *cx.ij_tokens().text();
+    div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_x(ij_px(plugins.meta_gap() * 2, cx))
+        .text_size(ui_font(plugins.meta_font_delta(), cx))
+        .text_color(text.info_foreground())
+        .whitespace_nowrap()
+        .when_some(plugin.rating(), |this, rating| {
+            let raters = match rating.count {
+                1 => "1 rating".to_owned(),
+                count => format!("{} ratings", compact_count(count)),
+            };
+            this.child(rating_stars(
+                "plugin-detail-rating".into(),
+                rating,
+                format!("{} \u{b7} {raters}", rating_text(rating.average)),
+                cx,
+            ))
+        })
+        .child(
+            metric(
+                icons::general::DOWNLOAD,
+                match plugin.installs() {
+                    1 => "1 install".to_owned(),
+                    installs => format!("{} installs", compact_count(installs)),
+                },
+                cx,
+            )
+            .id("plugin-detail-installs")
+            .test_support(),
+        )
+        .into_any_element()
+}
+
+/// "Built by release.yml at 0123abc": the workflow file and the short
+/// commit of the CI run that published a release.
+fn built_by(provenance: &MarketplaceProvenance) -> String {
+    // `owner/name/.github/workflows/release.yml@refs/tags/v1.0.0`.
+    let workflow = provenance
+        .workflow
+        .split('@')
+        .next()
+        .and_then(|path| path.rsplit('/').next())
+        .filter(|file| !file.is_empty())
+        .unwrap_or(&provenance.repo);
+    let commit = provenance.commit.get(..7).unwrap_or(&provenance.commit);
+    format!("Built by {workflow} at {commit}")
+}
+
+/// "Unsigned repository": the index of a repository the user chose carries
+/// no signature by a key this build trusts.
+fn unsigned_notice(cx: &App) -> AnyElement {
+    let plugins = *cx.ij_tokens().plugins();
+    let insets = plugins.section_header_insets();
+    div()
+        .id("plugins-unsigned-repository")
+        .test_support()
+        .flex()
+        .flex_row()
+        .items_center()
+        .pt(ij_px(insets.top, cx))
+        .pl(ij_px(insets.left, cx))
+        .pr(ij_px(insets.right, cx))
+        .gap(ij_px(plugins.list_line_gap(), cx))
+        .text_size(ui_font(plugins.meta_font_delta(), cx))
+        .text_color(plugins.warning_foreground())
+        .child(IjIcon::new(icons::status::WARNING).size(IconSize::XSmall))
+        .child("Unsigned repository")
+        .tooltip(|window, cx| {
+            ij_ui::IjTooltip::new(
+                "This repository does not sign its plugin list. Downloads are still checked \
+                 against the list.",
+            )
+            .build(window, cx)
+        })
         .into_any_element()
 }
 
@@ -1789,7 +1949,38 @@ impl RenderOnce for PluginButton {
 
 #[cfg(test)]
 mod tests {
-    use super::compact_count;
+    use super::{MarketplaceProvenance, built_by, compact_count, sort_options};
+
+    #[test]
+    fn the_sort_options_are_the_index_s_orders() {
+        let options: Vec<(&str, String)> = sort_options().collect();
+        assert_eq!(
+            options,
+            [
+                ("Rating", "/sortBy:rating".to_owned()),
+                ("Installs", "/sortBy:installs".to_owned()),
+                ("Name", "/sortBy:name".to_owned()),
+                ("Updated", "/sortBy:updated".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn provenance_names_the_workflow_file_and_the_short_commit() {
+        let provenance = MarketplaceProvenance {
+            repo: "o/a".into(),
+            workflow: "o/a/.github/workflows/release.yml@refs/tags/v1.0.0".into(),
+            commit: "0123456789abcdef0123456789abcdef01234567".into(),
+            run_url: "https://github.com/o/a/actions/runs/1".into(),
+        };
+        assert_eq!(built_by(&provenance), "Built by release.yml at 0123456");
+        let odd = MarketplaceProvenance {
+            workflow: String::new(),
+            commit: "abc".into(),
+            ..provenance
+        };
+        assert_eq!(built_by(&odd), "Built by o/a at abc");
+    }
 
     #[test]
     fn counts_are_compact() {

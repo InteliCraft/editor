@@ -201,16 +201,25 @@ pub struct IndexPlugin<'a> {
     pub id: &'a str,
     /// Stars.
     pub stars: u64,
-    /// Downloads.
+    /// Downloads (schema 1) or installs (schema 2).
     pub downloads: u64,
+    /// The users' rating, `(average, count)`; with one, the index is
+    /// schema 2.
+    pub rating: Option<(f64, u64)>,
     /// Tags.
     pub tags: &'a [&'a str],
     /// `(version, url, sha256, size, capabilities JSON, prerelease)`.
     pub versions: Vec<(String, String, String, u64, String, bool)>,
 }
 
-/// An `index.json` (schema 1) for `plugins`.
+/// An `index.json` for `plugins`: schema 1, or schema 2 when a plugin has
+/// a rating.
 pub fn index_json(plugins: &[IndexPlugin<'_>]) -> String {
+    let schema = if plugins.iter().any(|plugin| plugin.rating.is_some()) {
+        2
+    } else {
+        1
+    };
     let plugins: Vec<serde_json::Value> = plugins
         .iter()
         .map(|plugin| {
@@ -232,7 +241,7 @@ pub fn index_json(plugins: &[IndexPlugin<'_>]) -> String {
                     })
                 })
                 .collect();
-            serde_json::json!({
+            let mut entry = serde_json::json!({
                 "id": plugin.id,
                 "name": format!("Plugin {}", plugin.id),
                 "description": format!("The {} plugin.", plugin.id),
@@ -241,18 +250,55 @@ pub fn index_json(plugins: &[IndexPlugin<'_>]) -> String {
                 "tags": plugin.tags,
                 "verified": plugin.stars > 10,
                 "stars": plugin.stars,
-                "downloads": plugin.downloads,
                 "updated": "2026-12-01T00:00:00Z",
                 "readme": format!("# Plugin {}\n\nIt does things.", plugin.id),
                 "icon": null,
                 "versions": versions,
-            })
+            });
+            let count = if schema == 1 { "downloads" } else { "installs" };
+            entry[count] = plugin.downloads.into();
+            if let Some((average, count)) = plugin.rating {
+                entry["rating"] = serde_json::json!({"average": average, "count": count});
+            }
+            entry
         })
         .collect();
     serde_json::json!({
-        "schema": 1,
+        "schema": schema,
         "generated": "2026-12-18T00:00:00Z",
         "plugins": plugins,
     })
     .to_string()
+}
+
+/// An Ed25519 key that signs fixture indexes the way the marketplace server
+/// does.
+pub struct IndexSigner {
+    key: ed25519_dalek::SigningKey,
+}
+
+impl IndexSigner {
+    /// The key made from `seed`; the same seed gives the same key.
+    pub fn new(seed: u8) -> Self {
+        Self {
+            key: ed25519_dalek::SigningKey::from_bytes(&[seed; 32]),
+        }
+    }
+
+    /// The public key, as a client trusts it.
+    pub fn public_key(&self) -> [u8; 32] {
+        self.key.verifying_key().to_bytes()
+    }
+
+    /// The text of `index.json.sig` for `index`:
+    /// `ed25519 <key-id> <base64 signature>`.
+    pub fn sign(&self, index: &[u8]) -> String {
+        use base64::Engine as _;
+        use ed25519_dalek::Signer as _;
+        format!(
+            "ed25519 {} {}\n",
+            crate::marketplace::key_id(&self.public_key()),
+            base64::engine::general_purpose::STANDARD.encode(self.key.sign(index).to_bytes())
+        )
+    }
 }

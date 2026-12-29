@@ -1,5 +1,6 @@
-//! The marketplace's HTTP side: fetching `index.json` with an ETag cache,
-//! and downloading release assets, from allowed hosts only.
+//! The marketplace's HTTP side: fetching `index.json` with an ETag cache
+//! and checking its signature, and downloading release assets, from allowed
+//! hosts only.
 //!
 //! Every call blocks; run them on the background executor.
 
@@ -14,7 +15,9 @@ use std::{
 use sha2::{Digest as _, Sha256};
 use ureq::http::{StatusCode, Uri};
 
-use super::index::{IndexError, MarketplaceIndex, MarketplaceVersion};
+use super::index::{DEFAULT_INDEX_URL, IndexError, MarketplaceIndex, MarketplaceVersion};
+use super::keys::TRUSTED_KEYS;
+use super::signature::{SignatureError, verify_index};
 use crate::package::{self, InstallError, StagedPackage};
 
 /// Hosts release assets may be downloaded from, besides the index's own:
@@ -29,6 +32,8 @@ pub const RELEASE_HOSTS: [&str; 3] = [
 
 /// The largest index accepted.
 const MAX_INDEX_BYTES: u64 = 32 * 1024 * 1024;
+/// The largest signature file accepted; a real one is about 120 bytes.
+const MAX_SIGNATURE_BYTES: u64 = 1024;
 /// The largest release asset accepted, whatever the index says.
 const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
 /// Redirects followed per request.
@@ -166,6 +171,8 @@ pub enum MarketplaceError {
     },
     /// The index could not be read.
     Index(IndexError),
+    /// The index's signature is required and was missing or wrong.
+    Signature(SignatureError),
     /// The download or its package was rejected.
     Install(InstallError),
     /// The index does not list this plugin or version.
@@ -186,6 +193,7 @@ impl std::fmt::Display for MarketplaceError {
             Self::Network(message) => write!(f, "cannot reach the plugin repository: {message}"),
             Self::Status { status, url } => write!(f, "{url} answered HTTP {status}"),
             Self::Index(error) => error.fmt(f),
+            Self::Signature(error) => error.fmt(f),
             Self::Install(error) => error.fmt(f),
             Self::NotFound(what) => write!(f, "the plugin repository has no {what}"),
             Self::Incompatible(id) => write!(
@@ -210,11 +218,18 @@ impl From<IndexError> for MarketplaceError {
     }
 }
 
+impl From<SignatureError> for MarketplaceError {
+    fn from(error: SignatureError) -> Self {
+        Self::Signature(error)
+    }
+}
+
 /// A fetched index.
 #[derive(Clone, Debug)]
 pub struct IndexFetch {
     index: MarketplaceIndex,
     not_modified: bool,
+    verified: bool,
 }
 
 impl IndexFetch {
@@ -233,6 +248,12 @@ impl IndexFetch {
     pub fn is_not_modified(&self) -> bool {
         self.not_modified
     }
+
+    /// Whether the index carries a valid signature by a trusted key. An
+    /// index a client takes without one (a custom repository) is unsigned.
+    pub fn is_verified(&self) -> bool {
+        self.verified
+    }
 }
 
 /// Fetches the index and release assets of one plugin repository.
@@ -241,16 +262,32 @@ pub struct MarketplaceClient {
     index_url: String,
     cache_dir: Option<PathBuf>,
     proxy: Option<ProxySetting>,
+    trusted_keys: Vec<[u8; 32]>,
+    signature_required: bool,
+}
+
+/// Where the cache keeps one index.
+struct CacheFiles {
+    body: PathBuf,
+    etag: PathBuf,
+    signature: PathBuf,
 }
 
 impl MarketplaceClient {
     /// A client of the index at `index_url`, without a cache, using the
     /// proxy resolver (see [`set_proxy_resolver`]).
+    ///
+    /// It trusts the pinned keys ([`TRUSTED_KEYS`]) and requires their
+    /// signature when `index_url` is [`DEFAULT_INDEX_URL`] and there are
+    /// pinned keys; any other repository may be unsigned.
     pub fn new(index_url: impl Into<String>) -> Self {
+        let index_url = index_url.into();
         Self {
-            index_url: index_url.into(),
+            signature_required: index_url == DEFAULT_INDEX_URL && !TRUSTED_KEYS.is_empty(),
+            index_url,
             cache_dir: None,
             proxy: None,
+            trusted_keys: TRUSTED_KEYS.to_vec(),
         }
     }
 
@@ -267,60 +304,107 @@ impl MarketplaceClient {
         self
     }
 
+    /// Trusts `keys` (Ed25519 public keys) instead of the pinned ones.
+    /// Whether a signature is required stays as it was.
+    pub fn with_trusted_keys(mut self, keys: impl Into<Vec<[u8; 32]>>) -> Self {
+        self.trusted_keys = keys.into();
+        self
+    }
+
+    /// Requires a valid signature by a trusted key, or takes the index
+    /// without one and reports it unsigned.
+    pub fn with_signature_required(mut self, required: bool) -> Self {
+        self.signature_required = required;
+        self
+    }
+
     /// The index URL.
     pub fn index_url(&self) -> &str {
         &self.index_url
     }
 
-    /// Fetches and parses the index. With a cache, sends the stored ETag
-    /// and reuses the stored copy on `304 Not Modified`.
+    /// Where the index's signature is: `<index URL>.sig`.
+    pub fn signature_url(&self) -> String {
+        format!("{}.sig", self.index_url)
+    }
+
+    /// Whether an index without a valid signature is refused.
+    pub fn is_signature_required(&self) -> bool {
+        self.signature_required
+    }
+
+    /// Fetches, verifies and parses the index. With a cache, sends the
+    /// stored ETag and reuses the stored copy, with the signature stored
+    /// beside it, on `304 Not Modified`.
+    ///
+    /// The signature is `<index URL>.sig`. When one is required, a missing
+    /// or wrong one is [`MarketplaceError::Signature`]; otherwise the index
+    /// is taken and [`IndexFetch::is_verified`] says whether it had one.
     pub fn fetch_index(&self) -> Result<IndexFetch, MarketplaceError> {
         let cache = self.cache_files();
         let etag = cache
             .as_ref()
-            .filter(|(body, _)| body.is_file())
-            .and_then(|(_, etag)| std::fs::read_to_string(etag).ok())
+            .filter(|cache| cache.body.is_file())
+            .and_then(|cache| std::fs::read_to_string(&cache.etag).ok())
             .map(|etag| etag.trim().to_owned())
             .filter(|etag| !etag.is_empty());
 
         let mut response = self.get(&self.index_url, etag.as_deref())?;
         if response.status() == StatusCode::NOT_MODIFIED
-            && let Some((body, _)) = &cache
-            && let Ok(text) = std::fs::read_to_string(body)
+            && let Some(cache) = &cache
+            && let Ok(text) = std::fs::read_to_string(&cache.body)
         {
-            return Ok(IndexFetch {
-                index: MarketplaceIndex::parse(&text)?,
-                not_modified: true,
-            });
+            let signature = std::fs::read_to_string(&cache.signature).ok();
+            match self.verify(text.as_bytes(), signature.as_deref()) {
+                Ok(verified) => {
+                    return Ok(IndexFetch {
+                        index: MarketplaceIndex::parse(&text)?,
+                        not_modified: true,
+                        verified,
+                    });
+                }
+                // The stored copy no longer passes: fetch it afresh.
+                Err(error) => {
+                    log::warn!("the cached plugin index is not usable: {error}");
+                    response = self.get(&self.index_url, None)?;
+                }
+            }
         }
-        check_status(&response, &self.index_url)?;
-        let new_etag = response
-            .headers()
-            .get("etag")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
-        let bytes = response
-            .body_mut()
-            .with_config()
-            .limit(MAX_INDEX_BYTES)
-            .read_to_vec()
-            .map_err(|error| MarketplaceError::Network(error.to_string()))?;
-        let text = String::from_utf8(bytes)
-            .map_err(|_| IndexError::Malformed("the index is not UTF-8".into()))?;
+        // The server may publish a new index between the two requests; the
+        // signature then belongs to the newer one, so try once more.
+        let mut attempts = 2;
+        let (text, new_etag, signature, verified) = loop {
+            check_status(&response, &self.index_url)?;
+            let new_etag = response
+                .headers()
+                .get("etag")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            let bytes = response
+                .body_mut()
+                .with_config()
+                .limit(MAX_INDEX_BYTES)
+                .read_to_vec()
+                .map_err(|error| MarketplaceError::Network(error.to_string()))?;
+            let signature = self.fetch_signature()?;
+            attempts -= 1;
+            match self.verify(&bytes, signature.as_deref()) {
+                Ok(verified) => {
+                    let text = String::from_utf8(bytes)
+                        .map_err(|_| IndexError::Malformed("the index is not UTF-8".into()))?;
+                    break (text, new_etag, signature, verified);
+                }
+                Err(SignatureError::Invalid) if attempts > 0 => {
+                    response = self.get(&self.index_url, None)?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
         let index = MarketplaceIndex::parse(&text)?;
-        if let Some((body, etag_file)) = &cache {
-            let stored =
-                crate::state::write_atomically(body, text.as_bytes()).and_then(
-                    |()| match &new_etag {
-                        Some(etag) => crate::state::write_atomically(etag_file, etag.as_bytes()),
-                        None => std::fs::remove_file(etag_file)
-                            .or_else(|error| match error.kind() {
-                                std::io::ErrorKind::NotFound => Ok(()),
-                                _ => Err(error),
-                            })
-                            .map_err(|error| error.to_string()),
-                    },
-                );
+        if let Some(cache) = &cache {
+            let stored = crate::state::write_atomically(&cache.body, text.as_bytes())
+                .and_then(|()| store_or_remove(&cache.signature, signature.as_deref()))
+                .and_then(|()| store_or_remove(&cache.etag, new_etag.as_deref()));
             if let Err(error) = stored {
                 log::warn!("cannot cache the plugin index: {error}");
             }
@@ -328,7 +412,52 @@ impl MarketplaceClient {
         Ok(IndexFetch {
             index,
             not_modified: false,
+            verified,
         })
+    }
+
+    /// The text of the signature file, `None` when the repository has none
+    /// or, for a repository that may be unsigned, when it cannot be had.
+    /// Nothing is asked of a repository no trusted key could have signed.
+    fn fetch_signature(&self) -> Result<Option<String>, MarketplaceError> {
+        if self.trusted_keys.is_empty() && !self.signature_required {
+            return Ok(None);
+        }
+        let url = self.signature_url();
+        let fetched = self.get(&url, None).and_then(|mut response| {
+            if response.status() == StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            check_status(&response, &url)?;
+            response
+                .body_mut()
+                .with_config()
+                .limit(MAX_SIGNATURE_BYTES)
+                .read_to_string()
+                .map(Some)
+                .map_err(|error| MarketplaceError::Network(error.to_string()))
+        });
+        match fetched {
+            Err(error) if !self.signature_required => {
+                log::warn!("cannot fetch the plugin index's signature: {error}");
+                Ok(None)
+            }
+            fetched => fetched,
+        }
+    }
+
+    /// Whether `signature` is a trusted key's over `index`. Without a valid
+    /// one, an error when it is required and `false` otherwise.
+    fn verify(&self, index: &[u8], signature: Option<&str>) -> Result<bool, SignatureError> {
+        let checked = match signature {
+            Some(signature) => verify_index(index, signature, &self.trusted_keys),
+            None => Err(SignatureError::Missing),
+        };
+        match checked {
+            Ok(()) => Ok(true),
+            Err(error) if self.signature_required => Err(error),
+            Err(_) => Ok(false),
+        }
     }
 
     /// Downloads `version` of plugin `plugin_id` into the staging directory
@@ -358,8 +487,11 @@ impl MarketplaceClient {
         version: &MarketplaceVersion,
         path: &Path,
     ) -> Result<(), MarketplaceError> {
-        let mut response = self.get(version.url(), None)?;
-        check_status(&response, version.url())?;
+        // The counted URL redirects to the asset; every hop is checked
+        // against the allowed hosts, and the bytes against the index.
+        let url = version.download_url().unwrap_or(version.url());
+        let mut response = self.get(url, None)?;
+        check_status(&response, url)?;
         let limit = version.size().min(MAX_ASSET_BYTES);
         let mut reader = response.body_mut().as_reader();
         let mut file = File::create(path).map_err(|error| {
@@ -397,7 +529,8 @@ impl MarketplaceClient {
         Ok(())
     }
 
-    /// The hosts this client fetches from: the index's and GitHub's.
+    /// The hosts this client fetches from: GitHub's and the index's, which
+    /// also serves the signature and the counted download redirects.
     pub fn allowed_hosts(&self) -> Vec<String> {
         let mut hosts: Vec<String> = RELEASE_HOSTS
             .iter()
@@ -472,13 +605,25 @@ impl MarketplaceClient {
         agent_for(uri, self.proxy.clone(), REQUEST_TIMEOUT).map_err(MarketplaceError::Network)
     }
 
-    fn cache_files(&self) -> Option<(PathBuf, PathBuf)> {
+    fn cache_files(&self) -> Option<CacheFiles> {
         let dir = self.cache_dir.as_ref()?;
         let key = &package::to_hex(&Sha256::digest(self.index_url.as_bytes()))[..16];
-        Some((
-            dir.join(format!("index-{key}.json")),
-            dir.join(format!("index-{key}.etag")),
-        ))
+        Some(CacheFiles {
+            body: dir.join(format!("index-{key}.json")),
+            etag: dir.join(format!("index-{key}.etag")),
+            signature: dir.join(format!("index-{key}.sig")),
+        })
+    }
+}
+
+/// Writes `text` to `path`, or removes the file when there is none.
+fn store_or_remove(path: &Path, text: Option<&str>) -> Result<(), String> {
+    match text {
+        Some(text) => crate::state::write_atomically(path, text.as_bytes()),
+        None => match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+            _ => Ok(()),
+        },
     }
 }
 

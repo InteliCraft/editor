@@ -22,6 +22,9 @@ indexmap = "2"
 log = "0.4"
 semver = "1"
 sha2 = "0.10"
+# The index signature: Ed25519 over the index bytes, base64 in the `.sig` file.
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }
+base64 = "0.22"
 tiny_http = { version = "0.12", optional = true }
 tar = { version = "0.4", default-features = false }
 tokio = { version = "1", default-features = false }
