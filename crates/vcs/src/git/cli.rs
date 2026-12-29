@@ -183,7 +183,7 @@ impl Git {
         Ok(output)
     }
 
-    async fn ok<I, S>(&self, args: I) -> Result<GitOutput>
+    pub(super) async fn ok<I, S>(&self, args: I) -> Result<GitOutput>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
@@ -219,6 +219,11 @@ impl Git {
             .into_result()
     }
 
+    /// Stage only this path, even if its name contains Git pathspec syntax.
+    pub(super) async fn stage_resolution(&self, path: &str) -> Result<GitOutput> {
+        self.ok(["--literal-pathspecs", "add", "--", path]).await
+    }
+
     /// `git add -- paths`.
     pub async fn add(&self, paths: &[String]) -> Result<GitOutput> {
         let mut args = vec!["add".to_owned(), "--".to_owned()];
@@ -232,6 +237,7 @@ impl Git {
     pub async fn rollback(&self, tracked: &[String], added: &[String]) -> Result<()> {
         if !added.is_empty() {
             let mut args = vec![
+                "--literal-pathspecs".to_owned(),
                 "rm".to_owned(),
                 "--cached".to_owned(),
                 "--quiet".to_owned(),
@@ -243,6 +249,7 @@ impl Git {
         }
         if !tracked.is_empty() {
             let mut args = vec![
+                "--literal-pathspecs".to_owned(),
                 "restore".to_owned(),
                 "--source=HEAD".to_owned(),
                 "--staged".to_owned(),

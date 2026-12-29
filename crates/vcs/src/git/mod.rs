@@ -3,6 +3,7 @@
 
 pub mod blame;
 pub mod cli;
+pub(crate) mod conflict;
 pub mod graph;
 pub mod line_status;
 pub mod model;

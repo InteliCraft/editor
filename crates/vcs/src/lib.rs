@@ -23,6 +23,7 @@ mod diff_view;
 pub mod git;
 mod line_status;
 mod log_view;
+mod merge_dialog;
 mod overlay;
 mod repository;
 mod session;

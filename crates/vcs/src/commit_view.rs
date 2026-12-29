@@ -38,9 +38,10 @@ pub enum CommitViewEvent {
     LocateActiveFile,
 }
 
-/// The two top-level groups.
+/// The top-level groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ChangeGroup {
+    Conflicts,
     /// "Changes": tracked files.
     Changes,
     /// "Unversioned Files".
@@ -49,7 +50,9 @@ pub enum ChangeGroup {
 
 impl ChangeGroup {
     fn of(change: &FileChange) -> Self {
-        if change.kind().is_tracked() {
+        if change.kind() == ChangeKind::Conflict {
+            Self::Conflicts
+        } else if change.kind().is_tracked() {
             Self::Changes
         } else {
             Self::Unversioned
@@ -58,6 +61,7 @@ impl ChangeGroup {
 
     fn title(self) -> &'static str {
         match self {
+            Self::Conflicts => "Merge Conflicts",
             Self::Changes => "Changes",
             Self::Unversioned => "Unversioned Files",
         }
@@ -102,6 +106,7 @@ pub struct ChangeRow {
     /// The default changelist's name is bold.
     bold: bool,
     style: RowTextStyle,
+    conflict: bool,
     expandable: bool,
     check: CheckState,
 }
@@ -155,6 +160,7 @@ pub struct CommitView {
     rows: Vec<ChangeRow>,
     /// The title of the commit this view started, until it finishes.
     pending_commit: Option<SharedString>,
+    merge_review: Option<Task<()>>,
     _amend_load: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -225,6 +231,7 @@ impl CommitView {
             root_name,
             rows: Vec::new(),
             pending_commit: None,
+            merge_review: None,
             _amend_load: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -273,6 +280,7 @@ impl CommitView {
                 .cloned()
                 .collect();
         }
+        changes.retain(|change| change.kind() != ChangeKind::Conflict);
         changes
     }
 
@@ -359,7 +367,11 @@ impl CommitView {
     /// changes that are gone are forgotten.
     fn sync_changes(&mut self, cx: &mut Context<Self>) {
         let changes = self.repository.read(cx).changes().to_vec();
-        let present: HashSet<String> = changes.iter().map(|c| c.path().to_owned()).collect();
+        let present: HashSet<String> = changes
+            .iter()
+            .filter(|c| c.kind() != ChangeKind::Conflict)
+            .map(|c| c.path().to_owned())
+            .collect();
         self.checked.retain(|path| present.contains(path));
         self.rebuild(cx);
     }
@@ -413,10 +425,22 @@ impl CommitView {
             .unwrap_or_default()
     }
 
+    /// A group of conflicts opens one resolver at a time. Ordinary diffs
+    /// are non-modal and can still all be opened together.
+    pub(crate) fn show_diffs(&self, cx: &mut Context<Self>) {
+        for change in self.selected_changes(cx) {
+            let conflict = change.kind() == ChangeKind::Conflict;
+            cx.emit(CommitViewEvent::ShowDiff(change));
+            if conflict {
+                break;
+            }
+        }
+    }
+
     /// Checks or unchecks `node` and everything under it.
     pub fn set_checked(&mut self, node: &ChangeNode, checked: bool, cx: &mut Context<Self>) {
         for change in self.changes_under(node, cx) {
-            if checked {
+            if checked && change.kind() != ChangeKind::Conflict {
                 self.checked.insert(change.path().to_owned());
             } else {
                 self.checked.remove(change.path());
@@ -489,8 +513,12 @@ impl CommitView {
     }
 
     pub fn focus_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.message
-            .update(cx, |message, cx| message.focus(window, cx));
+        if self.repository.read(cx).is_merging() {
+            window.focus(&self.focus, cx);
+        } else {
+            self.message
+                .update(cx, |message, cx| message.focus(window, cx));
+        }
     }
 
     /// Turns Amend on or off. Turning it on with an empty message puts the
@@ -518,6 +546,40 @@ impl CommitView {
                 });
             }
         });
+    }
+
+    fn review_merge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.merge_review.is_some() || self.repository.read(cx).running_operation().is_some() {
+            return;
+        }
+        let git = self.repository.read(cx).git().clone();
+        self.merge_review = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(
+                    async move { crate::git::conflict::StagedMerge::review(&git).await },
+                )
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.merge_review = None;
+                match result {
+                    Ok(merge) => {
+                        crate::merge_dialog::review(this.repository.clone(), merge, window, cx)
+                    }
+                    Err(error) => window.push_notification(
+                        balloon(
+                            "merge-review-error",
+                            "Cannot commit merge",
+                            Some(format!("{error:#}").into()),
+                            true,
+                            cx,
+                        ),
+                        cx,
+                    ),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     /// Commits the checked files with the message; with `push`, pushes
@@ -554,6 +616,10 @@ impl CommitView {
 
     /// [`Self::commit`] without the message inspections.
     pub fn commit_now(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.repository.read(cx).is_merging() {
+            self.review_merge(window, cx);
+            return;
+        }
         let message = self.message.read(cx).value().to_string();
         let changes: Vec<FileChange> = self
             .repository
@@ -563,7 +629,15 @@ impl CommitView {
             .filter(|change| self.checked.contains(change.path()))
             .cloned()
             .collect();
-        let problem = if message.trim().is_empty() {
+        let problem = if self
+            .repository
+            .read(cx)
+            .changes()
+            .iter()
+            .any(|change| change.kind() == ChangeKind::Conflict)
+        {
+            Some("Resolve merge conflicts before committing.")
+        } else if message.trim().is_empty() {
             Some("Specify commit message")
         } else if changes.is_empty() && !self.amend {
             Some("Select files to commit")
@@ -628,27 +702,60 @@ impl CommitView {
                 .cloned()
                 .collect();
         }
-        changes.retain(|change| change.kind().is_tracked());
+        self.confirm_rollback(changes, window, cx);
+    }
+
+    pub(crate) fn confirm_rollback(
+        &self,
+        mut changes: Vec<FileChange>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        changes
+            .retain(|change| change.kind().is_tracked() && change.kind() != ChangeKind::Conflict);
         if changes.is_empty() {
             return;
         }
         let repository = self.repository.clone();
+        let head = repository.read(cx).head().cloned();
+        let affected: HashSet<_> = changes
+            .iter()
+            .flat_map(|change| std::iter::once(change.path()).chain(change.old_path()))
+            .map(|path| repository.read(cx).absolute(path))
+            .collect();
         let count = changes.len();
         let description: SharedString = match count {
-            1 => format!("Roll back the changes of {}?", changes[0].file_name()).into(),
+            1 => format!("Roll back the changes of {}?", changes[0].path()).into(),
             n => format!("Roll back the changes of {n} files?").into(),
         };
         window.open_alert_dialog(cx, move |alert, _, _| {
             let repository = repository.clone();
             let changes = changes.clone();
+            let affected = affected.clone();
+            let head = head.clone();
             alert
                 .title("Rollback Changes")
                 .description(description.clone())
                 .ok_text("Rollback")
                 .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    rollback_now(&repository, &changes, cx);
-                    true
+                .on_ok(move |_, window, cx| {
+                    let dirty = editor::open_editors(cx).iter().any(|editor| {
+                        let editor = editor.read(cx);
+                        editor.is_dirty()
+                            && editor.path().is_some_and(|path| affected.contains(path))
+                    });
+                    let problem = if dirty {
+                        "Save or discard unsaved editor changes before rolling back."
+                    } else if rollback_now(&repository, &changes, head.clone(), cx) {
+                        return true;
+                    } else {
+                        "Another Git command is running."
+                    };
+                    window.push_notification(
+                        balloon("vcs-rollback-problem", problem, None, true, cx),
+                        cx,
+                    );
+                    false
                 })
         });
     }
@@ -656,7 +763,7 @@ impl CommitView {
     fn on_run_action(&mut self, action: &RunAction, window: &mut Window, cx: &mut Context<Self>) {
         match action.id().as_str() {
             "ChangesView.Refresh" => self.refresh(cx),
-            "ChangesView.Revert" => self.rollback(window, cx),
+            "ChangesView.Revert" | "ChangesView.Rollback" => self.rollback(window, cx),
             "ChangesView.Shelve" => {
                 self.shelve(window, cx);
             }
@@ -707,9 +814,7 @@ impl CommitView {
                 button("commit-show-diff", icons::vcs::DIFF, "Show Diff")
                     .disabled(!has_selection)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        for change in this.selected_changes(cx) {
-                            cx.emit(CommitViewEvent::ShowDiff(change));
-                        }
+                        this.show_diffs(cx);
                     })),
                 cx,
             ))
@@ -792,6 +897,7 @@ impl CommitView {
         let check_node = row.node.clone();
         let activate_node = row.node.clone();
         let this = cx.entity().downgrade();
+        let resolve_node = row.node.clone();
         let checked = row.check == CheckState::Checked;
         let gap = ij_px(vcs.check_box_gap(), cx);
         div()
@@ -844,17 +950,38 @@ impl CommitView {
                         ))
                     }),
             )
-            .child(
-                div().flex_none().ml(gap).child(
-                    CheckBox::new(SharedString::from(format!("{:?}-check", row.node)))
-                        .checked(checked)
-                        .indeterminate(row.check == CheckState::Partial)
-                        .on_click(move |checked, _, cx| {
-                            let checked = *checked;
-                            let _ = this
-                                .update(cx, |this, cx| this.set_checked(&check_node, checked, cx));
-                        }),
-                ),
+            .when(row.conflict && !row.expandable, |el| {
+                let ChangeNode::File(path) = &row.node else {
+                    return el;
+                };
+                el.child(
+                    PushButton::new(
+                        SharedString::from(format!("resolve-conflict-{path}")),
+                        "Resolve…",
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.activate(&resolve_node, cx);
+                    })),
+                )
+            })
+            .when(
+                !row.conflict && !self.repository.read(cx).is_merging(),
+                |el| {
+                    el.child(
+                        div().flex_none().ml(gap).child(
+                            CheckBox::new(SharedString::from(format!("{:?}-check", row.node)))
+                                .checked(checked)
+                                .indeterminate(row.check == CheckState::Partial)
+                                .on_click(move |checked, _, cx| {
+                                    let checked = *checked;
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.set_checked(&check_node, checked, cx)
+                                    });
+                                }),
+                        ),
+                    )
+                },
             )
             .child(match row.icon {
                 Some(icon) => div()
@@ -891,7 +1018,38 @@ impl CommitView {
         let editor = *cx.ij_tokens().code_editor();
         let insets = vcs.commit_panel_insets();
         let message_insets = vcs.commit_message_insets();
-        let busy = self.repository.read(cx).running_operation().is_some();
+        let repository = self.repository.read(cx);
+        let conflicts = repository
+            .changes()
+            .iter()
+            .any(|change| change.kind() == ChangeKind::Conflict);
+        let busy = repository.running_operation().is_some() || conflicts;
+        if repository.is_merging() {
+            return div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_2()
+                .p_3()
+                .child(if conflicts {
+                    "Resolve and stage all conflicts here or in Git, then refresh."
+                } else {
+                    "Review all staged changes to complete the merge. Unstaged edits stay on disk."
+                })
+                .child(
+                    PushButton::new(
+                        "commit-staged-merge",
+                        if self.merge_review.is_some() {
+                            "Preparing Review…"
+                        } else {
+                            "Commit Staged Merge…"
+                        },
+                    )
+                    .disabled(busy || self.merge_review.is_some())
+                    .on_click(cx.listener(|this, _, window, cx| this.review_merge(window, cx))),
+                )
+                .into_any_element();
+        }
         let amend = self.amend;
         let this = cx.entity().downgrade();
         let commit_label = if amend { "Amend Commit" } else { "Commit" };
@@ -1038,9 +1196,7 @@ fn changes_menu(
     .item(item("Rollback…", CommitView::rollback))
     .separator()
     .item(item("Show Diff", |view, _, cx| {
-        for change in view.selected_changes(cx) {
-            cx.emit(CommitViewEvent::ShowDiff(change));
-        }
+        view.show_diffs(cx);
     }))
     .separator()
     .item(item("Shelve Changes…", |view, window, cx| {
@@ -1073,7 +1229,12 @@ pub(crate) fn header_with_border(header: ToolWindowHeader, cx: &App) -> impl Int
     )
 }
 
-fn rollback_now(repository: &Entity<Repository>, changes: &[FileChange], cx: &mut App) {
+fn rollback_now(
+    repository: &Entity<Repository>,
+    changes: &[FileChange],
+    head: Option<crate::git::model::HeadState>,
+    cx: &mut App,
+) -> bool {
     let mut tracked = Vec::new();
     let mut added = Vec::new();
     for change in changes {
@@ -1090,6 +1251,7 @@ fn rollback_now(repository: &Entity<Repository>, changes: &[FileChange], cx: &mu
         }
     }
     let count = changes.len();
+    let expected = changes.to_vec();
     repository.update(cx, |repository, cx| {
         repository.run(
             match count {
@@ -1097,12 +1259,22 @@ fn rollback_now(repository: &Entity<Repository>, changes: &[FileChange], cx: &mu
                 n => format!("Changes of {n} files rolled back"),
             },
             move |git| async move {
+                // A checkout or conflict may have replaced the selection
+                // while the confirmation dialog was open.
+                let current = read::status(git.root())?;
+                anyhow::ensure!(
+                    Some(read::head(git.root())?) == head
+                        && expected
+                            .iter()
+                            .all(|change| current.binary_search(change).is_ok()),
+                    "The selected changes or branch changed. Review them before rolling back."
+                );
                 git.rollback(&tracked, &added).await?;
                 Ok(crate::git::cli::GitOutput::default())
             },
             cx,
-        );
-    });
+        )
+    })
 }
 
 /// The icon of a changed file's type.
@@ -1121,7 +1293,9 @@ fn file_style(kind: ChangeKind) -> RowTextStyle {
     match kind {
         ChangeKind::Added => RowTextStyle::Added,
         ChangeKind::Unversioned => RowTextStyle::Unversioned,
-        ChangeKind::Deleted | ChangeKind::Modified | ChangeKind::Renamed => RowTextStyle::Modified,
+        ChangeKind::Conflict | ChangeKind::Deleted | ChangeKind::Modified | ChangeKind::Renamed => {
+            RowTextStyle::Modified
+        }
     }
 }
 
@@ -1148,7 +1322,11 @@ pub fn build_rows(
     root_name: &str,
 ) -> Vec<ChangeRow> {
     let mut rows = Vec::new();
-    for group in [ChangeGroup::Changes, ChangeGroup::Unversioned] {
+    for group in [
+        ChangeGroup::Conflicts,
+        ChangeGroup::Changes,
+        ChangeGroup::Unversioned,
+    ] {
         let mut members: Vec<&FileChange> = changes
             .iter()
             .filter(|change| ChangeGroup::of(change) == group)
@@ -1163,6 +1341,7 @@ pub fn build_rows(
         let paths: Vec<&str> = members.iter().map(|change| change.path()).collect();
         let open = !collapsed.contains(&node);
         rows.push(ChangeRow {
+            conflict: group == ChangeGroup::Conflicts,
             node: node.clone(),
             depth: 0,
             label: group.title().into(),
@@ -1178,6 +1357,7 @@ pub fn build_rows(
         }
         let file_row =
             |change: &FileChange, depth: usize, secondary: Option<SharedString>| ChangeRow {
+                conflict: group == ChangeGroup::Conflicts,
                 node: ChangeNode::File(change.path().to_owned()),
                 depth,
                 label: change.file_name().to_owned().into(),
@@ -1220,6 +1400,7 @@ pub fn build_rows(
             let paths: Vec<&str> = files.iter().map(|change| change.path()).collect();
             let open = !collapsed.contains(&dir_node);
             rows.push(ChangeRow {
+                conflict: group == ChangeGroup::Conflicts,
                 node: dir_node,
                 depth: 1,
                 label: dir.to_owned().into(),

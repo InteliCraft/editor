@@ -55,6 +55,12 @@ const ACTIONS: &[(&str, &str, &str)] = &[
         "vcs/diff",
     ),
     ("ChangesView.Refresh", "Refresh", "general/refresh"),
+    ("ChangesView.Rollback", "Rollback…", "vcs/revert"),
+    (
+        "Vcs.ShowTabbedFileHistory",
+        "Show History",
+        "general/history",
+    ),
     ("ChangesView.Revert", "Rollback…", "vcs/revert"),
     ("ChangesView.Shelve", "Shelve Changes…", "vcs/shelve"),
     (
@@ -99,6 +105,12 @@ pub fn init(cx: &mut App) {
     on(registry, "CheckinProject", |this, window, cx| {
         this.activate_commit(window, cx)
     });
+    on(registry, "ChangesView.Rollback", VcsSession::rollback_here);
+    on(
+        registry,
+        "Vcs.ShowTabbedFileHistory",
+        VcsSession::show_history,
+    );
     on(registry, "Vcs.Push", |this, _, cx| this.push(cx));
     on(registry, "Vcs.UpdateProject", |this, _, cx| {
         this.update_project(cx)
@@ -664,6 +676,10 @@ impl VcsSession {
     ) {
         let root = self.repository.read(cx).root().to_path_buf();
         let path = change.path().to_owned();
+        if change.kind() == ChangeKind::Conflict {
+            crate::merge_dialog::open(self.repository.clone(), path, window, cx);
+            return;
+        }
         let base_path = change.old_path().unwrap_or(change.path()).to_owned();
         let kind = change.kind();
         let request = DiffRequest::new(path.clone(), "HEAD", YOUR_VERSION, move || {
@@ -716,15 +732,50 @@ impl VcsSession {
         workspace.update(cx, |workspace, cx| workspace.open_item(item, window, cx));
     }
 
+    fn show_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self
+            .active_file(cx)
+            .and_then(|path| self.repository.read(cx).relative(&path));
+        if let Some(workspace) = self.workspace.upgrade() {
+            let manager = workspace.read(cx).tool_windows().clone();
+            manager.update(cx, |manager, cx| {
+                manager.activate(VCS_TOOL_WINDOW, window, cx)
+            });
+        }
+        self.log
+            .update(cx, |log, cx| log.show_history(path, window, cx));
+    }
+
+    fn rollback_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .commit
+            .read(cx)
+            .focus_handle(cx)
+            .contains_focused(window, cx)
+        {
+            self.commit.update(cx, |view, cx| view.rollback(window, cx));
+            return;
+        }
+        let change = self
+            .active_file(cx)
+            .and_then(|path| self.repository.read(cx).change_of(&path).cloned());
+        if let Some(change) = change
+            .filter(|change| change.kind().is_tracked() && change.kind() != ChangeKind::Conflict)
+        {
+            self.commit.update(cx, |view, cx| {
+                view.confirm_rollback(vec![change], window, cx)
+            });
+        } else {
+            self.activate_commit(window, cx);
+        }
+    }
+
     /// Show Diff (Ctrl+D): the Commit tool window's selected changes when it
     /// has focus, else the active editor's file.
     fn show_diff_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.commit.read(cx).focus_handle(cx);
         if focus.contains_focused(window, cx) {
-            let selected = self.commit.read(cx).selected_changes(cx);
-            for change in selected {
-                self.show_change_diff(&change, window, cx);
-            }
+            self.commit.update(cx, |view, cx| view.show_diffs(cx));
             return;
         }
         let path = self.active_file(cx);

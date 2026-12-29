@@ -828,3 +828,104 @@ async fn a_message_breaking_the_commit_rules_asks_before_committing(cx: &mut Tes
     .await;
     assert!(committed);
 }
+
+#[gpui_kit::test]
+async fn merge_editor_accepts_one_hunk_then_stages_the_edited_result(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
+
+    setup(cx);
+    let repo = repo();
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    repo.write("README.md", "theirs\n");
+    repo.commit_all("on feature");
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("README.md", "ours\n");
+    repo.commit_all("on main");
+    let merge = test_git(repo.root())
+        .run(["merge", "feature"], None)
+        .await
+        .unwrap();
+    assert!(!merge.is_success());
+    let opened = open(cx, &repo).await;
+    let commit = cx.read(|cx| opened.session.read(cx).commit_view().clone());
+    assert!(
+        settle(cx, |cx| commit.read(cx).rows().iter().any(
+            |row| row.node() == &ChangeNode::Group(ChangeGroup::Conflicts)
+        ))
+        .await
+    );
+    commit.update(cx, |commit, cx| {
+        commit.set_checked(&ChangeNode::File("README.md".into()), true, cx);
+        assert!(commit.checked_paths().is_empty());
+    });
+    win(cx, opened.window, |window, cx| {
+        actions::run_action("CheckinProject", window, cx);
+        window.render_frame(cx);
+        window.click("resolve-conflict-README.md", cx);
+    });
+    cx.run_until_parked();
+    win(cx, opened.window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.has_active_dialog(cx));
+        window.click("Accept Both", cx);
+        window.input("edited ", cx);
+        window.click("merge-save", cx);
+    });
+    assert!(
+        settle(cx, |cx| !commit.read(cx).rows().iter().any(|row| row
+            .node()
+            == &ChangeNode::Group(ChangeGroup::Conflicts)))
+        .await
+    );
+    assert_eq!(repo.git(&["ls-files", "-u"]), "");
+    assert_eq!(repo.git(&["show", ":README.md"]), "edited ours\ntheirs\n");
+}
+
+#[gpui_kit::test]
+async fn git_menu_uses_the_active_file_for_history_and_rollback(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+
+    setup(cx);
+    let repo = repo();
+    repo.write("other.txt", "different file\n");
+    repo.commit_all("unrelated");
+    repo.write("README.md", "local changes\n");
+    let opened = open(cx, &repo).await;
+    let path = repo.path("README.md");
+    let editor = win(cx, opened.window, |window, cx| {
+        cx.new(|cx| FileEditor::open(path.clone(), window, cx))
+    });
+    let log = cx.read(|cx| opened.session.read(cx).log_view().clone());
+    assert!(
+        settle(cx, |cx| {
+            matches!(editor.read(cx).load_state(), editor::LoadState::Loaded)
+                && opened
+                    .session
+                    .read(cx)
+                    .repository()
+                    .read(cx)
+                    .change_of(&path)
+                    .is_some()
+                && log.read(cx).commits().len() == 2
+        })
+        .await
+    );
+    opened.session.update(cx, |session, cx| {
+        session.set_active_editor(Some(editor.clone()), cx)
+    });
+    win(cx, opened.window, |window, cx| {
+        actions::run_action("Vcs.ShowTabbedFileHistory", window, cx);
+    });
+    assert!(settle(cx, |cx| log.read(cx).commits().len() == 1).await);
+    assert_eq!(
+        cx.read(|cx| log.read(cx).commits()[0].subject().to_owned()),
+        "Initial commit"
+    );
+    win(cx, opened.window, |window, cx| {
+        actions::run_action("ChangesView.Rollback", window, cx);
+        assert!(window.has_active_dialog(cx));
+        window.close_dialog(cx);
+    });
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "local changes\n");
+}

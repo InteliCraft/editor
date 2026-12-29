@@ -503,3 +503,152 @@ fn delete_remote_branch_pushes_the_deletion() {
     let remote_heads = String::from_utf8_lossy(&remote_heads.stdout);
     assert!(!remote_heads.contains("feature"), "{remote_heads}");
 }
+
+fn conflicting_repo(path: &str, base: Option<&str>) -> TestRepo {
+    let repo = TestRepo::new();
+    repo.write("other.txt", "untouched\n");
+    if let Some(base) = base {
+        repo.write(path, base);
+    }
+    repo.commit_all("initial");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    repo.write(path, "theirs\n");
+    repo.commit_all("feature side");
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write(path, "ours\n");
+    repo.commit_all("main side");
+    let outcome = block(git(repo.root()).run(["merge", "feature"], None)).unwrap();
+    assert!(!outcome.is_success());
+    repo
+}
+
+#[test]
+fn merge_reads_all_three_stages_and_stages_only_the_literal_path() {
+    use super::conflict::Conflict;
+
+    let path = "o*.txt";
+    let repo = conflicting_repo(path, Some("base\n"));
+    let changes = read::status(repo.root()).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind(), ChangeKind::Conflict);
+    let conflict = Conflict::load(repo.root(), path).unwrap();
+    assert_eq!(
+        conflict.sources(),
+        [Some("base\n"), Some("ours\n"), Some("theirs\n")]
+    );
+    let git = git(repo.root());
+    let original = conflict.working().to_owned();
+    assert!(block(conflict.resolve(&git, original.clone())).is_err());
+    assert_eq!(std::fs::read_to_string(repo.path(path)).unwrap(), original);
+    repo.write("other.txt", "local edit\n");
+    block(conflict.resolve(&git, "both sides\n".into())).unwrap();
+    assert_eq!(repo.git(&["ls-files", "-u"]), "");
+    assert_eq!(repo.git(&["show", ":o*.txt"]), "both sides\n");
+    assert_eq!(repo.git(&["show", ":other.txt"]), "untouched\n");
+    assert_eq!(
+        std::fs::read_to_string(repo.path(path)).unwrap(),
+        "both sides\n"
+    );
+    assert!(Conflict::load(repo.root(), path).is_err());
+}
+
+#[test]
+fn merge_rejects_stale_worktree_stale_index_and_non_text() {
+    use super::conflict::Conflict;
+
+    let repo = conflicting_repo("new.txt", None);
+    let git = git(repo.root());
+    let conflict = Conflict::load(repo.root(), "new.txt").unwrap();
+    assert_eq!(conflict.sources()[0], None);
+    repo.write("new.txt", "external edit\n");
+    assert!(block(conflict.resolve(&git, "stale\n".into())).is_err());
+    assert_eq!(
+        std::fs::read_to_string(repo.path("new.txt")).unwrap(),
+        "external edit\n"
+    );
+    assert!(!repo.git(&["ls-files", "-u"]).is_empty());
+    repo.write("new.txt", "binary\0");
+    assert!(Conflict::load(repo.root(), "new.txt").is_err());
+    repo.write("new.txt", conflict.working());
+    repo.git(&["add", "new.txt"]);
+    assert!(block(conflict.resolve(&git, "stale\n".into())).is_err());
+    assert_eq!(repo.git(&["show", ":new.txt"]), conflict.working());
+    assert!(Conflict::load(repo.root(), "../outside").is_err());
+}
+
+#[test]
+fn merge_hunks_keep_context_diff3_and_other_conflicts_intact() {
+    use super::conflict::{Choice, Hunk, has_markers};
+    let second = "<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> topic\n";
+    let input = format!(
+        "context\n<<<<<<< HEAD\nα\n||||||| common\nbase\n=======\nβ\n>>>>>>> other\n{second}end"
+    );
+    let both = Hunk::first(&input).unwrap().accept(input, Choice::Both);
+    assert_eq!(both, format!("context\nα\nβ\n{second}end"));
+    assert!(has_markers(&both));
+    let ours = Hunk::first(&both)
+        .unwrap()
+        .accept(both.clone(), Choice::Ours);
+    assert_eq!(ours, "context\nα\nβ\nx\nend");
+    assert!(!has_markers(&ours));
+    let theirs = Hunk::first(&both).unwrap().accept(both, Choice::Theirs);
+    assert_eq!(theirs, "context\nα\nβ\ny\nend");
+    assert!(Hunk::first("<<<<<<< HEAD\nmissing end").is_none());
+    assert!(has_markers(">>>>>>> theirs"));
+    assert!(!has_markers("Title here\n==========\n"));
+}
+
+#[test]
+fn file_history_follows_renames_and_omits_unrelated_changes() {
+    let repo = TestRepo::new();
+    repo.write("one.txt", "content\n");
+    repo.commit_all("created");
+    repo.git(&["mv", "one.txt", "new name.txt"]);
+    repo.commit_all("renamed");
+    repo.write("other.txt", "unrelated\n");
+    repo.commit_all("other");
+    let history = block(read::file_history(&git(repo.root()), "new name.txt", 0, 10)).unwrap();
+    assert_eq!(
+        history
+            .iter()
+            .map(|commit| commit.subject())
+            .collect::<Vec<_>>(),
+        ["renamed", "created"]
+    );
+}
+
+#[test]
+fn merge_commit_requires_review_of_the_current_index_and_preserves_unstaged_edits() {
+    use super::conflict::{Conflict, StagedMerge};
+
+    let repo = conflicting_repo("a.txt", Some("base\n"));
+    let git = git(repo.root());
+    assert!(block(StagedMerge::review(&git)).is_err());
+    let conflict = Conflict::load(repo.root(), "a.txt").unwrap();
+    block(conflict.resolve(&git, "merged\n".into())).unwrap();
+    let review = block(StagedMerge::review(&git)).unwrap();
+    assert!(review.summary().contains("a.txt"));
+    assert!(!review.summary().contains("other.txt"));
+    assert!(!review.message().is_empty());
+    assert!(block(review.commit(&git, " ")).is_err());
+    repo.write("a.txt", "modified after review\n");
+    repo.git(&["add", "a.txt"]);
+    assert!(block(review.commit(&git, "stale")).is_err());
+    let review = block(StagedMerge::review(&git)).unwrap();
+    repo.write("a.txt", "unstaged\n");
+    repo.write("other.txt", "also unstaged\n");
+    block(review.commit(&git, "complete the merge")).unwrap();
+    assert_eq!(repo.git(&["show", "HEAD:a.txt"]), "modified after review\n");
+    assert_eq!(repo.git(&["show", "HEAD:other.txt"]), "untouched\n");
+    assert_eq!(
+        std::fs::read_to_string(repo.path("a.txt")).unwrap(),
+        "unstaged\n"
+    );
+    assert_eq!(
+        repo.git(&["rev-list", "--parents", "-1", "HEAD"])
+            .split_whitespace()
+            .count(),
+        3
+    );
+    assert!(block(review.commit(&git, "again")).is_err());
+}

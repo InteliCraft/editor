@@ -169,6 +169,7 @@ pub struct LogView {
     /// The commits shown: indexes into `commits`.
     visible: Vec<usize>,
     filters: LogFilters,
+    history_path: Option<String>,
     selected: Option<CommitId>,
     details: Option<(CommitId, Vec<FileChange>)>,
     loading: bool,
@@ -239,6 +240,7 @@ impl LogView {
             head_commit: None,
             visible: Vec::new(),
             filters: LogFilters::default(),
+            history_path: None,
             selected: None,
             details: None,
             loading: false,
@@ -294,6 +296,24 @@ impl LogView {
         self.load_more(cx);
     }
 
+    pub(crate) fn show_history(
+        &mut self,
+        path: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_tab(GitTab::Log, cx);
+        self.history_path = path;
+        self.filters = LogFilters::default();
+        self.filter_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.selected = None;
+        self.details = None;
+        self._details_load = Task::ready(());
+        self.scroll = UniformListScrollHandle::new();
+        self.reload(cx);
+    }
+
     /// Reads the next page, unless one is loading or the log is complete.
     pub fn load_more(&mut self, cx: &mut Context<Self>) {
         if self.loading || self.exhausted {
@@ -301,13 +321,22 @@ impl LogView {
         }
         self.loading = true;
         let root = self.repository.read(cx).root().to_path_buf();
+        let history = self
+            .history_path
+            .clone()
+            .map(|path| (self.repository.read(cx).git().clone(), path));
         let skip = self.commits.len();
         let generation = self.generation;
         let need_labels = skip == 0;
         self._load = cx.spawn(async move |this, cx| {
             let page = cx
                 .background_spawn(async move {
-                    let commits = read::log(&root, skip, LOG_PAGE_SIZE)?;
+                    let commits = match history {
+                        Some((git, path)) => {
+                            read::file_history(&git, &path, skip, LOG_PAGE_SIZE).await?
+                        }
+                        None => read::log(&root, skip, LOG_PAGE_SIZE)?,
+                    };
                     let labels = if need_labels {
                         Some((read::ref_labels(&root)?, read::user_name(&root)))
                     } else {
@@ -1221,7 +1250,7 @@ impl LogView {
         let count = self.visible.len();
         let tokens = *cx.ij_tokens().vcs_log();
         let row_height = ij_px(tokens.row_height(), cx);
-        let lanes = if self.filters.is_empty() {
+        let lanes = if self.history_path.is_none() && self.filters.is_empty() {
             self.graph
                 .rows()
                 .iter()
@@ -2073,39 +2102,66 @@ impl Render for LogView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.focus.contains_focused(window, cx);
         let header = self.render_header(active, cx);
-        let body = match self.tab {
-            GitTab::Console => self.render_console(cx),
-            GitTab::Log => {
-                let strip = self.render_branch_strip(cx);
-                let branches = self.branches_visible.then(|| self.render_branches(cx));
-                let filters = self.render_filter_bar(cx);
-                let table = self.render_table(cx);
-                let details = self.details_visible.then(|| self.render_details(cx));
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_stretch()
-                    .size_full()
-                    .child(strip)
-                    .child(Separator::vertical())
-                    .when_some(branches, |this, branches| {
-                        this.child(branches).child(Separator::vertical())
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(filters)
-                            .child(table),
-                    )
-                    .when_some(details, |this, details| {
-                        this.child(Separator::vertical()).child(details)
-                    })
-                    .into_any_element()
-            }
-        };
+        let body =
+            match self.tab {
+                GitTab::Console => self.render_console(cx),
+                GitTab::Log => {
+                    let strip = self.render_branch_strip(cx);
+                    let branches = (self.branches_visible && self.history_path.is_none())
+                        .then(|| self.render_branches(cx));
+                    let filters = self.render_filter_bar(cx);
+                    let table = self.render_table(cx);
+                    let details = self.details_visible.then(|| self.render_details(cx));
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_stretch()
+                        .size_full()
+                        .child(strip)
+                        .child(Separator::vertical())
+                        .when_some(branches, |this, branches| {
+                            this.child(branches).child(Separator::vertical())
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .when_some(self.history_path.clone(), |el, path| {
+                                    el.child(
+                                        div()
+                                            .flex()
+                                            .gap_2()
+                                            .items_center()
+                                            .px_2()
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .child(format!("File history — {path}")),
+                                            )
+                                            .child(
+                                                crate::PushButton::new(
+                                                    "git-log-all",
+                                                    "Show All Commits",
+                                                )
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.show_history(None, window, cx)
+                                                })),
+                                            ),
+                                    )
+                                })
+                                .when(self.history_path.is_none(), |el| el.child(filters))
+                                .child(table),
+                        )
+                        .when_some(details, |this, details| {
+                            this.child(Separator::vertical()).child(details)
+                        })
+                        .into_any_element()
+                }
+            };
         let tokens = cx.ij_tokens();
         div()
             .id("git-log-view")

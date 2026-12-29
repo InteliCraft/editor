@@ -45,6 +45,7 @@ struct Snapshot {
     branches: Vec<Branch>,
     changes: Vec<FileChange>,
     recent: Vec<String>,
+    merging: bool,
 }
 
 /// One Git working tree: `HEAD`, the branches and the changed files, read
@@ -140,6 +141,12 @@ impl Repository {
         &self.snapshot.changes
     }
 
+    /// True until the merge is committed or aborted, even after staging
+    /// the last resolution leaves no unmerged index entries.
+    pub(crate) fn is_merging(&self) -> bool {
+        self.snapshot.merging
+    }
+
     /// The change of the file at `path` (absolute), if it has one.
     pub fn change_of(&self, path: &Path) -> Option<&FileChange> {
         let relative = self.relative(path)?;
@@ -209,7 +216,7 @@ impl Repository {
         if first || old.branches != self.snapshot.branches || old.recent != self.snapshot.recent {
             cx.emit(RepositoryEvent::BranchesChanged);
         }
-        if first || old.changes != self.snapshot.changes {
+        if first || old.changes != self.snapshot.changes || old.merging != self.snapshot.merging {
             cx.emit(RepositoryEvent::StatusChanged);
         }
         cx.notify();
@@ -219,7 +226,9 @@ impl Repository {
         let statuses = self.snapshot.changes.iter().map(|change| {
             let status = match change.kind() {
                 ChangeKind::Added => FileStatus::Added,
-                ChangeKind::Modified | ChangeKind::Renamed => FileStatus::Modified,
+                ChangeKind::Conflict | ChangeKind::Modified | ChangeKind::Renamed => {
+                    FileStatus::Modified
+                }
                 ChangeKind::Deleted => FileStatus::Deleted,
                 ChangeKind::Unversioned => FileStatus::Unversioned,
             };
@@ -270,7 +279,9 @@ fn read_snapshot(root: &Path) -> Result<Snapshot> {
     let changes = read::status(root)?;
     let current = head.as_ref().and_then(HeadState::branch).map(str::to_owned);
     let recent = recent_branches(root, current.as_deref(), &branches);
+    let merging = read::git_dir(root)?.join("MERGE_HEAD").is_file();
     Ok(Snapshot {
+        merging,
         head,
         branches,
         changes,

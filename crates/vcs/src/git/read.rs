@@ -154,6 +154,7 @@ pub fn status(root: &Path) -> Result<Vec<FileChange>> {
                     (WorktreeItem::DirectoryContents { .. }, Some(Summary::Added)) => {
                         ChangeKind::Unversioned
                     }
+                    (_, Some(Summary::Conflict)) => ChangeKind::Conflict,
                     (_, Some(Summary::Removed)) => ChangeKind::Deleted,
                     (_, Some(Summary::Added | Summary::IntentToAdd)) => ChangeKind::Added,
                     (_, Some(_)) => ChangeKind::Modified,
@@ -256,26 +257,65 @@ pub fn log(root: &Path, skip: usize, limit: usize) -> Result<Vec<Commit>> {
     for info in walk.skip(skip).take(limit) {
         let info = info?;
         let commit = info.object()?;
-        let decoded = commit.decode()?;
-        let signature = |signature: gix::actor::SignatureRef<'_>| {
-            let signature = signature.trim();
-            let time = signature.time().unwrap_or_default();
-            Signature::new(
-                signature.name.to_str_lossy(),
-                signature.email.to_str_lossy(),
-                time.seconds,
-                time.offset,
-            )
-        };
-        out.push(Commit::new(
-            id(commit.id),
-            decoded.parents().map(id).collect(),
-            signature(decoded.author()?),
-            signature(decoded.committer()?),
-            decoded.message.to_str_lossy().into_owned(),
-        ));
+        out.push(decode_commit(commit)?);
     }
     Ok(out)
+}
+
+fn decode_commit(commit: gix::Commit<'_>) -> Result<Commit> {
+    let decoded = commit.decode()?;
+    let signature = |signature: gix::actor::SignatureRef<'_>| {
+        let signature = signature.trim();
+        let time = signature.time().unwrap_or_default();
+        Signature::new(
+            signature.name.to_str_lossy(),
+            signature.email.to_str_lossy(),
+            time.seconds,
+            time.offset,
+        )
+    };
+    Ok(Commit::new(
+        id(commit.id),
+        decoded.parents().map(id).collect(),
+        signature(decoded.author()?),
+        signature(decoded.committer()?),
+        decoded.message.to_str_lossy().into_owned(),
+    ))
+}
+
+/// Git follows renames while walking backwards from HEAD. Decode each
+/// returned commit through the same gix path as the unfiltered log.
+pub(crate) async fn file_history(
+    git: &super::cli::Git,
+    path: &str,
+    skip: usize,
+    limit: usize,
+) -> Result<Vec<Commit>> {
+    let output = git
+        .run(
+            [
+                "--literal-pathspecs",
+                "log",
+                "--follow",
+                "--format=%H",
+                &format!("--skip={skip}"),
+                &format!("--max-count={limit}"),
+                "--",
+                path,
+            ],
+            None,
+        )
+        .await?;
+    anyhow::ensure!(output.is_success(), "{}", output.error_text());
+    let repo = open(git.root())?;
+    output
+        .stdout()
+        .lines()
+        .map(|hash| {
+            let oid = gix::ObjectId::from_hex(hash.as_bytes())?;
+            decode_commit(repo.find_commit(oid)?)
+        })
+        .collect()
 }
 
 /// The labels of the commits that refs point at: branches, tags and

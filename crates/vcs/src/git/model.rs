@@ -125,6 +125,8 @@ impl Branch {
 /// How a file differs from `HEAD`, as IntelliJ's `FileStatus` names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ChangeKind {
+    /// Multiple stages in the index, awaiting resolution.
+    Conflict,
     /// New in the index: `FileStatus.ADDED`.
     Added,
     /// Changed in the index or the working tree: `FileStatus.MODIFIED`.
