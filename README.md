@@ -18,8 +18,8 @@ Intelicraft is an independent project, not affiliated with or endorsed by
 JetBrains.
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/showcase-light.png">
-  <img alt="Intelicraft on its own repository: a Rust plugin open in the editor and the terminal below, Islands Dark" src="docs/showcase-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/showcase-terminal-light.png">
+  <img alt="Intelicraft on its own repository: a Rust plugin open in the editor and the terminal below, Islands Dark" src="docs/showcase-terminal-dark.png">
 </picture>
 
 ## Status
