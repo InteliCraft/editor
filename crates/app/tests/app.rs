@@ -651,3 +651,192 @@ async fn reload_all_from_disk_takes_an_external_change(cx: &mut TestAppContext) 
     let text = cx.read(|cx| editor.read(cx).editor_state().read(cx).text().to_string());
     assert_eq!(text, "fn main() {}\n", "the editor reloaded the file");
 }
+
+#[gpui_kit::test]
+async fn lifecycle_closing_a_dirty_tab_saves_first(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    start(cx, options(&fixture));
+    let (window, workspace) = open(cx, &fixture.root).await;
+    let main = fixture.root.join("src/main.rs");
+    open_from_tree(cx, window, &main);
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.input("// retained ", cx);
+    });
+    cx.run_until_parked();
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("close", cx);
+    });
+    cx.run_until_parked();
+    assert!(open_files(cx, &workspace).is_empty());
+    assert_eq!(
+        std::fs::read_to_string(main).unwrap(),
+        format!("// retained {MAIN_RS}")
+    );
+}
+
+#[gpui_kit::test]
+async fn lifecycle_failed_close_save_keeps_the_tab(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    start(cx, options(&fixture));
+    let (window, workspace) = open(cx, &fixture.root).await;
+    let main = fixture.root.join("src/main.rs");
+    open_from_tree(cx, window, &main);
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.input("keep", cx);
+    });
+    cx.run_until_parked();
+    // Make the temporary save path unwritable even to a privileged user.
+    std::fs::create_dir(main.with_file_name(".main.rs.intelicraft-save")).unwrap();
+    win(cx, window, |window, cx| {
+        assert!(actions::run_action("CloseContent", window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(open_files(cx, &workspace), [main]);
+    assert!(cx.read(|cx| workspace.read(cx).active_item(cx).unwrap().is_modified(cx)));
+    win(cx, window, |window, cx| {
+        assert!(actions::run_action("CloseProject", window, cx));
+    });
+    cx.run_until_parked();
+    win(cx, window, |_, cx| {
+        assert!(workspace.read(cx).has_unsaved_changes(cx))
+    });
+}
+
+#[gpui_kit::test]
+async fn lifecycle_native_close_saves_first(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    start(cx, options(&fixture));
+    let (window, _) = open(cx, &fixture.root).await;
+    let main = fixture.root.join("src/main.rs");
+    open_from_tree(cx, window, &main);
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.input("saved", cx);
+    });
+    cx.run_until_parked();
+    let mut visual = gpui_kit::VisualTestContext::from_window(window, cx);
+    assert!(!visual.simulate_close(), "wait for the pending save");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(main).unwrap(),
+        format!("saved{MAIN_RS}")
+    );
+    assert!(!cx.read(|cx| cx.windows().contains(&window)));
+}
+
+#[gpui_kit::test]
+async fn lifecycle_split_preserves_edits_and_saves_once(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    start(cx, options(&fixture));
+    let (window, workspace) = open(cx, &fixture.root).await;
+    let main = fixture.root.join("src/main.rs");
+    open_from_tree(cx, window, &main);
+    let left = active_tab(cx, &workspace);
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.input("first", cx);
+    });
+    cx.run_until_parked();
+    win(cx, window, |window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.split(workspace::SplitDirection::Right, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    let right = active_tab(cx, &workspace);
+    assert_ne!(left, right);
+    let text = |tab: &Entity<FileTab>, cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            tab.read(cx)
+                .editor()
+                .read(cx)
+                .editor_state()
+                .read(cx)
+                .text()
+                .to_string()
+        })
+    };
+    assert_eq!(text(&right, cx), format!("first{MAIN_RS}"));
+    for (tab, prefix) in [(&right, "右"), (&left, "left")] {
+        win(cx, window, |window, cx| {
+            let editor = tab.read(cx).editor().clone();
+            let state = editor.read(cx).editor_state().clone();
+            state.update(cx, |state, cx| {
+                state.set_selected_range(0..0, cx);
+                state.insert(prefix, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(text(&left, cx), text(&right, cx));
+    }
+    let expected = format!("left右first{MAIN_RS}");
+    assert_eq!(text(&left, cx), expected);
+    win(cx, window, |_, cx| intelicraft::save_all(&workspace, cx));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(main).unwrap(), expected);
+    cx.read(|cx| {
+        for (_, item) in workspace.read(cx).items(cx) {
+            assert!(!item.is_modified(cx));
+        }
+    });
+}
+
+#[gpui_kit::test]
+async fn lifecycle_renaming_a_file_or_parent_tracks_unsaved_tab(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    start(cx, options(&fixture));
+    let (window, workspace) = open(cx, &fixture.root).await;
+    let main = fixture.root.join("src/main.rs");
+    open_from_tree(cx, window, &main);
+    let tab = active_tab(cx, &workspace);
+    let view = cx.read(|cx| {
+        Intelicraft::session(window, cx)
+            .unwrap()
+            .read(cx)
+            .project_view()
+            .clone()
+    });
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.input("keep", cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| view.rename(&main, "new.txt", cx));
+    cx.run_until_parked();
+    assert_eq!(
+        open_files(cx, &workspace),
+        [fixture.root.join("src/new.txt")]
+    );
+    view.update(cx, |view, cx| {
+        view.rename(&fixture.root.join("src"), "renamed", cx)
+    });
+    cx.run_until_parked();
+    let renamed = fixture.root.join("renamed/new.txt");
+    assert_eq!(open_files(cx, &workspace), std::slice::from_ref(&renamed));
+    assert_eq!(active_tab(cx, &workspace), tab);
+    cx.read(|cx| {
+        let item = workspace.read(cx).active_item(cx).unwrap();
+        assert!(item.is_modified(cx));
+        assert_eq!(item.tab_title(cx), "new.txt");
+        assert_eq!(item.breadcrumbs(cx)[..3], ["sample", "renamed", "new.txt"]);
+        assert_eq!(
+            item.persisted_state(cx).unwrap().data()["path"],
+            renamed.to_str().unwrap()
+        );
+        assert_eq!(
+            tab.read(cx).editor().read(cx).path(),
+            Some(renamed.as_path())
+        );
+    });
+    win(cx, window, |_, cx| intelicraft::save_all(&workspace, cx));
+    cx.run_until_parked();
+    assert!(!main.exists());
+    assert!(!fixture.root.join("renamed/main.rs").exists());
+    assert_eq!(
+        std::fs::read_to_string(renamed).unwrap(),
+        format!("keep{MAIN_RS}")
+    );
+}

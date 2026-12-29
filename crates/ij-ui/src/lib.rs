@@ -34,6 +34,7 @@
 //! popup is open; previews use it to show every state at once.
 
 mod action_button;
+mod appearance;
 mod controls;
 mod editor_tab;
 mod empty_state;
@@ -55,6 +56,7 @@ mod tooltip;
 mod tree;
 
 pub use action_button::ActionButton;
+pub use appearance::{AppearanceOption, AppearanceOptions};
 pub use controls::{CheckBox, OnOffButton, PushButton};
 pub use editor_tab::{EditorTab, EditorTabStrip};
 pub use empty_state::{EmptyState, EmptyStateLine, shortcut_text};

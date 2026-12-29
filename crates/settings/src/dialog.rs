@@ -70,8 +70,8 @@ pub struct SettingsDialog {
     pub(crate) ui_size_select: Entity<TextSelect>,
     /// "Use custom font": the UI font size differs from the default.
     pub(crate) custom_font: bool,
-    /// Options the page shows that Intelicraft does not act on yet, by id.
-    pub(crate) options: HashMap<&'static str, bool>,
+    back: Vec<SettingsPage>,
+    forward: Vec<SettingsPage>,
     font_select: Entity<TextSelect>,
     font_size: Entity<InputState>,
     line_height: Entity<InputState>,
@@ -105,12 +105,22 @@ fn index_of(items: &[SharedString], value: &str) -> Option<IndexPath> {
         .map(IndexPath::new)
 }
 
+fn font_size_value(text: &str) -> Option<f32> {
+    text.trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|n| (1.0..=288.0).contains(n))
+}
+
+fn line_height_value(text: &str) -> Option<f32> {
+    text.trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|n| (0.6..=3.0).contains(n))
+}
+
 fn number_text(value: f32) -> SharedString {
-    let text = format!("{value:.2}");
-    text.trim_end_matches('0')
-        .trim_end_matches('.')
-        .to_owned()
-        .into()
+    value.to_string().into()
 }
 
 impl SettingsDialog {
@@ -215,20 +225,18 @@ impl SettingsDialog {
                 },
             ),
             cx.subscribe(&font_size, |this, input, event: &InputEvent, cx| {
-                if let InputEvent::Change = event
-                    && let Ok(size) = input.read(cx).value().trim().parse::<f32>()
-                    && (1.0..=288.0).contains(&size)
-                {
-                    this.pending.editor.font_size = size;
+                if let InputEvent::Change = event {
+                    if let Some(size) = font_size_value(&input.read(cx).value()) {
+                        this.pending.editor.font_size = size;
+                    }
                     cx.notify();
                 }
             }),
             cx.subscribe(&line_height, |this, input, event: &InputEvent, cx| {
-                if let InputEvent::Change = event
-                    && let Ok(height) = input.read(cx).value().trim().parse::<f32>()
-                    && (0.6..=3.0).contains(&height)
-                {
-                    this.pending.editor.line_height = height;
+                if let InputEvent::Change = event {
+                    if let Some(height) = line_height_value(&input.read(cx).value()) {
+                        this.pending.editor.line_height = height;
+                    }
                     cx.notify();
                 }
             }),
@@ -244,7 +252,8 @@ impl SettingsDialog {
             theme_select,
             ui_size_select,
             custom_font,
-            options: crate::appearance::default_options(),
+            back: Vec::new(),
+            forward: Vec::new(),
             font_select,
             font_size,
             line_height,
@@ -322,7 +331,12 @@ impl SettingsDialog {
 
     /// The text field `id` of a feature page.
     pub fn input(&self, id: &str) -> Option<&Entity<InputState>> {
-        self.inputs.get(id).map(|(input, _)| input)
+        match id {
+            "settings-search" => Some(&self.search),
+            "settings-font-size" => Some(&self.font_size),
+            "settings-line-height" => Some(&self.line_height),
+            _ => self.inputs.get(id).map(|(input, _)| input),
+        }
     }
 
     /// Adds a combo box `id` over `items` with `selected` picked; picking
@@ -403,6 +417,28 @@ impl SettingsDialog {
 
     /// Shows `page`, expanding its groups.
     pub fn select_page(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        if self.page != page {
+            self.back.push(self.page);
+            self.forward.clear();
+        }
+        self.show_page(page, cx);
+    }
+
+    fn navigate(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (from, to) = if back {
+            (&mut self.back, &mut self.forward)
+        } else {
+            (&mut self.forward, &mut self.back)
+        };
+        if let Some(page) = from.pop() {
+            to.push(self.page);
+            self.search
+                .update(cx, |field, cx| field.set_value("", window, cx));
+            self.show_page(page, cx);
+        }
+    }
+
+    fn show_page(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         self.page = page;
         let mut parent = page.parent();
         while let Some(group) = parent {
@@ -451,6 +487,9 @@ impl SettingsDialog {
     /// Applies the pending settings: the theme, density and UI font size
     /// change at once, the editor font is published, and the file is saved.
     pub fn apply(&mut self, cx: &mut Context<Self>) {
+        if self.font_error(cx).is_some() {
+            return;
+        }
         if let Err(error) = apply_settings(self.pending.clone(), cx) {
             eprintln!("intelicraft: cannot save settings: {error:#}");
         }
@@ -471,14 +510,22 @@ impl SettingsDialog {
     }
 
     fn search_changed(&mut self, cx: &mut Context<Self>) {
-        let query = self.search.read(cx).value().to_lowercase();
+        let query = self.search.read(cx).value().trim().to_lowercase();
         if !query.is_empty() {
-            // Select the first matching page, as IntelliJ's settings search
-            // does.
-            if let Some(line) = self.visible_tree(&query).first()
-                && page_match(self.page, &query).is_none()
+            // Prefer a page title over a control label. Ancestors are shown
+            // for context and should not steal the selection from a match.
+            let matches = self.visible_tree(&query);
+            if let Some(line) = matches
+                .iter()
+                .filter(|line| page_match(line.page, &query).is_some())
+                .min_by_key(|line| {
+                    (
+                        line.page.title().to_lowercase() != query,
+                        line.matches.is_empty(),
+                    )
+                })
             {
-                self.page = line.page;
+                self.show_page(line.page, cx);
             }
         }
         cx.notify();
@@ -543,6 +590,36 @@ fn page_match(page: SettingsPage, query: &str) -> Option<Vec<Range<usize>>> {
     title
         .find(query)
         .map(|start| std::iter::once(start..start + query.len()).collect())
+        .or_else(|| {
+            let controls: &[&str] = match page {
+                SettingsPage::Appearance if crate::appearance::matches_option(query) => {
+                    return Some(Vec::new());
+                }
+                SettingsPage::Appearance => &[
+                    "theme",
+                    "sync with os",
+                    "custom font",
+                    "compact mode",
+                    "main menu",
+                    "background image",
+                    "tree views",
+                ],
+                SettingsPage::EditorFont => &["font size", "line height"],
+                SettingsPage::EditorGeneral => &[
+                    "soft wraps",
+                    "smart home",
+                    "caret blinking",
+                    "trailing spaces",
+                    "on save",
+                ],
+                SettingsPage::Keymap => &["keyboard shortcuts"],
+                _ => return None,
+            };
+            controls
+                .iter()
+                .any(|label| label.contains(query))
+                .then(Vec::new)
+        })
 }
 
 /// `text` with the search matches highlighted (`SpeedSearchUtil`).
@@ -562,13 +639,15 @@ fn highlighted(text: &'static str, matches: &[Range<usize>], cx: &App) -> Styled
 }
 
 impl SettingsDialog {
-    fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_tree(
+        &self,
+        lines: Vec<TreeLine>,
+        searching: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let tokens = *cx.ij_tokens().settings();
         let insets = tokens.search_insets();
         let outer = tokens.control_outer_inset();
-        let query = self.search.read(cx).value().to_lowercase();
-        let lines = self.visible_tree(&query);
-        let searching = !query.is_empty();
         // The settings tree keeps its active selection while the search
         // field has the focus.
         let selection = tokens.tree_selection_background();
@@ -764,19 +843,36 @@ impl SettingsDialog {
                     .child(
                         ActionButton::new("settings-back", icons::general::LEFT)
                             .tooltip("Back")
-                            .disabled(true),
+                            .disabled(self.back.is_empty())
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.navigate(true, window, cx)),
+                            ),
                     )
                     .child(
                         ActionButton::new("settings-forward", icons::general::RIGHT)
                             .tooltip("Forward")
-                            .disabled(true),
+                            .disabled(self.forward.is_empty())
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.navigate(false, window, cx)),
+                            ),
                     )
                     .child(
                         ActionButton::new("settings-pin", icons::general::PIN)
                             .tooltip("Keep the Dialog Open")
-                            .selected(true),
+                            .selected(true)
+                            .disabled(true),
                     ),
             )
+    }
+
+    pub(crate) fn font_error(&self, cx: &App) -> Option<&'static str> {
+        if font_size_value(&self.font_size.read(cx).value()).is_none() {
+            Some("Enter an editor font size from 1 to 288.")
+        } else if line_height_value(&self.line_height.read(cx).value()).is_none() {
+            Some("Enter an editor line height from 0.6 to 3.")
+        } else {
+            None
+        }
     }
 
     pub(crate) fn render_font(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -895,6 +991,7 @@ impl SettingsDialog {
         let insets = tokens.south_insets();
         let outer = tokens.control_outer_inset();
         let modified = self.is_modified(cx);
+        let error = self.font_error(cx);
         div()
             .flex()
             .flex_row()
@@ -923,10 +1020,19 @@ impl SettingsDialog {
                     })
                     .child(IjIcon::new(icons::general::QUESTION_MARK)),
             )
-            .child(div().flex_1())
+            .child(div().flex_1().when_some(error, |row, message| {
+                row.child(
+                    div()
+                        .id("settings-font-error")
+                        .test_support()
+                        .text_color(cx.ij_tokens().text().error_foreground())
+                        .child(message),
+                )
+            }))
             .child(
                 PushButton::new("settings-ok", "OK")
                     .default_button()
+                    .disabled(error.is_some())
                     .on_click({
                         let view = cx.entity().downgrade();
                         move |_, window, cx| {
@@ -946,7 +1052,7 @@ impl SettingsDialog {
             }))
             .child(
                 PushButton::new("settings-apply", "Apply")
-                    .disabled(!modified)
+                    .disabled(!modified || error.is_some())
                     .on_click({
                         let view = cx.entity().downgrade();
                         move |_, _, cx| {
@@ -1003,6 +1109,9 @@ impl Render for SettingsDialog {
         let size = tokens.dialog_size();
         let side = ij_px(tokens.side_panel_width(), cx);
         let content = tokens.content_insets();
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let lines = self.visible_tree(&query);
+        let empty = lines.is_empty();
         div()
             .id("settings-dialog")
             .test_support()
@@ -1029,39 +1138,47 @@ impl Render for SettingsDialog {
                             .h_full()
                             .border_r(ij_px_f(1., cx))
                             .border_color(tokens.divider_color())
-                            .child(self.render_tree(cx)),
+                            .child(self.render_tree(lines, !query.is_empty(), cx)),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.render_banner(cx))
-                            .child(div().flex_1().min_h_0().overflow_hidden().child(
-                                // The Plugins page spans the content area and
-                                // scrolls its list and details itself.
-                                if self.page == SettingsPage::Plugins && self.plugins_page.is_some()
-                                {
-                                    div()
-                                        .id("settings-page")
-                                        .size_full()
-                                        .border_t(ij_px_f(1., cx))
-                                        .border_color(tokens.divider_color())
-                                        .child(self.render_page(cx))
-                                } else {
-                                    div()
-                                        .id("settings-page")
-                                        .size_full()
-                                        .overflow_y_scroll()
-                                        .pt(ij_px(tokens.page_top_inset(), cx))
-                                        .pb(ij_px(content.bottom, cx))
-                                        .pl(ij_px(content.left, cx))
-                                        .pr(ij_px(content.right, cx))
-                                        .child(self.render_page(cx))
-                                },
-                            )),
-                    ),
+                    .when(empty, |body| {
+                        body.child(div().flex_1().id("settings-empty").test_support().child(
+                            empty_state("No settings found. Try a different search.", cx),
+                        ))
+                    })
+                    .when(!empty, |body| {
+                        body.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .child(self.render_banner(cx))
+                                .child(div().flex_1().min_h_0().overflow_hidden().child(
+                                    // The Plugins page spans the content area and
+                                    // scrolls its list and details itself.
+                                    if self.page == SettingsPage::Plugins
+                                        && self.plugins_page.is_some()
+                                    {
+                                        div()
+                                            .id("settings-page")
+                                            .size_full()
+                                            .border_t(ij_px_f(1., cx))
+                                            .border_color(tokens.divider_color())
+                                            .child(self.render_page(cx))
+                                    } else {
+                                        div()
+                                            .id("settings-page")
+                                            .size_full()
+                                            .overflow_y_scroll()
+                                            .pt(ij_px(tokens.page_top_inset(), cx))
+                                            .pb(ij_px(content.bottom, cx))
+                                            .pl(ij_px(content.left, cx))
+                                            .pr(ij_px(content.right, cx))
+                                            .child(self.render_page(cx))
+                                    },
+                                )),
+                        )
+                    }),
             )
             .child(self.render_south(cx))
     }

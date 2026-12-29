@@ -9,7 +9,7 @@ use gpui_kit::base::dock::{Panel, PanelEvent, PanelInfo, PanelState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, IntoElement,
-    Render, SharedString, Subscription, Window, div,
+    Render, SharedString, Subscription, Task, Window, div,
 };
 use ij_assets::IconKey;
 use ij_theme::ActiveIjTheme as _;
@@ -33,6 +33,11 @@ pub trait EditorItemView: Render + Focusable {
     /// Whether the item has unsaved changes.
     fn is_modified(&self, cx: &App) -> bool {
         false
+    }
+
+    /// Saves a modified item before closing. A failed save keeps the tab open.
+    fn save_before_close(&self, cx: &mut App) -> Task<bool> {
+        Task::ready(false)
     }
 
     /// The color of the tab title, such as a VCS file status color;
@@ -76,6 +81,8 @@ pub trait EditorItem: 'static {
     fn tab_icon(&self, cx: &App) -> Option<IconKey>;
     /// See [`EditorItemView::is_modified`].
     fn is_modified(&self, cx: &App) -> bool;
+    /// See [`EditorItemView::save_before_close`].
+    fn save_before_close(&self, cx: &mut App) -> Task<bool>;
     /// See [`EditorItemView::tab_title_color`].
     fn tab_title_color(&self, cx: &App) -> Option<gpui_kit::Hsla>;
     /// See [`EditorItemView::tab_background`].
@@ -103,6 +110,10 @@ impl<T: EditorItemView> EditorItem for Entity<T> {
 
     fn is_modified(&self, cx: &App) -> bool {
         self.read(cx).is_modified(cx)
+    }
+
+    fn save_before_close(&self, cx: &mut App) -> Task<bool> {
+        self.update(cx, |item, cx| item.save_before_close(cx))
     }
 
     fn tab_title_color(&self, cx: &App) -> Option<gpui_kit::Hsla> {

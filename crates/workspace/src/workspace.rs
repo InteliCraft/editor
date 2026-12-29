@@ -325,6 +325,7 @@ impl Workspace {
             cx.observe(&status_bar, |_, _, cx| cx.notify()),
         ];
 
+        window.on_window_should_close(cx, Self::can_close_window);
         let window_handle = window.window_handle();
         let weak = cx.weak_entity();
         cx.default_global::<WorkspaceWindows>()
@@ -384,6 +385,42 @@ impl Workspace {
         cx.try_global::<WorkspaceWindows>()
             .and_then(|windows| windows.0.get(&window.window_handle()))
             .and_then(WeakEntity::upgrade)
+    }
+
+    /// Whether closing would still discard edits, e.g. after a failed save.
+    pub fn has_unsaved_changes(&self, cx: &App) -> bool {
+        self.items(cx).iter().any(|(_, item)| item.is_modified(cx))
+    }
+
+    /// The custom frame and native close requests share this guard. A
+    /// dirty window closes asynchronously only after all saves succeeded.
+    pub(crate) fn can_close_window(window: &mut Window, cx: &mut App) -> bool {
+        let Some(workspace) = Self::for_window(window, cx) else {
+            return true;
+        };
+        if !workspace.read(cx).has_unsaved_changes(cx) {
+            return true;
+        }
+        let items = workspace.read(cx).items(cx);
+        let handle = window.window_handle();
+        cx.spawn(async move |cx| {
+            for (_, item) in items {
+                // A previous view may already have saved this document.
+                let save = cx.update(|cx| item.is_modified(cx).then(|| item.save_before_close(cx)));
+                if let Some(save) = save
+                    && !save.await
+                {
+                    return;
+                }
+            }
+            let _ = handle.update(cx, |_, window, cx| {
+                if !workspace.read(cx).has_unsaved_changes(cx) {
+                    window.remove_window();
+                }
+            });
+        })
+        .detach();
+        false
     }
 
     /// The project.
@@ -701,6 +738,22 @@ impl Workspace {
         let Some(panel) = self.panel_entity(tab, cx) else {
             return;
         };
+        let item = panel.read(cx).item().clone();
+        if item.is_modified(cx) {
+            let saved = item.save_before_close(cx);
+            cx.spawn_in(window, async move |this, cx| {
+                if saved.await {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        // A new edit may have arrived while saving.
+                        if !item.is_modified(cx) {
+                            this.close_tab(tab, window, cx);
+                        }
+                    });
+                }
+            })
+            .detach();
+            return;
+        }
         self.dock
             .update(cx, |dock, cx| dock.remove_panel(panel, window, cx));
         self.sync_panels(window, cx);
@@ -916,7 +969,8 @@ impl Workspace {
         }
     }
 
-    fn schedule_save(&mut self, cx: &mut Context<Self>) {
+    /// Schedules persistence after an item's saved identity or the layout changes.
+    pub fn schedule_save(&mut self, cx: &mut Context<Self>) {
         if self.store.is_none() {
             return;
         }
@@ -1188,7 +1242,10 @@ impl Workspace {
                     .child(
                         ToolbarButton::widget("home-widget", self.project.name.clone())
                             .leading_icon(icons::general::HOME, IconSize::Small)
-                            .chevron(true),
+                            .chevron(true)
+                            .on_click(|event, window, cx| {
+                                crate::header::project_menu(true, event, window, cx)
+                            }),
                     )
                     .into_any_element(),
             );
@@ -1199,6 +1256,7 @@ impl Workspace {
                         "project-widget",
                         self.project.name.clone(),
                         self.color_index,
+                        self.project.root(),
                     ))
                     .into_any_element(),
             );
@@ -1534,6 +1592,32 @@ impl Workspace {
             .child(Separator::horizontal().color(tokens.separator_color()))
     }
 
+    fn open_tool_window_menu(
+        &mut self,
+        event: &gpui_kit::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let manager = self.tool_windows.clone();
+        ij_ui::open_context_menu(event.position(), window, cx, |mut menu, _, cx| {
+            for descriptor in manager.read(cx).descriptors() {
+                let id = descriptor.id().clone();
+                let windows = manager.clone();
+                let item = ij_ui::MenuItem::run_action(
+                    descriptor.activate_action().as_str(),
+                    descriptor.title().clone(),
+                    cx,
+                )
+                .icon(descriptor.icon())
+                .on_click(move |window, cx| {
+                    windows.update(cx, |manager, cx| manager.activate(&id, window, cx));
+                });
+                menu = menu.item(item);
+            }
+            menu
+        });
+    }
+
     fn render_left_stripe(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let manager = self.tool_windows.read(cx);
         let side = StripeSide::Left;
@@ -1566,7 +1650,8 @@ impl Workspace {
                     icons::general::MORE_HORIZONTAL,
                     "More tool windows",
                 )
-                .side(side),
+                .side(side)
+                .on_click(cx.listener(Self::open_tool_window_menu)),
             )
             .child(div().flex_1())
             .children(bottom)
@@ -2011,9 +2096,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_overlay))
             .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
             .on_key_down(cx.listener(Self::on_key_down))
-            .when(islands, |this| {
-                this.child(frame_gradient(gradient_center, self.color_index, cx))
-            })
+            .when(
+                islands && ij_ui::AppearanceOptions::get(cx).project_colors(),
+                |this| this.child(frame_gradient(gradient_center, self.color_index, cx)),
+            )
             .child(self.render_header(window, cx))
             .child(
                 div()

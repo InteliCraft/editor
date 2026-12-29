@@ -394,7 +394,9 @@ fn register_handlers(cx: &mut App) {
         show_hierarchy(true, window, cx)
     });
     // File | Open…: a folder opens as a project in a new window.
-    registry.on_run("OpenFile", |_, cx| windows::prompt_for_project(cx));
+    registry.on_run("OpenFile", |window, cx| {
+        windows::prompt_for_project(window, "Open", cx)
+    });
     // Project view | Open In | Terminal: a terminal tab in the selected
     // directory (a file's parent), or the project root.
     registry.on_run("Terminal.OpenInTerminal", open_in_terminal);

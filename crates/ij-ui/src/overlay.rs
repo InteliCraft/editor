@@ -47,15 +47,20 @@ pub fn open_anchored_popup(
                     .h(viewport.height)
                     .on_mouse_down(MouseButton::Left, |_, window, cx| window.close_dialog(cx))
                     .on_mouse_down(MouseButton::Right, |_, window, cx| window.close_dialog(cx))
-                    .child(deferred(
-                        anchored().position(position).snap_to_window().child(
-                            div()
-                                .id("anchored-popup-surface")
-                                .occlude()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(content.clone()),
-                        ),
-                    )),
+                    .child(
+                        deferred(
+                            anchored().position(position).snap_to_window().child(
+                                div()
+                                    .id("anchored-popup-surface")
+                                    .occlude()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .child(content.clone()),
+                            ),
+                        )
+                        .with_priority(gpui_kit::base::POPUP_PRIORITY),
+                    ),
             )
     });
 }

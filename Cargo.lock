@@ -5381,6 +5381,7 @@ dependencies = [
  "gpui-kit",
  "ij-assets",
  "ij-theme",
+ "serde",
 ]
 
 [[package]]

@@ -415,6 +415,52 @@ fn settle(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 }
 
 #[gpui_kit::test]
+async fn invalid_regex_stays_in_the_popup_until_corrected(cx: &mut TestAppContext) {
+    let fixture = open_project(cx).await;
+    let handle = fixture.handle;
+    std::fs::write(
+        fixture.root.join("notes.txt"),
+        "a[b
+",
+    )
+    .unwrap();
+    let popup = win(cx, handle, |window, cx| {
+        find::open_find_popup_in(fixture.root.clone(), true, window, cx)
+    });
+    draw(cx, handle);
+    win(cx, handle, |window, cx| {
+        popup.update(cx, |popup, cx| {
+            popup.set_options(false, false, true, window, cx);
+        });
+        window.input("[", cx);
+    });
+    settle(cx, handle);
+    win(cx, handle, |window, cx| {
+        assert!(window.try_find("find-search-error").is_some());
+        popup.update(cx, |popup, cx| popup.replace_all(window, cx));
+        assert!(window.has_active_dialog(cx));
+    });
+    press(cx, handle, "ctrl-enter");
+    win(cx, handle, |window, cx| {
+        assert!(window.has_active_dialog(cx));
+        popup.update(cx, |popup, cx| {
+            popup.set_options(false, false, false, window, cx)
+        });
+    });
+    settle(cx, handle);
+    win(cx, handle, |window, cx| {
+        assert!(window.try_find("find-search-error").is_none());
+        assert!(
+            popup
+                .read(cx)
+                .results()
+                .iter()
+                .any(|usage| usage.file_name() == "notes.txt")
+        );
+    });
+}
+
+#[gpui_kit::test]
 async fn find_in_files_lists_matches_and_opens_them(cx: &mut TestAppContext) {
     let fixture = open_project(cx).await;
     let handle = fixture.handle;

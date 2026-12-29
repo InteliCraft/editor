@@ -1756,6 +1756,11 @@ macro_rules! group_readers {
 }
 
 impl IjTokens {
+    /// Reduce the space between tree levels while keeping the chevron width.
+    pub(crate) fn shrink_tree_indents(&mut self) {
+        self.tree.right_child_indent /= 2;
+    }
+
     /// Resolves every token group of `theme` at `density`.
     ///
     /// `scheme` is the theme's editor color scheme; the scrollbar colors are

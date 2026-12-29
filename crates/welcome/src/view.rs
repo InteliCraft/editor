@@ -36,6 +36,11 @@ pub enum WelcomeEvent {
     /// Open this file: chosen after "Open File", or created by "New
     /// Markdown File".
     OpenFile(PathBuf),
+    /// An action could not complete. Show the failure in the Home window.
+    Error {
+        title: &'static str,
+        message: String,
+    },
 }
 
 /// The Home frame (IntelliJ's "IntelliJ IDEA Home", which replaced the
@@ -108,7 +113,7 @@ impl WelcomeView {
             cx.subscribe(
                 &actions,
                 |this, _, request: &HomeRequest, cx| match request {
-                    HomeRequest::OpenFile => this.open_file_prompt(cx),
+                    HomeRequest::OpenFile => this.prompt_for_open(false, cx),
                     HomeRequest::NewMarkdownFile => this.new_markdown_file(cx),
                 },
             ),
@@ -135,39 +140,35 @@ impl WelcomeView {
     /// the chosen folder.
     pub fn open_prompt(&mut self, cx: &mut Context<Self>) {
         cx.emit(WelcomeEvent::OpenDialog);
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Open".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = chosen.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                this.update(cx, |_, cx| cx.emit(WelcomeEvent::OpenProject(path)))
-                    .ok();
-            }
-        })
-        .detach();
+        self.prompt_for_open(true, cx);
     }
 
-    /// Shows the file prompt and emits [`WelcomeEvent::OpenFile`] with the
-    /// chosen file.
-    fn open_file_prompt(&mut self, cx: &mut Context<Self>) {
+    fn prompt_for_open(&mut self, folder: bool, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
+            files: !folder,
+            directories: folder,
             multiple: false,
             prompt: Some("Open".into()),
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = chosen.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                this.update(cx, |_, cx| cx.emit(WelcomeEvent::OpenFile(path)))
-                    .ok();
-            }
+            let event = match chosen.await {
+                Ok(Ok(Some(paths))) => {
+                    let Some(path) = paths.into_iter().next() else {
+                        return;
+                    };
+                    if folder {
+                        WelcomeEvent::OpenProject(path)
+                    } else {
+                        WelcomeEvent::OpenFile(path)
+                    }
+                }
+                Ok(Err(error)) => WelcomeEvent::Error {
+                    title: "Cannot open the file picker",
+                    message: format!("{error:#}"),
+                },
+                Ok(Ok(None)) | Err(_) => return,
+            };
+            let _ = this.update(cx, |_, cx| cx.emit(event));
         })
         .detach();
     }
@@ -177,24 +178,27 @@ impl WelcomeView {
     fn new_markdown_file(&mut self, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_new_path(&home_root(), Some("untitled.md"));
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = chosen.await else {
-                return;
+            let event = match chosen.await {
+                Ok(Ok(Some(path))) => {
+                    let file = path.clone();
+                    match cx
+                        .background_spawn(async move { std::fs::write(file, "") })
+                        .await
+                    {
+                        Ok(()) => WelcomeEvent::OpenFile(path),
+                        Err(error) => WelcomeEvent::Error {
+                            title: "Cannot create the Markdown file",
+                            message: format!("{}: {error}", path.display()),
+                        },
+                    }
+                }
+                Ok(Err(error)) => WelcomeEvent::Error {
+                    title: "Cannot open the file picker",
+                    message: format!("{error:#}"),
+                },
+                Ok(Ok(None)) | Err(_) => return,
             };
-            let created = cx
-                .background_spawn({
-                    let path = path.clone();
-                    async move { std::fs::write(&path, "") }
-                })
-                .await;
-            match created {
-                Ok(()) => {
-                    this.update(cx, |_, cx| cx.emit(WelcomeEvent::OpenFile(path)))
-                        .ok();
-                }
-                Err(error) => {
-                    eprintln!("intelicraft: cannot create {}: {error}", path.display());
-                }
-            }
+            let _ = this.update(cx, |_, cx| cx.emit(event));
         })
         .detach();
     }

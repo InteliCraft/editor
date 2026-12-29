@@ -2,7 +2,6 @@
 //! widget with its avatar.
 
 use std::path::Path;
-use std::rc::Rc;
 
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::ActiveTheme as _;
@@ -281,7 +280,11 @@ impl RenderOnce for FrameButtonRow {
                         match button {
                             WindowButton::Minimize => window.minimize_window(),
                             WindowButton::Maximize => window.zoom_window(),
-                            WindowButton::Close => window.remove_window(),
+                            WindowButton::Close => {
+                                if crate::Workspace::can_close_window(window, cx) {
+                                    window.remove_window();
+                                }
+                            }
                         }
                     })
                     .child(if close {
@@ -302,7 +305,21 @@ impl RenderOnce for FrameButtonRow {
     }
 }
 
-type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+/// Keep the Home and project dropdowns on the same commands as File.
+pub(crate) fn project_menu(home: bool, event: &ClickEvent, window: &mut Window, cx: &mut App) {
+    use ij_ui::MenuItem;
+    ij_ui::open_context_menu(event.position(), window, cx, |menu, _, cx| {
+        let menu = menu
+            .item(MenuItem::run_action("NewProject", "New Project…", cx))
+            .item(MenuItem::run_action("OpenFile", "Open…", cx));
+        if home {
+            menu
+        } else {
+            menu.separator()
+                .item(MenuItem::run_action("CloseProject", "Close Project", cx))
+        }
+    });
+}
 
 /// The project widget of the main toolbar: the project avatar, the name and
 /// a chevron, drawn as a `MainToolbar.Dropdown` combo.
@@ -311,22 +328,27 @@ pub(crate) struct ProjectWidget {
     id: ElementId,
     name: SharedString,
     color_index: usize,
-    on_click: Option<ClickHandler>,
+    root: std::path::PathBuf,
 }
 
 impl ProjectWidget {
-    pub(crate) fn new(id: impl Into<ElementId>, name: SharedString, color_index: usize) -> Self {
+    pub(crate) fn new(
+        id: impl Into<ElementId>,
+        name: SharedString,
+        color_index: usize,
+        root: &Path,
+    ) -> Self {
         Self {
             id: id.into(),
             name,
             color_index,
-            on_click: None,
+            root: root.to_owned(),
         }
     }
 }
 
 impl RenderOnce for ProjectWidget {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let toolbar = *cx.ij_tokens().main_toolbar();
         let colors = *cx.ij_tokens().project_color();
         let focus = cx.ij_tokens().component().focus_color();
@@ -336,8 +358,12 @@ impl RenderOnce for ProjectWidget {
         let pressed = toolbar.dropdown_pressed_background();
         let avatar_size = toolbar.button_icon_size();
         let initials = project_initials(&self.name);
-        let name = self.name.clone();
-        let on_click = self.on_click;
+        let name = if ij_ui::AppearanceOptions::get(cx).full_path() {
+            SharedString::from(self.root.display().to_string())
+        } else {
+            self.name
+        };
+        let label = name.clone();
         BaseButton::new(self.id)
             .flex()
             .flex_row()
@@ -357,9 +383,7 @@ impl RenderOnce for ProjectWidget {
             .tooltip(move |window, cx| {
                 IjTooltip::new(SharedString::from(format!("Project: {name}"))).build(window, cx)
             })
-            .when_some(on_click, |this, handler| {
-                this.on_click(move |event, window, cx| handler(event, window, cx))
-            })
+            .on_click(|event, window, cx| project_menu(false, event, window, cx))
             .child(ProjectAvatar {
                 initials,
                 start: colors.avatar_starts()[self.color_index],
@@ -370,7 +394,9 @@ impl RenderOnce for ProjectWidget {
                 div()
                     .whitespace_nowrap()
                     .ml(ij_px(toolbar.dropdown_icon_text_gap(), cx))
-                    .child(self.name),
+                    .max_w(window.viewport_size().width / 3.)
+                    .truncate()
+                    .child(label),
             )
             // `ToolbarComboButtonUI.BEFORE_CHEVRON_GAP`.
             .child(

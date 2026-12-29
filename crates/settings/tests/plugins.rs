@@ -3,7 +3,7 @@
 //! uninstalling and the permission prompt.
 
 use actions::{KeymapLibrary, LINUX_DEFAULT_KEYMAP, install_keymap};
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Bounds, Entity, SharedString, TestAppContext, WindowBounds,
     WindowOptions, px, size,
@@ -264,6 +264,32 @@ async fn the_marketplace_lists_by_rating_filters_and_installs(cx: &mut TestAppCo
     // Nobody rated it, and its release names no CI run.
     assert!(!harness.exists("plugin-detail-rating", cx));
     assert!(!harness.exists("plugin-detail-provenance", cx));
+}
+
+#[gpui_kit::test]
+async fn plugin_filter_leaves_room_to_clear_and_hides_unmatched_actions(cx: &mut TestAppContext) {
+    let harness = Harness::new(cx).await;
+    let page = harness.page(cx);
+    harness.click("plugin-row-hello", cx);
+    harness.search("hel", cx);
+    assert!(harness.exists("plugin-detail-install", cx));
+    cx.update_window(harness.window, |_, window, _| {
+        let field = window.find("plugins-search").bounds();
+        let filter = window.find_by_label("Sort and Filter").bounds();
+        assert!(field.right() <= filter.left());
+    })
+    .unwrap();
+
+    harness.search("/tag:lang", cx);
+    assert_eq!(harness.visible(cx), ["runner"]);
+    assert!(!harness.exists("plugin-detail-install", cx));
+    assert!(page.read_with(cx, |page, _| page.selected().is_none()));
+
+    harness.click("plugin-row-runner", cx);
+    harness.search("nothing-matches", cx);
+    assert!(harness.exists("plugins-list-status", cx));
+    assert!(!harness.exists("plugin-detail-name", cx));
+    assert!(page.read_with(cx, |page, _| page.selected().is_none()));
 }
 
 #[gpui_kit::test]

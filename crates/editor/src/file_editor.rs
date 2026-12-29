@@ -49,12 +49,14 @@ use crate::style::{EditorLook, EditorMetrics, LineNumberLane, center_scroll_top}
 use crate::syntax::{Breadcrumb, SyntaxTree};
 
 mod edit_actions;
+mod find_bar;
 mod format;
 mod insight;
 mod parameter_info;
 mod quick_definition;
 mod refactor_this;
 mod rename;
+mod split;
 
 pub use edit_actions::{
     TextEdit, duplicate, join_lines, toggle_block_comment, toggle_line_comment,
@@ -170,6 +172,7 @@ pub struct FileEditor {
     language: Option<LanguageConfig>,
     document: TextDocument,
     saved_text: Rope,
+    views: Rc<split::DocumentViews>,
     dirty: bool,
     load_state: LoadState,
     caret: (usize, usize),
@@ -210,6 +213,7 @@ pub struct FileEditor {
     pending_scroll_row: Option<usize>,
     /// The find bar's query the editor last saw, to notice typing in it.
     search_query: String,
+    find_bar: Option<find_bar::FindBar>,
     /// What the gutter's margin gains so that the text starts on a whole
     /// pixel: IntelliJ's gutter areas are whole pixels wide, while the
     /// engine's icon column is a fraction of the line height.
@@ -243,18 +247,48 @@ impl FileEditor {
     /// An editor for the file at `path`. The file loads in the background;
     /// [`FileEditorEvent::Loaded`] or [`FileEditorEvent::LoadFailed`] follows.
     pub fn open(path: impl Into<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let path = path.into();
+        Self::open_path(path.into(), false, window, cx)
+    }
+
+    /// Opens a tab in the current window, sharing edits with any other
+    /// registered tab for this path. Standalone previews use [`Self::open`].
+    pub fn open_tab(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::open_path(path, true, window, cx)
+    }
+
+    fn open_path(path: PathBuf, tab: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let language = languages::language_for_path(&path, cx);
         let mut this = Self::build(Some(path.clone()), language, window, cx);
-        this.load_state = LoadState::Loading;
-        this._load = Some(cx.spawn_in(window, async move |this, cx| {
+        if !tab || !this.join_views(window, cx) {
+            this.load(path, window, cx);
+        }
+        this
+    }
+
+    fn load(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_state = LoadState::Loading;
+        self._load = Some(cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { TextDocument::read(&path) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| this.finish_load(result, window, cx));
         }));
-        this
+    }
+
+    /// Retarget this view without reloading edits or resetting its undo history.
+    pub fn follow_rename(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self._load = None;
+        self.lsp = None;
+        self.path = Some(path.clone());
+        self.refresh_language(cx);
+        self.sync_options(window, cx);
+        if self.load_state == LoadState::Loaded {
+            // FileTab also reattaches language services on a reload.
+            cx.emit(FileEditorEvent::Loaded);
+        } else {
+            self.load(path, window, cx);
+        }
     }
 
     /// Reloads the file after it changed on disk, as IntelliJ's
@@ -323,6 +357,7 @@ impl FileEditor {
         let soft_wrap = options.soft_wraps(path.as_deref());
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
+                .searchable(true)
                 .language(grammar)
                 .line_number(true)
                 .folding(true)
@@ -443,11 +478,17 @@ impl FileEditor {
                     cx.emit(FileEditorEvent::Edited);
                 }
             }),
-            cx.subscribe(&state, |this, _, event: &InputEditsEvent, cx| {
-                this.on_edits(event, cx);
-            }),
+            cx.subscribe_in(
+                &state,
+                window,
+                |this, _, event: &InputEditsEvent, window, cx| {
+                    this.on_edits(event, cx);
+                    this.mirror_edits(event, window, cx);
+                },
+            ),
             cx.observe_in(&state, window, |this, _, window, cx| {
                 this.on_state_changed(cx);
+                this.sync_find_bar(window, cx);
                 if this.probed_caret != Some(this.caret) {
                     this.probed_caret = Some(this.caret);
                     this.probe_intentions(window, cx);
@@ -476,6 +517,7 @@ impl FileEditor {
             language,
             document: TextDocument::new(""),
             saved_text: Rope::new(),
+            views: Rc::default(),
             dirty: false,
             load_state: LoadState::Loaded,
             caret: (1, 1),
@@ -505,6 +547,7 @@ impl FileEditor {
             pending_scroll: None,
             pending_scroll_row: None,
             search_query: String::new(),
+            find_bar: None,
             gutter_snap: Pixels::ZERO,
             _intentions_probe: Task::ready(()),
             lsp: None,
@@ -649,6 +692,13 @@ impl FileEditor {
     /// modified, as IntelliJ's status bar separator switch does.
     pub fn set_line_separator(&mut self, separator: LineSeparator, cx: &mut Context<Self>) {
         if self.document.separator() != separator {
+            for view in self.other_views(cx) {
+                view.update(cx, |view, cx| {
+                    view.document.set_separator(separator);
+                    view.saved_text = Rope::new();
+                    view.update_dirty(cx);
+                });
+            }
             self.document.set_separator(separator);
             // The bytes on disk no longer match.
             self.saved_text = Rope::new();
@@ -930,10 +980,17 @@ impl FileEditor {
     /// The Actions on Save ([`SaveActions`]) run first: Reformat Code and
     /// Optimize Imports, when the file's language service offers them.
     pub fn save(&mut self, cx: &mut Context<Self>) -> Task<Result<()>> {
-        if let Some(task) = self.save_with_actions(cx) {
-            return task;
-        }
-        self.write_to_disk(cx)
+        // Save All, focus loss and tab close can overlap. Queue writes per
+        // document, including the save actions, so each uses current text.
+        let views = self.views.clone();
+        cx.spawn(async move |this, cx| {
+            let _guard = views.saving.lock().await;
+            this.update(cx, |this, cx| {
+                this.save_with_actions(cx)
+                    .unwrap_or_else(|| this.write_to_disk(cx))
+            })?
+            .await
+        })
     }
 
     /// Writes the text to the file without the Actions on Save, after the
@@ -1026,6 +1083,13 @@ impl FileEditor {
     ) -> Result<()> {
         match result {
             Ok(()) => {
+                for view in self.other_views(cx) {
+                    view.update(cx, |view, cx| {
+                        view.saved_text = text.clone();
+                        view.document = document.clone();
+                        view.update_dirty(cx);
+                    });
+                }
                 self.saved_text = text;
                 if let Some(lsp) = &self.lsp
                     && let Err(error) = lsp.did_save(Some(document.text()))
@@ -1067,6 +1131,22 @@ impl FileEditor {
             .clone();
         let document = DocumentId::from_path(path)?;
         self.lsp = None;
+        for view in self.other_views(cx) {
+            let shared = view.update(cx, |peer, cx| {
+                let attachment = peer.lsp.as_ref()?;
+                if !std::sync::Arc::ptr_eq(&attachment.service(), &service)
+                    || attachment.document() != document
+                {
+                    return None;
+                }
+                attachment.sync_text(self.state.read(cx).text());
+                Some(attachment.attach_view(&self.state, cx))
+            });
+            if shared.is_some() {
+                self.lsp = shared;
+                return Ok(());
+            }
+        }
         self.lsp = Some(lang_lsp::attach_to_editor(
             &self.state,
             service,
@@ -2061,52 +2141,50 @@ impl Render for FileEditor {
         let marks = gutter_marks(&self.breakpoint_rows, &self.line_markers, &self.debug);
         let caret_shown = self.caret_blink.read(cx).visible();
         let popups = self.render_popups(metrics, window, cx);
-        div()
-            .id("file-editor")
-            .key_context(FILE_EDITOR_CONTEXT)
-            .relative()
-            .size_full()
-            .overflow_hidden()
-            .bg(self.look.background())
-            .text_color(self.look.foreground())
-            .font_family(metrics.family())
-            // IntelliJ draws JetBrains Mono without ligatures by default
-            // (`FontPreferences.useLigatures`, false).
-            .font_features(FontFeatures::disable_ligatures())
-            .text_size(metrics.font_size())
-            .line_height(line_height)
-            .capture_any_mouse_down(cx.listener(Self::on_gutter_mouse_down))
-            .capture_action(cx.listener(Self::on_indent_inline))
-            .capture_action(cx.listener(Self::on_undo))
-            .map(|this| self.insight_key_handlers(this, cx))
-            .capture_action(cx.listener(Self::on_escape))
-            .capture_action(cx.listener(Self::on_home))
-            .capture_action(cx.listener(Self::on_enter))
-            .on_action(cx.listener(Self::on_run_action))
-            .child(Editor::new(&self.state).with_line_number_renderer(line_numbers))
-            .children(self.render_indent_guides(metrics, cx))
-            .children(self.render_gutter_separator(cx))
-            .children(self.render_right_margin(metrics, cx))
-            .child(gutter_overlay(
-                self.state.downgrade(),
-                marks,
-                self.line_number_lane.clone(),
-                GutterBackground {
-                    debug: self.debug.clone(),
-                    background: self.look.gutter_background(),
-                    caret_row: self.look.caret_row(),
-                    icon_gap: ij_px(
-                        cx.ij_tokens().code_editor().gutter_gap_after_line_numbers(),
-                        cx,
-                    ),
-                    end_inset: ij_px(cx.ij_tokens().code_editor().gutter_separator_inset(), cx),
-                },
-            ))
-            .children(
-                self.annotations
-                    .clone()
-                    .zip(annotation_width)
-                    .map(|(annotations, width)| {
+        let editor =
+            div()
+                .id("file-editor")
+                .key_context(FILE_EDITOR_CONTEXT)
+                .relative()
+                .size_full()
+                .overflow_hidden()
+                .bg(self.look.background())
+                .text_color(self.look.foreground())
+                .font_family(metrics.family())
+                // IntelliJ draws JetBrains Mono without ligatures by default
+                // (`FontPreferences.useLigatures`, false).
+                .font_features(FontFeatures::disable_ligatures())
+                .text_size(metrics.font_size())
+                .line_height(line_height)
+                .capture_any_mouse_down(cx.listener(Self::on_gutter_mouse_down))
+                .capture_action(cx.listener(Self::on_indent_inline))
+                .capture_action(cx.listener(Self::on_undo))
+                .map(|this| self.insight_key_handlers(this, cx))
+                .capture_action(cx.listener(Self::on_escape))
+                .capture_action(cx.listener(Self::on_home))
+                .capture_action(cx.listener(Self::on_enter))
+                .on_action(cx.listener(Self::on_run_action))
+                .child(Editor::new(&self.state).with_line_number_renderer(line_numbers))
+                .children(self.render_indent_guides(metrics, cx))
+                .children(self.render_gutter_separator(cx))
+                .children(self.render_right_margin(metrics, cx))
+                .child(gutter_overlay(
+                    self.state.downgrade(),
+                    marks,
+                    self.line_number_lane.clone(),
+                    GutterBackground {
+                        debug: self.debug.clone(),
+                        background: self.look.gutter_background(),
+                        caret_row: self.look.caret_row(),
+                        icon_gap: ij_px(
+                            cx.ij_tokens().code_editor().gutter_gap_after_line_numbers(),
+                            cx,
+                        ),
+                        end_inset: ij_px(cx.ij_tokens().code_editor().gutter_separator_inset(), cx),
+                    },
+                ))
+                .children(self.annotations.clone().zip(annotation_width).map(
+                    |(annotations, width)| {
                         let editor = cx.entity().downgrade();
                         crate::annotations::annotation_area(
                             annotations,
@@ -2119,23 +2197,29 @@ impl Render for FileEditor {
                             width,
                             annotation_look,
                         )
-                    }),
-            )
-            .child(inline_values_overlay(
-                self.state.downgrade(),
-                self.debug.clone(),
-                metrics,
-                self.look.foreground(),
-            ))
-            .when(caret_shown, |this| {
-                this.child(caret_overlay(self.state.downgrade(), caret))
-            })
-            .children(self.render_bulb(cx))
-            .children(popups)
-            .children(self.render_insight(metrics, window, cx))
-            .when(self.load_state == LoadState::Loaded, |this| {
-                this.child(self.render_inspection_widget(cx))
-            })
+                    },
+                ))
+                .child(inline_values_overlay(
+                    self.state.downgrade(),
+                    self.debug.clone(),
+                    metrics,
+                    self.look.foreground(),
+                ))
+                .when(caret_shown, |this| {
+                    this.child(caret_overlay(self.state.downgrade(), caret))
+                })
+                .children(self.render_bulb(cx))
+                .children(popups)
+                .children(self.render_insight(metrics, window, cx))
+                .when(self.load_state == LoadState::Loaded, |this| {
+                    this.child(self.render_inspection_widget(cx))
+                });
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .children(self.render_find_bar(cx))
+            .child(div().flex_1().min_h_0().child(editor))
     }
 }
 

@@ -471,6 +471,7 @@ impl TreeRow {
 impl RenderOnce for TreeRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = *cx.ij_tokens().tree();
+        let options = crate::AppearanceOptions::get(cx);
         let geometry = TreeGeometry::new(&tokens, self.depth);
         let on_toggle = self.on_toggle;
         let chevron = self.expandable.then(|| {
@@ -491,6 +492,22 @@ impl RenderOnce for TreeRow {
                 }))
         });
         let lead = div()
+            .relative()
+            .when(
+                options.enabled(crate::AppearanceOption::IndentGuides),
+                |lead| {
+                    lead.children((0..self.depth).map(|depth| {
+                        let guide = TreeGeometry::new(&tokens, depth);
+                        div()
+                            .absolute()
+                            .top_0()
+                            .h_full()
+                            .w(ij_px(1, cx))
+                            .left(ij_px(guide.control_offset + guide.control_width / 2, cx))
+                            .bg(cx.ij_tokens().separator().color())
+                    }))
+                },
+            )
             .flex()
             .flex_row()
             .flex_none()

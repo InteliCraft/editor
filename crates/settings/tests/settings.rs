@@ -301,3 +301,25 @@ async fn the_theme_combo_box_shows_the_theme_in_effect(cx: &mut TestAppContext) 
         assert!(!dialog.is_modified(cx));
     });
 }
+
+#[gpui_kit::test]
+async fn shortcut_filter_accepts_clicks_over_the_settings_dialog(cx: &mut TestAppContext) {
+    setup(cx, None);
+    let handle = open_window(cx).await;
+    cx.update_window(handle, |_, window, cx| {
+        settings::open_settings(SettingsPage::Keymap, window, cx);
+        window.render_frame(cx);
+        window.click("keymap-find-by-shortcut", cx);
+        window.render_frame(cx);
+        // The left side of the popup overlaps the underlying Settings dialog.
+        window.click_at(
+            "keymap-find-second-enabled",
+            gpui_kit::point(px(7.), px(7.)),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.try_find("keymap-find-second").is_some());
+        assert!(window.try_find("settings-dialog").is_some());
+    })
+    .unwrap();
+}

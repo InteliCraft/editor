@@ -239,13 +239,25 @@ impl ProjectSession {
                 let Some(workspace) = editors.upgrade() else {
                     return;
                 };
+                let mut renamed = false;
                 for (_, item) in workspace.read(cx).items(cx) {
-                    if let Some(tab) = FileTab::of(item.as_ref())
-                        && tab.read(cx).path() == path
+                    let Some(tab) = FileTab::of(item.as_ref()) else {
+                        continue;
+                    };
+                    if let VfsEvent::Renamed { from, to } = event
+                        && tab.update(cx, |tab, cx| tab.follow_rename(from, to, window, cx))
                     {
+                        renamed = true;
+                    } else if tab.read(cx).path() == path {
                         let editor = tab.read(cx).editor().clone();
                         editor.update(cx, |editor, cx| editor.reload_from_disk(window, cx));
                     }
+                }
+                if renamed {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.schedule_save(cx);
+                        cx.notify();
+                    });
                 }
             }),
         );
@@ -814,13 +826,15 @@ pub fn save_all(workspace: &Entity<Workspace>, cx: &mut gpui_kit::App) {
 /// Saves every modified file of `workspace`; the task ends when all saves
 /// have.
 pub fn save_all_task(workspace: &Entity<Workspace>, cx: &mut gpui_kit::App) -> Task<()> {
+    let mut paths = std::collections::HashSet::new();
     let editors: Vec<_> = workspace
         .read(cx)
         .items(cx)
         .into_iter()
         .filter_map(|(_, item)| FileTab::of(item.as_ref()))
+        .filter(|tab| tab.read(cx).editor().read(cx).is_dirty())
+        .filter(|tab| paths.insert(tab.read(cx).path().to_owned()))
         .map(|tab| tab.read(cx).editor().clone())
-        .filter(|editor| editor.read(cx).is_dirty())
         .collect();
     // The editor reports a failure as `FileEditorEvent::SaveFailed`, which
     // its tab turns into a balloon.

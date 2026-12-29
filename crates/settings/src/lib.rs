@@ -237,8 +237,13 @@ pub fn open_settings(page: SettingsPage, window: &mut Window, cx: &mut App) {
             .rounded(ij_px(popup.corner_radius(), cx))
             // Enter is OK, as in an IntelliJ dialog.
             .on_ok(move |_, _, cx| {
-                view.update(cx, |view, cx| view.apply(cx));
-                true
+                view.update(cx, |view, cx| {
+                    if view.font_error(cx).is_some() {
+                        return false;
+                    }
+                    view.apply(cx);
+                    true
+                })
             })
             .child(
                 div()

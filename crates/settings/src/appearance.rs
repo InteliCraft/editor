@@ -1,10 +1,6 @@
 //! Appearance & Behavior > Appearance (`AppearanceConfigurable`).
-//!
-//! The theme, compact mode and the UI font size are real settings; the other
-//! options are shown as IntelliJ lays them out and remembered while the
-//! dialog is open, until Intelicraft acts on them.
-
-use std::collections::HashMap;
+//! Only effective preferences are interactive. Unavailable controls have
+//! no local state that would disappear when the dialog is closed.
 
 use gpui_kit::component::select::Select;
 use gpui_kit::prelude::*;
@@ -12,48 +8,44 @@ use gpui_kit::{AnyElement, App, Context, IntoElement, SharedString, div};
 use ij_assets::icons;
 use ij_theme::tokens::UI_FONT_SIZE;
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_radius};
-use ij_ui::ActionButton;
+use ij_ui::{ActionButton, AppearanceOption};
 
 use crate::dialog::{SettingsDialog, TextSelect};
 use crate::widgets::{CheckBox, ComboField, PushButton, comment, group_title, ui_font};
 
-/// An option of the page and its default.
-struct Option_ {
+/// A row, with its backing preference or a disabled placeholder.
+struct OptionRow {
     id: &'static str,
     label: &'static str,
-    default: bool,
+    setting: Option<AppearanceOption>,
     comment: &'static [&'static str],
 }
 
 const fn option(
     id: &'static str,
     label: &'static str,
-    default: bool,
+    setting: Option<AppearanceOption>,
     comment: &'static [&'static str],
-) -> Option_ {
-    Option_ {
+) -> OptionRow {
+    OptionRow {
         id,
         label,
-        default,
+        setting,
         comment,
     }
 }
 
-const SYNC_WITH_OS: &str = "sync-with-os";
-const TOOL_WINDOW_BACKGROUND: &str = "tool-window-background";
-
-/// "UI Options", left column. Compact mode is a real setting, drawn first.
-const UI_OPTIONS_LEFT: &[Option_] = &[
+const UI_OPTIONS_LEFT: &[OptionRow] = &[
     option(
         "full-path",
         "Always show full path in window header",
-        false,
+        Some(AppearanceOption::FullPath),
         &[],
     ),
     option(
         "project-colors",
         "Use project colors in main toolbar",
-        true,
+        Some(AppearanceOption::ProjectColors),
         &[
             "Distinguish projects with different toolbar",
             "colors at a glance.",
@@ -62,64 +54,76 @@ const UI_OPTIONS_LEFT: &[Option_] = &[
     option(
         "keep-popups",
         "Keep popups open for toggle items",
-        true,
+        None,
         &[],
     ),
 ];
 
-/// "UI Options", right column.
-const UI_OPTIONS_RIGHT: &[Option_] = &[
-    option("alt-dnd", "Drag-and-drop with Alt pressed only", false, &[]),
-    option("smooth-scrolling", "Smooth scrolling", true, &[]),
+const UI_OPTIONS_RIGHT: &[OptionRow] = &[
+    option("alt-dnd", "Drag-and-drop with Alt pressed only", None, &[]),
+    option("smooth-scrolling", "Smooth scrolling", None, &[]),
     option(
         "mnemonics-controls",
         "Enable mnemonics in controls",
-        true,
+        None,
         &[],
     ),
-    option("mnemonics-menu", "Enable mnemonics in menu", true, &[]),
-    option("menu-icons", "Display icons in menu items", true, &[]),
+    option("mnemonics-menu", "Enable mnemonics in menu", None, &[]),
+    option(
+        "menu-icons",
+        "Display icons in menu items",
+        Some(AppearanceOption::MenuIcons),
+        &[],
+    ),
 ];
 
-/// "Tree Views", left then right.
-const TREE_VIEWS: [Option_; 2] = [
-    option("indent-guides", "Show indent guides", false, &[]),
-    option("smaller-indents", "Use smaller indents", false, &[]),
+const TREE_VIEWS: [OptionRow; 2] = [
+    option(
+        "indent-guides",
+        "Show indent guides",
+        Some(AppearanceOption::IndentGuides),
+        &[],
+    ),
+    option(
+        "smaller-indents",
+        "Use smaller indents",
+        Some(AppearanceOption::SmallerIndents),
+        &[],
+    ),
 ];
 
-/// The options' starting values.
-pub(crate) fn default_options() -> HashMap<&'static str, bool> {
+const BACKGROUND: OptionRow = option(
+    "tool-window-background",
+    "Different tool window background",
+    Some(AppearanceOption::ToolWindowBackground),
+    &[],
+);
+
+pub(crate) fn matches_option(query: &str) -> bool {
     UI_OPTIONS_LEFT
         .iter()
         .chain(UI_OPTIONS_RIGHT)
         .chain(&TREE_VIEWS)
-        .map(|option| (option.id, option.default))
-        .chain([(SYNC_WITH_OS, false), (TOOL_WINDOW_BACKGROUND, false)])
-        .collect()
+        .chain([&BACKGROUND])
+        .any(|option| option.label.to_lowercase().contains(query))
 }
 
 impl SettingsDialog {
-    fn option_value(&self, id: &'static str) -> bool {
-        self.options.get(id).copied().unwrap_or_default()
-    }
-
-    fn option_box(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        cx: &mut Context<Self>,
-    ) -> CheckBox {
-        CheckBox::new(SharedString::from(format!("settings-{id}")))
-            .label(label)
-            .checked(self.option_value(id))
+    fn option_box(&self, option: &OptionRow, cx: &mut Context<Self>) -> CheckBox {
+        let control = CheckBox::new(SharedString::from(format!("settings-{}", option.id)))
+            .label(option.label);
+        let Some(setting) = option.setting else {
+            return control.disabled(true);
+        };
+        control
+            .checked(self.pending.appearance.options.enabled(setting))
             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                this.options.insert(id, *checked);
+                this.pending.appearance.options.set(setting, *checked);
                 cx.notify();
             }))
     }
 
-    fn option_row(&self, option: &Option_, cx: &mut Context<Self>) -> AnyElement {
-        let help = option.id == "smooth-scrolling";
+    fn option_row(&self, option: &OptionRow, cx: &mut Context<Self>) -> AnyElement {
         div()
             .flex()
             .flex_col()
@@ -129,10 +133,7 @@ impl SettingsDialog {
                     .flex_row()
                     .items_center()
                     .gap(ij_px(cx.ij_tokens().settings().label_gap(), cx))
-                    .child(self.option_box(option.id, option.label, cx))
-                    .when(help, |this| {
-                        this.child(ij_assets::IjIcon::new(icons::general::HELP))
-                    }),
+                    .child(self.option_box(option, cx)),
             )
             .when(!option.comment.is_empty(), |this| {
                 this.child(indented(comment(option.comment, cx), cx))
@@ -140,7 +141,7 @@ impl SettingsDialog {
             .into_any_element()
     }
 
-    fn column(&self, options: &[Option_], cx: &mut Context<Self>) -> AnyElement {
+    fn column(&self, options: &[OptionRow], cx: &mut Context<Self>) -> AnyElement {
         let row_gap = ij_px(cx.ij_tokens().settings().row_gap(), cx);
         div()
             .flex()
@@ -186,7 +187,6 @@ impl SettingsDialog {
         let default_gap = ij_px(tokens.group_indent(), cx);
         let custom_font = self.custom_font;
         let compact = self.pending.appearance.compact;
-        let sync = self.option_value(SYNC_WITH_OS);
         let scheme = self.pending.appearance.theme_kind().id().to_owned();
         let size = self.pending.appearance.ui_font_size;
 
@@ -210,11 +210,15 @@ impl SettingsDialog {
                     .items_center()
                     .ml(default_gap - label_gap)
                     .gap(label_gap)
-                    .child(self.option_box(SYNC_WITH_OS, "Sync with OS", cx))
+                    .child(
+                        CheckBox::new("settings-sync-with-os")
+                            .label("Sync with OS")
+                            .disabled(true),
+                    )
                     .child(
                         ActionButton::new("settings-sync-preferences", icons::general::SETTINGS)
                             .tooltip("Preferred themes")
-                            .disabled(!sync),
+                            .disabled(true),
                     ),
             );
 
@@ -233,11 +237,15 @@ impl SettingsDialog {
                     scheme_name(&scheme),
                     ij_px(tokens.scheme_combo_width(), cx),
                 )
-                .hint("Theme default"),
+                .hint("Theme default")
+                .disabled(true),
             )
             .child(
                 ActionButton::new("settings-scheme-preferences", icons::general::SETTINGS)
-                    .tooltip("Color Scheme Settings"),
+                    .tooltip("Color Scheme Settings")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.select_page(crate::SettingsPage::ColorScheme, cx)
+                    })),
             );
 
         let tool_window_row = div()
@@ -245,11 +253,7 @@ impl SettingsDialog {
             .flex_col()
             .mt(small)
             .child(indented(
-                self.option_box(
-                    TOOL_WINDOW_BACKGROUND,
-                    "Different tool window background",
-                    cx,
-                )
+                self.option_box(&BACKGROUND,cx)
                 .into_any_element(),
                 cx,
             ))
@@ -365,12 +369,17 @@ impl SettingsDialog {
                 div()
                     .flex()
                     .flex_col()
-                    .child(div().flex().items_center().h(row).child(ComboField::new(
-                        "settings-main-menu",
-                        "Hide under Hamburger Button",
-                        ij_px(tokens.main_menu_combo_width(), cx),
-                    )))
-                    .child(comment(&["Requires restart"], cx)),
+                    .child(
+                        div().flex().items_center().h(row).child(
+                            ComboField::new(
+                                "settings-main-menu",
+                                "Hide under Hamburger Button",
+                                ij_px(tokens.main_menu_combo_width(), cx),
+                            )
+                            .disabled(true),
+                        ),
+                    )
+                    .child(comment(&["Main menu customization is unavailable"], cx)),
             );
 
         let background_row = div()
@@ -380,10 +389,9 @@ impl SettingsDialog {
             .h(row)
             .mt(after_columns)
             .child(indent_spacer(cx))
-            .child(PushButton::new(
-                "settings-background-image",
-                "Background Image…",
-            ));
+            .child(
+                PushButton::new("settings-background-image", "Background Image…").disabled(true),
+            );
 
         let tree_views = div()
             .flex()

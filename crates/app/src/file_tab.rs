@@ -7,7 +7,7 @@ use editor::{FileEditor, FileEditorEvent, LoadState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, SharedString, Subscription,
-    Window, div,
+    Task, Window, div,
 };
 use ij_assets::IconKey;
 use ij_theme::ActiveIjTheme as _;
@@ -71,7 +71,7 @@ impl FileTab {
         cx: &mut Context<Self>,
     ) -> Self {
         let path = path.into();
-        let editor = cx.new(|cx| FileEditor::open(path.clone(), window, cx));
+        let editor = cx.new(|cx| FileEditor::open_tab(path.clone(), window, cx));
         editor::track_open_editor(&editor, cx);
         let subscription = cx.subscribe_in(&editor, window, Self::on_editor_event);
         // The title follows the file's VCS status.
@@ -111,6 +111,29 @@ impl FileTab {
     /// The file.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Follow a file or parent directory rename without losing unsaved edits.
+    pub(crate) fn follow_rename(
+        &mut self,
+        from: &Path,
+        to: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Ok(suffix) = self.path.strip_prefix(from) else {
+            return false;
+        };
+        self.path = if suffix.as_os_str().is_empty() {
+            to.to_owned()
+        } else {
+            to.join(suffix)
+        };
+        self.editor.update(cx, |editor, cx| {
+            editor.follow_rename(self.path.clone(), window, cx);
+        });
+        cx.notify();
+        true
     }
 
     /// Registers the builder that reopens file tabs from a saved layout.
@@ -189,6 +212,11 @@ impl EditorItemView for FileTab {
 
     fn is_modified(&self, cx: &App) -> bool {
         self.editor.read(cx).is_dirty()
+    }
+
+    fn save_before_close(&self, cx: &mut App) -> Task<bool> {
+        let save = self.editor.update(cx, |editor, cx| editor.save(cx));
+        cx.spawn(async move |_| save.await.is_ok())
     }
 
     fn tab_title_color(&self, cx: &App) -> Option<gpui_kit::Hsla> {

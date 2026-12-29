@@ -245,6 +245,8 @@ struct ActiveState {
     themes: IjThemes,
     theme: Arc<IjTheme>,
     density: IjDensity,
+    alt_colors: bool,
+    smaller_indents: bool,
     /// The editor color scheme chosen in Settings, over the theme's own.
     scheme: Option<String>,
     /// The bundled schemes and the ones plugins added.
@@ -266,7 +268,7 @@ impl ActiveState {
 
     /// `base` with the chosen scheme.
     fn compose_theme(&self, base: &Arc<IjTheme>) -> Arc<IjTheme> {
-        match self.scheme.as_deref() {
+        let mut theme = match self.scheme.as_deref() {
             Some(name) if base.default_scheme_name() != Some(name) => {
                 match base.with_scheme_from(&self.schemes, name) {
                     Ok(theme) => Arc::new(theme),
@@ -277,7 +279,23 @@ impl ActiveState {
                 }
             }
             _ => base.clone(),
+        };
+        // Apply preferences to the active copy only, so changing themes,
+        // schemes or density preserves them without altering the catalog.
+        if self.alt_colors {
+            let active = Arc::make_mut(&mut theme);
+            active.resolved = active.resolved.clone().with_alt_colors(true);
+            active.tokens =
+                IjTokens::resolve(&active.resolved, Some(&active.scheme), IjDensity::Default);
+            active.compact_tokens =
+                IjTokens::resolve(&active.resolved, Some(&active.scheme), IjDensity::Compact);
         }
+        if self.smaller_indents {
+            let active = Arc::make_mut(&mut theme);
+            active.tokens.shrink_tree_indents();
+            active.compact_tokens.shrink_tree_indents();
+        }
+        theme
     }
 }
 
@@ -331,6 +349,8 @@ pub fn init(cx: &mut App) {
         themes,
         theme,
         density: IjDensity::Default,
+        alt_colors: false,
+        smaller_indents: false,
         scheme: None,
         schemes: SchemeLoader::builtin(),
         scheme_sources: Vec::new(),
@@ -540,6 +560,17 @@ pub fn editor_scheme_names(cx: &App) -> Vec<String> {
         .names()
         .map(str::to_owned)
         .collect()
+}
+
+/// Uses the theme's alternate tool window palette and smaller tree indents
+/// according to the user's Appearance settings.
+pub fn set_appearance_options(alt_colors: bool, smaller_indents: bool, cx: &mut App) {
+    let state = cx.global_mut::<ActiveState>();
+    if state.alt_colors != alt_colors || state.smaller_indents != smaller_indents {
+        state.alt_colors = alt_colors;
+        state.smaller_indents = smaller_indents;
+        recompose(cx);
+    }
 }
 
 /// Switches the density and projects the theme again. Every window is

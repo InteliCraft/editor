@@ -198,8 +198,11 @@ fn render_tab_strip(
                 }
             })
             .when(group.is_panel_closable(panel_id, cx), |tab| {
-                let group = group.clone();
-                tab.on_close(move |_, window, cx| group.close(panel_id, window, cx))
+                tab.on_close(move |_, window, cx| {
+                    crate::workspace::with_workspace(window, cx, |workspace, window, cx| {
+                        workspace.close_tab(panel_id, window, cx);
+                    });
+                })
             });
         let drag = draggable.then(|| group.drag_panel(ix, cx)).flatten();
         let slot = div()

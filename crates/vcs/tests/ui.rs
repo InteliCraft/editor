@@ -326,6 +326,16 @@ async fn the_log_shows_the_commits_with_a_merge(cx: &mut TestAppContext) {
         window.refresh();
     });
     cx.run_until_parked();
+    log.update(cx, |log, cx| {
+        let author = log.commits()[0].author().name().to_owned();
+        log.set_user_filter(Some(author), cx);
+        assert!(log.selected().is_some());
+        log.set_user_filter(Some("No such author".into()), cx);
+        assert_eq!(log.visible_commits().count(), 0);
+        assert_eq!(log.selected(), None);
+        log.set_user_filter(None, cx);
+        assert_eq!(log.selected(), None);
+    });
 }
 
 #[gpui_kit::test]

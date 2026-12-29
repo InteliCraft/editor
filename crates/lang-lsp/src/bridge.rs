@@ -165,16 +165,23 @@ impl DocumentSync {
 
 type SharedSync = Rc<RefCell<DocumentSync>>;
 
-/// Keeps an editor connected to a language service. Dropping it stops
-/// forwarding diagnostics and closes the document in the service; the
-/// installed providers stay until replaced.
+/// Keeps an editor connected to a language service. The last view to
+/// disconnect closes the document. Providers stay until replaced.
 pub struct EditorLspAttachment {
     sync: SharedSync,
+    // Unlike the sync itself, only live attachments hold this token.
+    views: Rc<()>,
     _edits: Subscription,
     _diagnostics: Option<Task<()>>,
 }
 
 impl EditorLspAttachment {
+    /// Connects another view of the same text without opening a second
+    /// document or starting a separate version counter.
+    pub fn attach_view(&self, state: &Entity<EditorState>, cx: &mut App) -> Self {
+        connect_view(state, self.sync.clone(), self.views.clone(), cx)
+    }
+
     pub fn document(&self) -> DocumentId {
         self.sync.borrow().document.clone()
     }
@@ -204,6 +211,9 @@ impl EditorLspAttachment {
 
 impl Drop for EditorLspAttachment {
     fn drop(&mut self) {
+        if Rc::strong_count(&self.views) > 1 {
+            return;
+        }
         let sync = self.sync.borrow();
         if let Err(error) = sync.service.close_document(&sync.document) {
             log::debug!("didClose failed: {error:#}");
@@ -238,12 +248,23 @@ pub fn attach_to_editor(
         text.to_string(),
     ))?;
     let sync: SharedSync = Rc::new(RefCell::new(DocumentSync {
-        service: service.clone(),
-        document: document.clone(),
+        service,
+        document,
         synced: text,
         version: DocumentVersion::INITIAL,
     }));
 
+    Ok(connect_view(state, sync, Rc::new(()), cx))
+}
+
+fn connect_view(
+    state: &Entity<EditorState>,
+    sync: SharedSync,
+    views: Rc<()>,
+    cx: &mut App,
+) -> EditorLspAttachment {
+    let service = sync.borrow().service.clone();
+    let document = sync.borrow().document.clone();
     let adapter = Adapter {
         service: service.clone(),
         document: document.clone(),
@@ -283,11 +304,12 @@ pub fn attach_to_editor(
         })
     });
 
-    Ok(EditorLspAttachment {
+    EditorLspAttachment {
         sync,
+        views,
         _edits: edits,
         _diagnostics: diagnostics,
-    })
+    }
 }
 
 fn install_providers(editor: &mut EditorState, adapter: &Adapter) {

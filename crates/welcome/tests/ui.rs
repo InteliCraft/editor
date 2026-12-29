@@ -115,6 +115,44 @@ async fn panel_buttons_emit_their_events(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn picker_cancellation_is_silent_and_file_creation_errors_reach_home(
+    cx: &mut TestAppContext,
+) {
+    let (window, _view, events) = open(cx, Vec::new()).await;
+    let click = |id: &'static str, cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    click("welcome-open", cx);
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files);
+        None
+    });
+    click("welcome-open-file", cx);
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories);
+        None
+    });
+    click("welcome-new-markdown-file", cx);
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    assert_eq!(*events.borrow(), [WelcomeEvent::OpenDialog]);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("missing/untitled.md");
+    click("welcome-new-markdown-file", cx);
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    cx.run_until_parked();
+    assert!(
+        matches!(events.borrow().last(), Some(WelcomeEvent::Error { message, .. }) if message.contains("untitled.md"))
+    );
+}
+
+#[gpui_kit::test]
 async fn plugins_runs_the_plugins_action(cx: &mut TestAppContext) {
     let (window, _, _) = open(cx, Vec::new()).await;
     let ran = Rc::new(RefCell::new(0));

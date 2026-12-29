@@ -698,3 +698,71 @@ async fn a_recorded_macro_plays_its_keystrokes_back(cx: &mut TestAppContext) {
     });
     assert_eq!(keys, ["a", "b"]);
 }
+
+#[gpui_kit::test]
+async fn project_and_more_buttons_open_actionable_menus(cx: &mut TestAppContext) {
+    setup(cx);
+    let (handle, workspace) = open(cx, None).await;
+    let opened = Rc::new(std::cell::Cell::new(false));
+    cx.update(|cx| {
+        let called = opened.clone();
+        ActionRegistry::global_mut(cx).on_run("OpenFile", move |_, _| called.set(true));
+    });
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        window.click("project-widget", cx);
+        window.render_frame(cx);
+    });
+    click_menu_item(cx, handle, "Open…");
+    assert!(opened.get());
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        window.click("stripe-more", cx);
+        window.render_frame(cx);
+    });
+    win(cx, handle, |window, cx| {
+        window.click("menu-item:Terminal", cx)
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(
+            workspace
+                .read(cx)
+                .tool_windows()
+                .read(cx)
+                .is_visible("Terminal")
+        )
+    });
+}
+
+#[gpui_kit::test]
+async fn long_menus_scroll_to_keyboard_selection(cx: &mut TestAppContext) {
+    setup(cx);
+    let (handle, _workspace) = open(cx, None).await;
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        ij_ui::open_context_menu(Default::default(), window, cx, |mut menu, _, _| {
+            for ix in 0..60 {
+                menu = menu
+                    .separator()
+                    .item(ij_ui::MenuItem::new(format!("Configuration {ix}")));
+            }
+            menu
+        });
+        window.render_frame(cx);
+        window.press("end", cx);
+        window.render_frame(cx);
+        let last = window.find_by_label("Configuration 59").bounds();
+        assert!(
+            last.top() > px(0.) && last.bottom() <= window.viewport_size().height,
+            "{last:?}"
+        );
+        window.press("home", cx);
+        window.render_frame(cx);
+        let first = window.find_by_label("Configuration 0").bounds();
+        assert!(
+            first.top() >= px(0.) && first.bottom() <= window.viewport_size().height,
+            "{first:?}"
+        );
+    });
+}

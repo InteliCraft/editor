@@ -26,8 +26,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, Global, HighlightStyle,
-    KeyBinding, Render, ScrollHandle, SharedString, StyledText, Subscription, Task, WeakEntity,
-    Window, div, relative,
+    KeyBinding, Render, ScrollHandle, SharedString, StyledText, Subscription, Task,
+    TestSupportExt as _, WeakEntity, Window, div, relative,
 };
 use ij_assets::{IjIcon, icons};
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f, ij_radius};
@@ -119,6 +119,7 @@ pub struct FindPopup {
     more: bool,
     selected: usize,
     searching: bool,
+    search_error: Option<SharedString>,
     preview: Option<(PathBuf, Entity<FileEditor>)>,
     scroll: ScrollHandle,
     cancel: Arc<AtomicBool>,
@@ -253,6 +254,7 @@ impl FindPopup {
             more: false,
             selected: 0,
             searching: false,
+            search_error: None,
             preview: None,
             scroll: ScrollHandle::new(),
             cancel: Arc::new(AtomicBool::new(false)),
@@ -333,6 +335,11 @@ impl FindPopup {
     }
 
     fn schedule_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Never allow Replace to use the previous query's matches while typing.
+        self.cancel.store(true, Ordering::Relaxed);
+        self.clear_results();
+        self.searching = true;
+        cx.notify();
         self._search = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(SEARCH_DELAY).await;
             let _ = this.update_in(cx, |this, window, cx| this.search(window, cx));
@@ -353,15 +360,20 @@ impl FindPopup {
         }
     }
 
-    fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_model(cx);
-        self.cancel.store(true, Ordering::Relaxed);
-        self.cancel = Arc::new(AtomicBool::new(false));
+    fn clear_results(&mut self) {
         self.results.clear();
+        self.search_error = None;
         self.files = 0;
         self.more = false;
         self.selected = 0;
         self.preview = None;
+    }
+
+    fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_model(cx);
+        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel = Arc::new(AtomicBool::new(false));
+        self.clear_results();
         if self.model.query().is_empty() {
             self.searching = false;
             self._search = Task::ready(());
@@ -373,19 +385,14 @@ impl FindPopup {
         let buffers = open_buffers(cx);
         let cancel = self.cancel.clone();
         let (sender, mut receiver) = futures::channel::mpsc::unbounded::<Vec<Usage>>();
-        cx.background_executor()
-            .spawn(async move {
-                let mut count = 0;
-                let result = search_text(&root, &model, &buffers, &cancel, |batch| {
-                    count += batch.len();
-                    // One file past the limit tells "more".
-                    sender.unbounded_send(batch).is_ok() && count <= MAX_RESULTS
-                });
-                if let Err(error) = result {
-                    log::debug!("find in files: {error:#}");
-                }
+        let search = cx.background_executor().spawn(async move {
+            let mut count = 0;
+            search_text(&root, &model, &buffers, &cancel, |batch| {
+                count += batch.len();
+                // One file past the limit tells "more".
+                sender.unbounded_send(batch).is_ok() && count <= MAX_RESULTS
             })
-            .detach();
+        });
         self.searching = true;
         self._search = cx.spawn_in(window, async move |this, cx| {
             while let Some(batch) = receiver.next().await {
@@ -407,7 +414,17 @@ impl FindPopup {
                     return;
                 }
             }
+            let error = search.await.err().map(|error| {
+                let reason = error.root_cause().to_string();
+                let reason = reason
+                    .lines()
+                    .last()
+                    .unwrap_or_default()
+                    .trim_start_matches("error: ");
+                SharedString::from(format!("Search failed: {reason}"))
+            });
             let _ = this.update(cx, |this, cx| {
+                this.search_error = error;
                 this.searching = false;
                 cx.notify();
             });
@@ -499,11 +516,18 @@ impl FindPopup {
         open_usage(&usage, window, cx);
     }
 
+    fn can_submit(&mut self, cx: &App) -> bool {
+        self.sync_model(cx);
+        // Ctrl+Enter can arrive before the debounced search has validated the pattern.
+        !self.model.query().is_empty()
+            && self.search_error.is_none()
+            && (!self.searching || self.model.matcher().is_ok())
+    }
+
     /// Open in Find Window (Ctrl+Enter): the search in a Find tool window
     /// tab, a new one with "Open results in new tab".
     pub fn open_in_find_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_model(cx);
-        if self.model.query().is_empty() {
+        if !self.can_submit(cx) {
             return;
         }
         self.remember(cx);
@@ -549,8 +573,7 @@ impl FindPopup {
 
     /// Replace All: every match in the scope, as one undoable command.
     pub fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_model(cx);
-        if self.model.query().is_empty() {
+        if !self.can_submit(cx) {
             return;
         }
         self.remember(cx);
@@ -608,8 +631,10 @@ impl FindPopup {
         let se = *cx.ij_tokens().search_everywhere();
         let insets = se.header_insets();
         let gray = cx.ij_tokens().find().count_foreground();
-        let count = if self.model.query().is_empty() {
+        let count = if self.model.query().is_empty() || self.search_error.is_some() {
             String::new()
+        } else if self.searching && self.results.is_empty() {
+            "Searching…".to_owned()
         } else {
             let plus = if self.more { "+" } else { "" };
             let matches = self.results.len();
@@ -936,19 +961,24 @@ impl FindPopup {
             .child(div().flex_1())
             .when(replace_mode, |this| {
                 this.child(
-                    PushButton::new("find-replace", "Replace").on_click(
-                        cx.listener(|this, _, window, cx| this.replace_selected(window, cx)),
-                    ),
+                    PushButton::new("find-replace", "Replace")
+                        .disabled(self.results.is_empty())
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.replace_selected(window, cx)),
+                        ),
                 )
                 .child(
                     PushButton::new("find-replace-all", "Replace All")
+                        .disabled(self.search_error.is_some())
                         .default_button(true)
                         .on_click(cx.listener(|this, _, window, cx| this.replace_all(window, cx))),
                 )
             })
             .child(div().text_color(gray).child(OPEN_IN_FIND_WINDOW_HINT))
             .child(
-                PushButton::new("find-open-in-find-window", "Open in Find Window").on_click(open),
+                PushButton::new("find-open-in-find-window", "Open in Find Window")
+                    .disabled(self.search_error.is_some())
+                    .on_click(open),
             )
     }
 }
@@ -1076,6 +1106,16 @@ impl Render for FindPopup {
                     .track_scroll(&self.scroll)
                     .border_t(ij_px_f(1., cx))
                     .border_color(separator)
+                    .when_some(self.search_error.clone(), |list, error| {
+                        list.child(
+                            div()
+                                .id("find-search-error")
+                                .test_support()
+                                .p(ij_px(find.find_popup_preview_header_inset(), cx))
+                                .text_color(cx.ij_tokens().text().error_foreground())
+                                .child(error),
+                        )
+                    })
                     .children(rows),
             )
             .child(

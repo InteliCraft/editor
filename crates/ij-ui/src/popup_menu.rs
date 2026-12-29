@@ -6,14 +6,16 @@
 use std::rc::Rc;
 
 use actions::RunAction;
-use gpui_kit::base::actions::{Cancel, Confirm, SelectDown, SelectLeft, SelectRight, SelectUp};
+use gpui_kit::base::actions::{
+    Cancel, Confirm, SelectDown, SelectFirst, SelectLast, SelectLeft, SelectRight, SelectUp,
+};
 use gpui_kit::base::{A11yDisabledExt as _, ElementExt as _, Root, RootPlugin};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Action, Anchor, AnyElement, App, Bounds, Context, DismissEvent, Entity, EventEmitter,
     FocusHandle, Focusable, IntoElement, KeyBinding, MouseButton, MouseDownEvent, Pixels, Point,
-    Render, Role, SharedString, Subscription, TestSupportExt as _, WeakEntity, Window, anchored,
-    deferred, div, point,
+    Render, Role, ScrollHandle, SharedString, Subscription, TestSupportExt as _, WeakEntity,
+    Window, anchored, deferred, div, point,
 };
 use ij_assets::{IconKey, IconSize, IjIcon, icons};
 use ij_theme::{ActiveIjTheme as _, IjInsets, ij_px, ij_px_f, ij_radius};
@@ -25,6 +27,8 @@ const CONTEXT: &str = "IjMenu";
 
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
+        KeyBinding::new("home", SelectFirst, Some(CONTEXT)),
+        KeyBinding::new("end", SelectLast, Some(CONTEXT)),
         KeyBinding::new("up", SelectUp, Some(CONTEXT)),
         KeyBinding::new("down", SelectDown, Some(CONTEXT)),
         KeyBinding::new("left", SelectLeft, Some(CONTEXT)),
@@ -175,6 +179,7 @@ pub struct IjMenu {
     kind: MenuKind,
     entries: Vec<Entry>,
     selected: Option<usize>,
+    scroll: ScrollHandle,
     submenu: Option<OpenSubmenu>,
     parent: Option<WeakEntity<IjMenu>>,
     action_context: Option<FocusHandle>,
@@ -204,6 +209,7 @@ impl IjMenu {
                 kind,
                 entries: Vec::new(),
                 selected: None,
+                scroll: ScrollHandle::new(),
                 submenu: None,
                 parent: None,
                 action_context: None,
@@ -262,7 +268,17 @@ impl IjMenu {
     /// Selects the first enabled item, as a menu opened from the keyboard
     /// starts.
     pub fn select_first(&mut self, cx: &mut Context<Self>) {
-        self.selected = self.entries.iter().position(Entry::is_selectable);
+        self.select_row(self.entries.iter().position(Entry::is_selectable), cx);
+    }
+
+    fn select_row(&mut self, selected: Option<usize>, cx: &mut Context<Self>) {
+        self.close_submenu(cx);
+        self.selected = selected;
+        if let Some(ix) = selected {
+            // Hidden separators have no child in the scroll container.
+            let row = (0..ix).filter(|i| self.is_shown(*i)).count();
+            self.scroll.scroll_to_item(row);
+        }
         cx.notify();
     }
 
@@ -373,12 +389,10 @@ impl IjMenu {
                 (ix + count - 1) % count
             };
             if self.entries[ix].is_selectable() {
-                self.selected = Some(ix);
-                break;
+                self.select_row(Some(ix), cx);
+                return;
             }
         }
-        self.close_submenu(cx);
-        cx.notify();
     }
 
     fn on_select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -544,6 +558,7 @@ impl IjMenu {
                     .flex()
                     .flex_col()
                     .justify_center()
+                    .flex_none()
                     .h(ij_px(separator_height, cx))
                     .px(ij_px(separator_inset, cx))
                     .child(
@@ -583,7 +598,11 @@ impl IjMenu {
         } else {
             tokens.accelerator_foreground()
         };
-        let icon = icon.or(checked.then_some(icons::actions::CHECKED));
+        let icon = icon
+            .filter(|_| {
+                crate::AppearanceOptions::get(cx).enabled(crate::AppearanceOption::MenuIcons)
+            })
+            .or(checked.then_some(icons::actions::CHECKED));
         let main = self.kind == MenuKind::Main;
         let entity = cx.entity().downgrade();
         let row = div()
@@ -594,6 +613,7 @@ impl IjMenu {
             .flex()
             .flex_row()
             .items_center()
+            .flex_none()
             .h(ij_px(tokens.item_height(), cx))
             .pt(ij_px(outer.top, cx))
             .pb(ij_px(outer.bottom, cx))
@@ -737,6 +757,10 @@ impl Render for IjMenu {
             .id("ij-menu")
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &SelectFirst, _, cx| this.select_first(cx)))
+            .on_action(cx.listener(|this, _: &SelectLast, _, cx| {
+                this.select_row(this.entries.iter().rposition(Entry::is_selectable), cx);
+            }))
             .on_action(cx.listener(Self::on_select_up))
             .on_action(cx.listener(Self::on_select_down))
             .on_action(cx.listener(Self::on_select_left))
@@ -759,6 +783,10 @@ impl Render for IjMenu {
             .shadow_lg()
             .text_size(ui_font_size(0, cx))
             .text_color(tokens.foreground())
+            .max_h(window.viewport_size().height - ij_px(border.top + border.bottom, cx))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .on_scroll(cx.listener(|this, _, _, cx| this.close_submenu(cx)))
             .children(rows)
             .on_prepaint(move |bounds, _, cx| {
                 _ = entity.update(cx, |menu, cx| {

@@ -33,10 +33,8 @@ pub(crate) fn register(cx: &mut App) {
     }
     registry.on_run("Exit", exit);
     registry.on_run("CloseProject", close_project);
-    registry.on_run("NewProject", |_, cx| {
-        windows::prompt_for_new_project(cx, |path, cx| {
-            windows::open_project(path, cx).detach_and_log_err(cx);
-        })
+    registry.on_run("NewProject", |window, cx| {
+        windows::prompt_for_project(window, "Create", cx)
     });
     registry.on_run("Synchronize", reload_all_from_disk);
     registry.on_run("About", show_about);
@@ -68,7 +66,14 @@ fn exit(window: &mut Window, cx: &mut App) {
         for save in saves {
             save.await;
         }
-        cx.update(|cx| cx.quit());
+        cx.update(|cx| {
+            if workspaces
+                .iter()
+                .all(|workspace| !workspace.read(cx).has_unsaved_changes(cx))
+            {
+                cx.quit();
+            }
+        });
     })
     .detach();
 }
@@ -84,6 +89,9 @@ fn close_project(window: &mut Window, cx: &mut App) {
     cx.spawn(async move |cx| {
         saved.await;
         cx.update(|cx| {
+            if workspace.read(cx).has_unsaved_changes(cx) {
+                return;
+            }
             let _ = handle.update(cx, |_, window, _| window.remove_window());
             windows::open_welcome(cx).detach_and_log_err(cx);
         });

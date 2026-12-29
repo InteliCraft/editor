@@ -26,6 +26,9 @@ pub struct AppearanceSettings {
     pub compact: bool,
     /// The IDE zoom as the UI font size; 13 is 100%.
     pub ui_font_size: f32,
+    /// Workspace and component options applied to every window.
+    #[serde(flatten)]
+    pub options: ij_ui::AppearanceOptions,
 }
 
 impl Default for AppearanceSettings {
@@ -34,6 +37,7 @@ impl Default for AppearanceSettings {
             theme: IjThemeKind::default().id().to_owned(),
             compact: false,
             ui_font_size: UI_FONT_SIZE as f32,
+            options: Default::default(),
         }
     }
 }
@@ -137,6 +141,7 @@ impl UserSettings {
                 theme: cx.ij_theme().kind().id().to_owned(),
                 compact: cx.ij_density().is_compact(),
                 ui_font_size: f32::from(Theme::global(cx).font_size),
+                options: ij_ui::AppearanceOptions::get(cx),
             },
             editor: cx
                 .try_global::<EditorSettings>()
@@ -294,6 +299,18 @@ pub fn apply_settings(settings: UserSettings, cx: &mut App) -> Result<()> {
 /// Applies `settings` to the running application without saving.
 pub(crate) fn apply_to_app(settings: &UserSettings, cx: &mut App) {
     let appearance = &settings.appearance;
+    if cx.try_global::<ij_ui::AppearanceOptions>() != Some(&appearance.options) {
+        cx.set_global(appearance.options);
+    }
+    ij_theme::set_appearance_options(
+        appearance
+            .options
+            .enabled(ij_ui::AppearanceOption::ToolWindowBackground),
+        appearance
+            .options
+            .enabled(ij_ui::AppearanceOption::SmallerIndents),
+        cx,
+    );
     // A plugin's theme applies once the plugin has added it; until then,
     // and after it is gone, the built-in theme the id names (the default).
     if cx.ij_theme().id() != appearance.theme && !ij_theme::set_active_theme(&appearance.theme, cx)

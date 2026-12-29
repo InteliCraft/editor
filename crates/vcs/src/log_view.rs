@@ -426,6 +426,15 @@ impl LogView {
             })
             .map(|(ix, _)| ix)
             .collect();
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|id| !self.visible.iter().any(|ix| self.commits[*ix].id() == id))
+        {
+            self.selected = None;
+            self.details = None;
+            self._details_load = Task::ready(());
+        }
         cx.notify();
     }
 
@@ -476,6 +485,7 @@ impl LogView {
             return;
         }
         self.selected = Some(commit.clone());
+        self.details = None;
         let root = self.repository.read(cx).root().to_path_buf();
         self._details_load = cx.spawn(async move |this, cx| {
             let id = commit.clone();

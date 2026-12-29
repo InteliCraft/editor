@@ -644,11 +644,10 @@ impl PluginsPage {
             .into_any_element()
     }
 
-    fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_list(&self, sections: Vec<Section>, cx: &mut Context<Self>) -> AnyElement {
         let settings = *cx.ij_tokens().settings();
         let plugins = *cx.ij_tokens().plugins();
         let text = *cx.ij_tokens().text();
-        let sections = self.sections(cx);
         let marketplace = self.marketplace.as_ref().map(|m| m.read(cx));
         // Marketplace's own state shows where its section would be.
         let marketplace_status: Option<(SharedString, IjColor)> = match marketplace {
@@ -1465,6 +1464,17 @@ impl Focusable for PluginsPage {
 impl Render for PluginsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_icons(cx);
+        let sections = self.sections(cx);
+        // Keep the detail pane and its actions tied to the filtered list.
+        if self.selected.as_ref().is_some_and(|id| {
+            !sections
+                .iter()
+                .flat_map(|section| &section.rows)
+                .any(|row| &row.id == id)
+        }) {
+            self.selected = None;
+            self.versions = None;
+        }
         // A selection made before the index arrived gets its versions now.
         if self.versions.is_none()
             && let Some(id) = &self.selected
@@ -1494,7 +1504,7 @@ impl Render for PluginsPage {
                     .min_w(ij_px(plugins.list_min_width(), cx))
                     .border_r(ij_px_f(1., cx))
                     .border_color(settings.divider_color())
-                    .child(self.render_list(cx)),
+                    .child(self.render_list(sections, cx)),
             )
             .child(
                 div()
@@ -1556,48 +1566,38 @@ impl RenderOnce for PluginsHeader {
             .gap(ij_px(settings.label_gap(), cx))
             .child(
                 div()
-                    .relative()
+                    .id("plugins-search")
+                    .test_support()
                     .w(ij_px(plugins.search_width(), cx))
+                    .min_w_0()
                     .h(ij_px(settings.search_field_height(), cx))
-                    .child(SearchField::new(&search))
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .right_0()
-                            .flex()
-                            .items_center()
-                            .child(
-                                ActionButton::new("plugins-filter", icons::general::FILTER)
-                                    .tooltip("Sort and Filter")
-                                    .popup_menu(move |menu, _, _| {
-                                        let mut menu = menu.label("Sort By");
-                                        for (label, option) in sort_options() {
-                                            let search = filter_search.clone();
-                                            menu = menu.item(PopupMenuItem::new(label).on_click(
-                                                move |_, window, cx| {
-                                                    set_option(&search, &option, window, cx)
-                                                },
-                                            ));
-                                        }
-                                        if !tags.is_empty() {
-                                            menu = menu.separator().label("Tags");
-                                        }
-                                        for tag in &tags {
-                                            let search = filter_search.clone();
-                                            let option = format!("/tag:{tag}");
-                                            menu = menu.item(
-                                                PopupMenuItem::new(SharedString::from(tag.clone()))
-                                                    .on_click(move |_, window, cx| {
-                                                        set_option(&search, &option, window, cx)
-                                                    }),
-                                            );
-                                        }
-                                        menu
-                                    }),
-                            ),
-                    ),
+                    .child(SearchField::new(&search)),
+            )
+            .child(
+                ActionButton::new("plugins-filter", icons::general::FILTER)
+                    .tooltip("Sort and Filter")
+                    .popup_menu(move |menu, _, _| {
+                        let mut menu = menu.label("Sort By");
+                        for (label, option) in sort_options() {
+                            let search = filter_search.clone();
+                            menu = menu.item(PopupMenuItem::new(label).on_click(
+                                move |_, window, cx| set_option(&search, &option, window, cx),
+                            ));
+                        }
+                        if !tags.is_empty() {
+                            menu = menu.separator().label("Tags");
+                        }
+                        for tag in &tags {
+                            let search = filter_search.clone();
+                            let option = format!("/tag:{tag}");
+                            menu = menu.item(
+                                PopupMenuItem::new(SharedString::from(tag.clone())).on_click(
+                                    move |_, window, cx| set_option(&search, &option, window, cx),
+                                ),
+                            );
+                        }
+                        menu
+                    }),
             )
             .child(
                 ActionButton::new("plugins-gear", icons::general::SETTINGS)

@@ -173,12 +173,20 @@ async fn bridge_syncs_and_forwards_diagnostics(cx: &mut TestAppContext) {
         .unwrap();
     assert!(hover.is_some());
 
-    // Dropping the attachment closes the document, clearing its diagnostics.
+    // A second view keeps the document open, with the same version.
+    let split = window.update(|window, cx| {
+        let other = cx.new(|cx| EditorState::new(window, cx).default_value(text));
+        attachment.attach_view(&other, cx)
+    });
+    assert_eq!(split.version(), attachment.version());
     drop(attachment);
     window.run_until_parked();
     let manager_service = manager
         .read_with(cx, |manager, _| manager.service(&key))
         .unwrap();
+    assert!(manager_service.diagnostics_for(&document()).is_some());
+    drop(split);
+    window.run_until_parked();
     assert!(manager_service.diagnostics_for(&document()).is_none());
 }
 

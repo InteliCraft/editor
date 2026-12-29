@@ -705,3 +705,65 @@ mod editor_options {
         });
     }
 }
+
+#[gpui_kit::test]
+fn find_and_replace_take_input_away_from_the_document(cx: &mut TestAppContext) {
+    let (editor, cx) = keymap_editor(cx, "README.md", "one two one", 0);
+    for (shortcut, replace) in [("ctrl-f", false), ("ctrl-r", true)] {
+        cx.simulate_keystrokes(shortcut);
+        draw(cx);
+        cx.simulate_keystrokes("o n e");
+        draw(cx);
+        assert_eq!(text_of(&editor, cx), "one two one");
+        editor.read_with(cx, |editor, cx| {
+            let session = editor.editor_state().read(cx).search_session();
+            assert!(session.open);
+            assert_eq!(session.replace_mode, replace);
+            assert_eq!(session.query, "one");
+            assert_eq!(session.matcher.matched_ranges().len(), 2);
+        });
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        assert_eq!(text_of(&editor, cx), "one two one");
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        cx.update(|window, cx| {
+            assert!(editor.focus_handle(cx).is_focused(window));
+            assert!(
+                !editor
+                    .read(cx)
+                    .editor_state()
+                    .read(cx)
+                    .search_session()
+                    .open
+            );
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn switching_from_find_to_replace_preserves_the_typed_query(cx: &mut TestAppContext) {
+    let (editor, cx) = keymap_editor(cx, "README.md", "one two one", 0);
+    cx.update(|_, cx| editor.update(cx, |editor, cx| editor.select(0..3, cx)));
+    cx.simulate_keystrokes("ctrl-f");
+    draw(cx);
+    cx.simulate_keystrokes("t w o");
+    draw(cx);
+    cx.simulate_keystrokes("ctrl-r");
+    draw(cx);
+    editor.read_with(cx, |editor, cx| {
+        let session = editor.editor_state().read(cx).search_session();
+        assert!(session.replace_mode);
+        assert_eq!(session.query, "two");
+    });
+    cx.simulate_keystrokes("ctrl-f");
+    draw(cx);
+    cx.simulate_keystrokes("o n e");
+    draw(cx);
+    editor.read_with(cx, |editor, cx| {
+        let session = editor.editor_state().read(cx).search_session();
+        assert!(!session.replace_mode);
+        assert_eq!(session.query, "one");
+    });
+    assert_eq!(text_of(&editor, cx), "one two one");
+}

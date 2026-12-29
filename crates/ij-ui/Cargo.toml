@@ -13,6 +13,7 @@ path = "src/lib.rs"
 
 [dependencies]
 gpui-kit.workspace = true
+serde.workspace = true
 actions = { path = "../actions" }
 ij-assets = { path = "../ij-assets" }
 ij-theme = { path = "../ij-theme" }

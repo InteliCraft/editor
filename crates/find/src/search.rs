@@ -148,7 +148,7 @@ impl FindModel {
         }
     }
 
-    fn matcher(&self) -> Result<RegexMatcher> {
+    pub(crate) fn matcher(&self) -> Result<RegexMatcher> {
         RegexMatcherBuilder::new()
             .case_insensitive(!self.case_sensitive)
             .word(self.whole_words)

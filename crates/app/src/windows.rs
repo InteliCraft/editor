@@ -101,39 +101,43 @@ pub fn open_project(
     })
 }
 
-/// Asks for a folder and opens it as a project.
-pub(crate) fn prompt_for_project(cx: &mut App) {
-    let chosen = cx.prompt_for_paths(PathPromptOptions {
-        files: false,
-        directories: true,
-        multiple: false,
-        prompt: Some("Open".into()),
+/// Both Open and New Project use the folder picker until a project wizard is available.
+pub(crate) fn prompt_for_project(window: &mut Window, prompt: &'static str, cx: &mut App) {
+    pick_project_folder(window.window_handle(), prompt, cx, |path, cx| {
+        open_project(path, cx).detach_and_log_err(cx);
     });
-    cx.spawn(async move |cx| {
-        if let Ok(Ok(Some(paths))) = chosen.await
-            && let Some(path) = paths.into_iter().next()
-        {
-            cx.update(|cx| open_project(path, cx).detach_and_log_err(cx));
-        }
-    })
-    .detach();
 }
 
-/// New Project: there is no project wizard yet, so a new project is a
-/// folder the user picks or creates in the prompt; `then` opens it.
-pub(crate) fn prompt_for_new_project(cx: &mut App, then: impl FnOnce(PathBuf, &mut App) + 'static) {
+fn pick_project_folder(
+    source: AnyWindowHandle,
+    prompt: &'static str,
+    cx: &mut App,
+    then: impl FnOnce(PathBuf, &mut App) + 'static,
+) {
     let chosen = cx.prompt_for_paths(PathPromptOptions {
         files: false,
         directories: true,
         multiple: false,
-        prompt: Some("Create".into()),
+        prompt: Some(prompt.into()),
     });
-    cx.spawn(async move |cx| {
-        if let Ok(Ok(Some(paths))) = chosen.await
-            && let Some(path) = paths.into_iter().next()
-        {
-            cx.update(|cx| then(path, cx));
+    cx.spawn(async move |cx| match chosen.await {
+        Ok(Ok(Some(paths))) => {
+            if let Some(path) = paths.into_iter().next() {
+                cx.update(|cx| then(path, cx));
+            }
         }
+        Ok(Err(error)) => {
+            let _ = source.update(cx, |_, window, cx| {
+                notify(
+                    window,
+                    NotificationKind::Error,
+                    "Cannot open the folder picker",
+                    format!("{error:#}"),
+                    cx,
+                );
+            });
+        }
+        Ok(Ok(None)) | Err(_) => {}
     })
     .detach();
 }
@@ -183,7 +187,7 @@ fn on_welcome_event(welcome: AnyWindowHandle, event: &WelcomeEvent, cx: &mut App
         }
         // There is no project wizard yet: a new project is a folder the
         // user picks or creates in the prompt.
-        WelcomeEvent::NewProject => prompt_for_new_project(cx, move |path, cx| {
+        WelcomeEvent::NewProject => pick_project_folder(welcome, "Create", cx, move |path, cx| {
             on_welcome_event(welcome, &WelcomeEvent::OpenProject(path), cx);
         }),
         // A file opens in a window for its folder.
@@ -202,6 +206,14 @@ fn on_welcome_event(welcome: AnyWindowHandle, event: &WelcomeEvent, cx: &mut App
                 }
             })
             .detach();
+        }
+        WelcomeEvent::Error { title, message } => {
+            let (title, message) = (*title, message.clone());
+            cx.defer(move |cx| {
+                let _ = welcome.update(cx, |_, window, cx| {
+                    notify(window, NotificationKind::Error, title, message, cx);
+                });
+            });
         }
         WelcomeEvent::GetFromVcs => {
             // Deferred: the event arrives while the Welcome window updates.

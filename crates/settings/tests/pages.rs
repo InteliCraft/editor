@@ -246,3 +246,115 @@ async fn advanced_settings_are_searchable(cx: &mut TestAppContext) {
     assert!(!advanced.plugin_update_checks);
     assert!(advanced.trace_keystrokes);
 }
+
+#[gpui_kit::test]
+async fn appearance_options_apply_and_survive_reopening(cx: &mut TestAppContext) {
+    use ij_ui::{AppearanceOption::*, AppearanceOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    setup(cx, Some(path.clone()));
+    let (window, dialog) = open(cx, SettingsPage::Appearance).await;
+    let options = [
+        ("settings-project-colors", ProjectColors),
+        ("settings-full-path", FullPath),
+        ("settings-menu-icons", MenuIcons),
+        ("settings-tool-window-background", ToolWindowBackground),
+        ("settings-indent-guides", IndentGuides),
+        ("settings-smaller-indents", SmallerIndents),
+    ];
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        for id in [
+            "settings-keep-popups",
+            "settings-alt-dnd",
+            "settings-smooth-scrolling",
+            "settings-mnemonics-controls",
+            "settings-mnemonics-menu",
+            "settings-background-image",
+        ] {
+            assert_eq!(window.find(id).disabled(), Some(true), "{id}");
+        }
+    });
+    let original = cx.read(|cx| *cx.ij_tokens());
+    let defaults = AppearanceOptions::default();
+    for (id, option) in options {
+        click(cx, window, id);
+        cx.read(|cx| {
+            assert_ne!(
+                dialog.read(cx).pending().appearance.options.enabled(option),
+                defaults.enabled(option),
+                "{id}"
+            );
+            assert_eq!(AppearanceOptions::get(cx), defaults);
+            assert!(dialog.read(cx).is_modified(cx));
+        });
+    }
+    apply(cx, window);
+    cx.read(|cx| {
+        assert!(cx.ij_theme().resolved().has_alt_colors());
+        assert_ne!(
+            cx.ij_tokens().tool_window().background(),
+            original.tool_window().background()
+        );
+        assert!(cx.ij_tokens().tree().right_child_indent() < original.tree().right_child_indent());
+    });
+    let persisted = SettingsStore::load(Some(path))
+        .settings()
+        .appearance
+        .options;
+    assert_eq!(persisted, cx.read(AppearanceOptions::get));
+    for (id, option) in options {
+        assert_ne!(persisted.enabled(option), defaults.enabled(option), "{id}");
+    }
+    let (_, reopened) = open(cx, SettingsPage::Appearance).await;
+    cx.read(|cx| assert_eq!(reopened.read(cx).pending().appearance.options, persisted));
+}
+
+#[gpui_kit::test]
+async fn invalid_font_input_blocks_apply_until_corrected(cx: &mut TestAppContext) {
+    setup(cx, None);
+    let (window, dialog) = open(cx, SettingsPage::EditorFont).await;
+    let original = saved(cx).editor;
+    type_into(cx, window, &dialog, "settings-font-size", "18");
+    type_into(cx, window, &dialog, "settings-font-size", "18x");
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("settings-font-error").is_some());
+    });
+    dialog.update(cx, |dialog, cx| dialog.apply(cx));
+    assert_eq!(saved(cx).editor, original);
+    type_into(cx, window, &dialog, "settings-font-size", "18");
+    type_into(cx, window, &dialog, "settings-line-height", "0");
+    dialog.update(cx, |dialog, cx| dialog.apply(cx));
+    assert_eq!(saved(cx).editor, original);
+    type_into(cx, window, &dialog, "settings-line-height", "1.5");
+    apply(cx, window);
+    assert_eq!(saved(cx).editor.font_size, 18.);
+    assert_eq!(saved(cx).editor.line_height, 1.5);
+}
+
+#[gpui_kit::test]
+async fn settings_search_finds_controls_and_hides_unrelated_pages(cx: &mut TestAppContext) {
+    setup(cx, None);
+    let (window, dialog) = open(cx, SettingsPage::Appearance).await;
+    type_into(cx, window, &dialog, "settings-search", "xyzzy");
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("settings-empty").is_some());
+        assert!(window.try_find("settings-compact").is_none());
+    });
+    for (query, expected) in [
+        ("font", SettingsPage::EditorFont),
+        (" Theme ", SettingsPage::Appearance),
+        ("line height", SettingsPage::EditorFont),
+    ] {
+        type_into(cx, window, &dialog, "settings-search", query);
+        cx.read(|cx| assert_eq!(dialog.read(cx).page(), expected));
+    }
+    type_into(cx, window, &dialog, "settings-search", "");
+    click(cx, window, "settings-node-keymap");
+    click(cx, window, "settings-back");
+    cx.read(|cx| assert_eq!(dialog.read(cx).page(), SettingsPage::EditorFont));
+    click(cx, window, "settings-forward");
+    cx.read(|cx| assert_eq!(dialog.read(cx).page(), SettingsPage::Keymap));
+}

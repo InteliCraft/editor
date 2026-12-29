@@ -86,6 +86,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         file_editor::FILE_EDITOR_CONTEXT,
         file_editor::file_editor_actions(),
     );
+    actions::ActionRegistry::global_mut(cx).handle_in_view("FileFindBar", ["Find", "Replace"]);
     cx.set_global(lang_lsp::bridge::WorkspaceEditHost(std::rc::Rc::new(
         apply_workspace_edit,
     )));
