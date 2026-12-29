@@ -1,6 +1,6 @@
 //! Integration tests against the TypeScript/JavaScript language servers:
 //! TypeScript 7's `tsc --lsp --stdio` (pull diagnostics) for a Node project
-//! and `deno lsp` for a Deno project, chosen by `toolchain::js::js_server`.
+//! and `deno lsp` for a Deno project.
 //!
 //! Each test is skipped, with a message, when its server is not installed
 //! (`cargo xtask setup-tools typescript`; Deno on `PATH`).
@@ -18,7 +18,7 @@ use lsp_types::{HoverContents, MarkedString, Position};
 use serde_json::json;
 use toolchain::{
     ToolDirs,
-    js::{JsServer, js_server},
+    js::{Runtime, typescript_compiler},
 };
 
 async fn deadline<T>(what: &str, future: impl std::future::Future<Output = T>) -> T {
@@ -130,29 +130,22 @@ fn diagnostics_and_hover(config: LspServerConfig, root: &Path, file: &Path) {
 #[test]
 fn typescript_server_in_a_node_project() {
     let root = fixture("node-project");
-    let server = match js_server(&root, &ToolDirs::detect()) {
-        JsServer::TypeScript(server) => server,
-        other => {
-            eprintln!(
-                "skipped: TypeScript is not installed ({other:?}); run `cargo xtask setup-tools typescript`"
-            );
-            return;
-        }
+    let Some(compiler) = typescript_compiler(&root, &ToolDirs::detect()) else {
+        eprintln!("skipped: TypeScript is not installed");
+        return;
     };
-    eprintln!("TypeScript server: {server:?}");
-    let config = LspServerConfig::new("typescript", server.command()).args(server.args());
+    let config = LspServerConfig::new("typescript", compiler.command())
+        .args(compiler.args())
+        .args(["--lsp", "--stdio"]);
     diagnostics_and_hover(config, &root, &root.join("src/main.ts"));
 }
 
 #[test]
 fn deno_lsp_in_a_deno_project() {
     let root = fixture("deno-project");
-    let deno = match js_server(&root, &ToolDirs::detect()) {
-        JsServer::Deno(deno) => deno,
-        other => {
-            eprintln!("skipped: Deno is not installed ({other:?})");
-            return;
-        }
+    let Some(deno) = Runtime::Deno.find(&ToolDirs::detect()) else {
+        eprintln!("skipped: Deno is not installed");
+        return;
     };
     let options = json!({ "enable": true, "lint": true });
     let config = LspServerConfig::new("deno", deno)

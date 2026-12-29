@@ -1,11 +1,4 @@
-//! JavaScript runtimes and the TypeScript/JavaScript language server choice.
-//!
-//! - A Deno project (`deno.json` or `deno.jsonc` at its root) is served by
-//!   `deno lsp`, and the TypeScript server is not started for it.
-//! - Any other project is served by TypeScript 7's `tsc --lsp --stdio`:
-//!   the project's own `node_modules/typescript` when it is TypeScript 7 or
-//!   later (IntelliJ prefers the project's TypeScript too), else the pinned
-//!   [`TYPESCRIPT`] tool. Older project TypeScripts have no LSP mode.
+//! JavaScript runtimes and discovery of project-local or pinned compilers.
 
 use std::{
     path::{Path, PathBuf},
@@ -14,7 +7,7 @@ use std::{
 
 use crate::{pinned::Tool, resolve::ToolDirs};
 
-/// The pinned TypeScript tool's name.
+/// The pinned TypeScript compiler's name.
 pub const TYPESCRIPT: &str = "typescript";
 
 /// A JavaScript runtime.
@@ -106,13 +99,6 @@ fn parse_version(output: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Whether `root` is a Deno project.
-pub fn is_deno_project(root: &Path) -> bool {
-    ["deno.json", "deno.jsonc"]
-        .iter()
-        .any(|name| root.join(name).is_file())
-}
-
 /// Whether `root` uses Bun as its package manager (it has Bun's lockfile).
 pub fn is_bun_project(root: &Path) -> bool {
     ["bun.lock", "bun.lockb"]
@@ -120,27 +106,27 @@ pub fn is_bun_project(root: &Path) -> bool {
         .any(|name| root.join(name).is_file())
 }
 
-/// Where a TypeScript server comes from.
+/// Where a compiler comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TsOrigin {
+pub enum CompilerOrigin {
     /// The project's `node_modules/typescript`.
     Project,
     /// The pinned tool.
     Pinned,
 }
 
-/// A TypeScript language server command line.
+/// An executable and any arguments that precede the caller's flags.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TsServer {
-    origin: TsOrigin,
+pub struct Compiler {
+    origin: CompilerOrigin,
     /// The `node_modules/typescript` package directory.
     package: PathBuf,
     command: PathBuf,
     args: Vec<String>,
 }
 
-impl TsServer {
-    pub fn origin(&self) -> TsOrigin {
+impl Compiler {
+    pub fn origin(&self) -> CompilerOrigin {
         self.origin
     }
 
@@ -157,48 +143,39 @@ impl TsServer {
     }
 }
 
-/// The language server for a JavaScript/TypeScript project.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum JsServer {
-    /// `deno lsp`, with the Deno executable.
-    Deno(PathBuf),
-    TypeScript(TsServer),
-    /// The project needs Deno, which is not installed.
-    MissingDeno,
-    /// The pinned TypeScript is not installed (and the project has no
-    /// usable one).
-    MissingTypeScript(&'static Tool),
+/// Resolve a compiler requested by a plugin. Only known tool and program
+/// pairs can use project-local discovery.
+pub fn compiler(
+    tool: &str,
+    program: &Path,
+    root: &Path,
+    dirs: &ToolDirs,
+) -> Result<Option<Compiler>, &'static Tool> {
+    if tool != TYPESCRIPT || program != Path::new("tsc") {
+        return Ok(None);
+    }
+    typescript_compiler(root, dirs)
+        .map(Some)
+        .ok_or_else(|| crate::tool(TYPESCRIPT).expect("TypeScript is pinned"))
 }
 
-/// The server for the project at `root`. Blocking (file checks).
-pub fn js_server(root: &Path, dirs: &ToolDirs) -> JsServer {
-    if is_deno_project(root) {
-        return match Runtime::Deno.find(dirs) {
-            Some(deno) => JsServer::Deno(deno),
-            None => JsServer::MissingDeno,
-        };
-    }
-    let tool = crate::tool(TYPESCRIPT).expect("TypeScript is pinned");
-    match typescript_server(root, dirs) {
-        Some(server) => JsServer::TypeScript(server),
-        None => JsServer::MissingTypeScript(tool),
-    }
-}
-
-/// The TypeScript server for `root`: the project's TypeScript 7+, else the
-/// pinned one. Blocking.
-pub fn typescript_server(root: &Path, dirs: &ToolDirs) -> Option<TsServer> {
-    if let Some(server) = server_in(&root.join("node_modules"), TsOrigin::Project, dirs) {
-        return Some(server);
+/// Prefer the project's TypeScript 7+, then the pinned compiler. Blocking.
+pub fn typescript_compiler(root: &Path, dirs: &ToolDirs) -> Option<Compiler> {
+    if let Some(compiler) = compiler_in(&root.join("node_modules"), CompilerOrigin::Project, dirs) {
+        return Some(compiler);
     }
     let tool = crate::tool(TYPESCRIPT)?;
     let installed = dirs.installed(tool)?;
-    server_in(&installed.join("node_modules"), TsOrigin::Pinned, dirs)
+    compiler_in(
+        &installed.join("node_modules"),
+        CompilerOrigin::Pinned,
+        dirs,
+    )
 }
 
-/// The server of the TypeScript in `node_modules`, when it is 7 or later:
+/// The compiler of the TypeScript in `node_modules`, when it is 7 or later:
 /// its native executable, else `node bin/tsc`.
-fn server_in(node_modules: &Path, origin: TsOrigin, dirs: &ToolDirs) -> Option<TsServer> {
+fn compiler_in(node_modules: &Path, origin: CompilerOrigin, dirs: &ToolDirs) -> Option<Compiler> {
     let package = node_modules.join("typescript");
     let manifest = std::fs::read_to_string(package.join("package.json")).ok()?;
     let manifest: serde_json::Value = serde_json::from_str(&manifest).ok()?;
@@ -215,7 +192,6 @@ fn server_in(node_modules: &Path, origin: TsOrigin, dirs: &ToolDirs) -> Option<T
         );
         return None;
     }
-    let lsp_args = ["--lsp".to_owned(), "--stdio".to_owned()];
     let native = crate::host_platform().ok().map(|platform| {
         let exe = if cfg!(windows) { "tsc.exe" } else { "tsc" };
         node_modules
@@ -225,23 +201,23 @@ fn server_in(node_modules: &Path, origin: TsOrigin, dirs: &ToolDirs) -> Option<T
             .join(exe)
     });
     if let Some(native) = native.filter(|exe| exe.is_file()) {
-        return Some(TsServer {
+        return Some(Compiler {
             origin,
             package,
             command: native,
-            args: lsp_args.to_vec(),
+            args: Vec::new(),
         });
     }
     let node = Runtime::Node.find(dirs)?;
     let script = package.join("bin").join("tsc");
-    Some(TsServer {
+    if !script.is_file() {
+        return None;
+    }
+    Some(Compiler {
         origin,
         package,
         command: node,
-        args: [script.to_string_lossy().into_owned()]
-            .into_iter()
-            .chain(lsp_args)
-            .collect(),
+        args: vec![script.to_string_lossy().into_owned()],
     })
 }
 
@@ -277,48 +253,36 @@ mod tests {
 
         let project = temp.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let server = typescript_server(&project, &dirs).unwrap();
-        assert_eq!(server.origin(), TsOrigin::Pinned);
-        assert!(server.command().starts_with(&pinned));
-        assert_eq!(server.args(), ["--lsp", "--stdio"]);
+        let compiler = typescript_compiler(&project, &dirs).unwrap();
+        assert_eq!(compiler.origin(), CompilerOrigin::Pinned);
+        assert!(compiler.command().starts_with(&pinned));
+        assert!(compiler.args().is_empty());
 
         // A TypeScript 5 project has no LSP mode: the pinned one is used.
         typescript_package(&project.join("node_modules"), "5.9.3");
         assert_eq!(
-            typescript_server(&project, &dirs).unwrap().origin(),
-            TsOrigin::Pinned
+            typescript_compiler(&project, &dirs).unwrap().origin(),
+            CompilerOrigin::Pinned
         );
 
         typescript_package(&project.join("node_modules"), "7.0.0");
-        let server = typescript_server(&project, &dirs).unwrap();
-        assert_eq!(server.origin(), TsOrigin::Project);
-        assert!(server.command().starts_with(project.join("node_modules")));
-
-        // Nothing installed and no project TypeScript.
-        let bare = temp.path().join("bare");
-        std::fs::create_dir_all(&bare).unwrap();
-        assert!(matches!(
-            js_server(&bare, &ToolDirs::new(None, None, None)),
-            JsServer::MissingTypeScript(_)
-        ));
+        let compiler = typescript_compiler(&project, &dirs).unwrap();
+        assert_eq!(compiler.origin(), CompilerOrigin::Project);
+        assert!(compiler.command().starts_with(project.join("node_modules")));
     }
 
     #[test]
-    fn deno_projects_use_deno_lsp() {
+    fn only_a_known_tool_and_command_can_request_a_compiler() {
         let temp = tempfile::tempdir().unwrap();
-        let bin = temp.path().join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(bin.join("deno"), "").unwrap();
-        std::fs::write(temp.path().join("deno.jsonc"), "{}").unwrap();
-        assert!(is_deno_project(temp.path()));
-        let path = std::env::join_paths([&bin]).unwrap();
+        let dirs = ToolDirs::default();
+        let lookup = |tool, program: &str| compiler(tool, Path::new(program), temp.path(), &dirs);
+        assert!(lookup("unknown", "tsc").unwrap().is_none());
+        assert!(lookup(TYPESCRIPT, "other").unwrap().is_none());
+        assert_eq!(lookup(TYPESCRIPT, "tsc").unwrap_err().name, TYPESCRIPT);
+        typescript_package(&temp.path().join("node_modules"), "7.0.0");
         assert_eq!(
-            js_server(temp.path(), &ToolDirs::new(None, None, Some(path))),
-            JsServer::Deno(bin.join("deno"))
-        );
-        assert_eq!(
-            js_server(temp.path(), &ToolDirs::new(None, None, None)),
-            JsServer::MissingDeno
+            lookup(TYPESCRIPT, "tsc").unwrap().unwrap().origin(),
+            CompilerOrigin::Project
         );
     }
 

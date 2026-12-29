@@ -11,8 +11,8 @@ pub mod schema;
 
 pub use manifest::{
     API_VERSION, ActionShortcuts, Contributions, DownloadRule, EditorAccess, FsAccess, FsRequest,
-    FsRootKind, GrammarSource, LanguageDecl, MANIFEST_FILE_NAME, ManifestError, PluginManifest,
-    ProcessRule, RequestedCapabilities, is_api_supported,
+    FsRootKind, GrammarSource, LanguageDecl, LanguageServerOptions, MANIFEST_FILE_NAME,
+    ManifestError, PluginManifest, ProcessRule, RequestedCapabilities, is_api_supported,
 };
 pub use schema::{
     EnumOption, MAX_SETTINGS_FIELDS, SchemaError, SettingField, SettingKind, SettingsSchema,

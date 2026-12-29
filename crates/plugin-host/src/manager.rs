@@ -1866,7 +1866,10 @@ impl PluginManager {
                     cx.notify();
                 }
             }
-            Effect::LspServer(config) => {
+            Effect::LspServer(mut config) => {
+                if let Some(options) = entry.info.manifest.language_server(config.id()) {
+                    config.options = Arc::new(options.clone());
+                }
                 entry.lsp_servers.push(config.clone());
                 self.language.clone().lsp_server_registered(&config, cx);
                 cx.emit(PluginEvent::LspServerRegistered { config });

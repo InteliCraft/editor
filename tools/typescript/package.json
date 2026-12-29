@@ -1,7 +1,7 @@
 {
   "name": "intelicraft-typescript-server",
   "private": true,
-  "description": "The TypeScript language server Intelicraft installs: TypeScript 7's native `tsc --lsp --stdio`.",
+  "description": "Pinned TypeScript compiler for the Intelicraft TypeScript plugin.",
   "license": "Apache-2.0",
   "dependencies": {
     "typescript": "7.1.2"

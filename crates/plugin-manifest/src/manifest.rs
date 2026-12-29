@@ -79,6 +79,46 @@ pub const API_VERSION: Version = Version::new(0, 3, 0);
 
 const MAX_ID_LEN: usize = 64;
 
+/// Optional project rules for a server registered by a component. These
+/// entries only refine a registration and cannot launch a command alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct LanguageServerOptions {
+    additional_languages: Vec<String>,
+    project_files: Vec<String>,
+    exclude_project_files: Vec<String>,
+    root_markers: Vec<String>,
+    tool: Option<String>,
+    settings: Option<serde_json::Value>,
+}
+
+impl LanguageServerOptions {
+    /// Other editor language ids served by this process.
+    pub fn additional_languages(&self) -> &[String] {
+        &self.additional_languages
+    }
+    /// At least one of these files must exist at the project root, if specified.
+    pub fn project_files(&self) -> &[String] {
+        &self.project_files
+    }
+    /// Any of these files at the project root excludes the server.
+    pub fn exclude_project_files(&self) -> &[String] {
+        &self.exclude_project_files
+    }
+    /// Root markers for per-file server lookup.
+    pub fn root_markers(&self) -> &[String] {
+        &self.root_markers
+    }
+    /// A compiler managed by the IDE's toolchain.
+    pub fn tool(&self) -> Option<&str> {
+        self.tool.as_deref()
+    }
+    /// Settings for workspace/configuration requests.
+    pub fn settings(&self) -> Option<&serde_json::Value> {
+        self.settings.as_ref()
+    }
+}
+
 /// A validated `plugin.toml`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginManifest {
@@ -93,6 +133,7 @@ pub struct PluginManifest {
     capabilities: RequestedCapabilities,
     settings: SettingsSchema,
     contributions: Contributions,
+    language_servers: BTreeMap<String, LanguageServerOptions>,
 }
 
 impl PluginManifest {
@@ -158,6 +199,11 @@ impl PluginManifest {
     /// shortcuts the manifest declares (API 0.3).
     pub fn contributions(&self) -> &Contributions {
         &self.contributions
+    }
+
+    /// Host-side options for a component's registered language server.
+    pub fn language_server(&self, id: &str) -> Option<&LanguageServerOptions> {
+        self.language_servers.get(id)
     }
 
     /// The API version the plugin was built against.
@@ -729,6 +775,8 @@ struct RawManifest {
     capabilities: RawCapabilities,
     #[serde(default)]
     settings: RawSchema,
+    #[serde(default, rename = "language-servers")]
+    language_servers: BTreeMap<String, LanguageServerOptions>,
     #[serde(default)]
     grammars: BTreeMap<String, RawGrammar>,
     #[serde(default)]
@@ -892,6 +940,44 @@ impl RawManifest {
             validate_download_rule(rule)?;
         }
 
+        for (id, options) in &self.language_servers {
+            let invalid =
+                |reason: &str| ManifestError::Syntax(format!("language-servers.{id}: {reason}"));
+            if component.is_none() || !v03 {
+                return Err(invalid("requires a component and API 0.3"));
+            }
+            if !is_valid_id(id)
+                || options
+                    .additional_languages
+                    .iter()
+                    .any(|id| !is_valid_id(id))
+                || options.tool.as_deref().is_some_and(|id| !is_valid_id(id))
+            {
+                return Err(invalid("invalid server, language or tool id"));
+            }
+            for file in options
+                .project_files
+                .iter()
+                .chain(&options.exclude_project_files)
+                .chain(&options.root_markers)
+            {
+                if file.trim().is_empty()
+                    || file.contains(['/', '\\', ':'])
+                    || file.chars().any(char::is_control)
+                    || matches!(file.as_str(), "." | "..")
+                {
+                    return Err(invalid("expected a file name in the project root"));
+                }
+            }
+            if options
+                .settings
+                .as_ref()
+                .is_some_and(|value| !value.is_object())
+            {
+                return Err(invalid("settings must be a table"));
+            }
+        }
+
         let settings = schema::validate(self.settings).map_err(ManifestError::InvalidSettings)?;
         let contributions = validate_contributions(
             self.grammars,
@@ -932,6 +1018,7 @@ impl RawManifest {
             },
             settings,
             contributions,
+            language_servers: self.language_servers,
         })
     }
 }
@@ -1411,6 +1498,42 @@ mod tests {
 
     fn v03(rest: &str) -> Result<PluginManifest, ManifestError> {
         PluginManifest::parse(&format!("{V03}\n{rest}"))
+    }
+
+    #[test]
+    fn component_server_options_are_scoped_and_only_accept_root_file_names() {
+        let manifest = v03(r#"
+            component = "plugin.wasm"
+            [language-servers.example]
+            additional-languages = ["javascript", "tsx"]
+            project-files = ["sample.json", "sample.jsonc"]
+            settings.example = { lint = true }
+        "#)
+        .unwrap();
+        let server = manifest.language_server("example").unwrap();
+        assert_eq!(server.additional_languages(), ["javascript", "tsx"]);
+        assert_eq!(server.project_files(), ["sample.json", "sample.jsonc"]);
+        assert_eq!(server.settings().unwrap()["example"]["lint"], true);
+        assert!(manifest.language_server("other").is_none());
+        assert!(v03("[language-servers.test]").is_err());
+        for key in ["project-files", "exclude-project-files", "root-markers"] {
+            for file in [
+                "..",
+                "../outside",
+                "/absolute",
+                "C:/file",
+                "dir\\name",
+                "tab\tname",
+                "",
+            ] {
+                let body = format!(
+                    r#"component = "plugin.wasm"
+                    [language-servers.test]
+                    {key} = ['{file}']"#
+                );
+                assert!(v03(&body).is_err(), "{body}");
+            }
+        }
     }
 
     #[test]

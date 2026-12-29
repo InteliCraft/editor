@@ -72,7 +72,7 @@ pub struct AppOptions {
 impl AppOptions {
     /// The application as users run it: state in the configuration
     /// directory, plugins from `<data dir>/intelicraft/plugins`, and the
-    /// built-in language servers.
+    /// language server manager for plugin registrations.
     pub fn for_user() -> Self {
         Self {
             storage: Storage::User,
@@ -126,7 +126,7 @@ impl AppOptions {
         self
     }
 
-    /// Runs these language servers, replacing the built-in ones.
+    /// Seeds the language server manager with explicit configurations.
     pub fn with_language_servers(mut self, configs: Vec<LspServerConfig>) -> Self {
         self.language_servers = Some(configs);
         self

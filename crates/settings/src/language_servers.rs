@@ -1,7 +1,6 @@
-//! Languages & Frameworks › Language Servers: the built-in servers and the
-//! ones plugins contribute, each with Enabled and an executable to run
-//! instead of the configured one. The application lists them with
-//! [`set_language_server_catalog`] and starts only the enabled ones.
+//! Languages & Frameworks › Language Servers lists registered servers.
+//! Users can enable each server and override its executable. The application
+//! updates the list with [`set_language_server_catalog`] as plugins change.
 
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
@@ -31,6 +30,11 @@ impl Global for Catalog {}
 /// Lists the language servers on the page.
 pub fn set_language_server_catalog(servers: Vec<LanguageServerInfo>, cx: &mut App) {
     cx.set_global(Catalog(servers));
+}
+
+pub(crate) fn registered(id: &str, cx: &App) -> bool {
+    cx.try_global::<Catalog>()
+        .is_some_and(|catalog| catalog.0.iter().any(|server| server.id == id))
 }
 
 fn catalog(cx: &App) -> Vec<LanguageServerInfo> {

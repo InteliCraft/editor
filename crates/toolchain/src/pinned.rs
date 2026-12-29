@@ -146,9 +146,7 @@ pub const TOOLS: &[Tool] = &[
         path_executable: None,
         executables: &[],
     },
-    // The TypeScript/JavaScript language server: TypeScript 7's native
-    // `tsc --lsp --stdio` (Apache-2.0). A `PATH` `tsc` is usually an
-    // older TypeScript without an LSP mode, so it is not used.
+    // TypeScript 7 compiler (Apache-2.0) for plugins that request it.
     Tool {
         name: "typescript",
         display_name: "TypeScript",

@@ -13,79 +13,63 @@ use gpui_kit::{
 use indexmap::IndexMap;
 use lang_lsp::{
     LanguageServer, LspManagerEvent, LspServerConfig, LspServerManager, ServerKey, ServerStatus,
-    StartedServer,
 };
-use serde_json::json;
+use plugin_host::LanguageServerOptions;
 use toolchain::ToolDirs;
-use toolchain::js::{JsServer, js_server, typescript_server};
 
-/// The id of the TypeScript/JavaScript server (TypeScript 7's
-/// `tsc --lsp --stdio`). Its command is resolved per project when it
-/// starts: the project's TypeScript 7+, else the pinned one.
-pub const TYPESCRIPT_SERVER: &str = "typescript";
-/// The id of `deno lsp`, which serves JavaScript and TypeScript in Deno
-/// projects instead of [`TYPESCRIPT_SERVER`].
-pub const DENO_SERVER: &str = "deno";
-
-/// The language servers Intelicraft knows without any plugin.
+/// The application starts with no language servers. Plugins register them
+/// as they activate, independently of the editor's syntax grammars.
 pub fn builtin_servers() -> Vec<LspServerConfig> {
-    // The Deno extension's defaults, as `deno lsp` expects them.
-    let deno = json!({ "enable": true, "lint": true });
-    vec![
-        LspServerConfig::new(TYPESCRIPT_SERVER, "tsc")
-            .args(["--lsp", "--stdio"])
-            .root_markers(["package.json", "tsconfig.json", "jsconfig.json"]),
-        LspServerConfig::new(DENO_SERVER, "deno")
-            .args(["lsp"])
-            .initialization_options(deno.clone())
-            .settings(json!({ "deno": deno }))
-            .root_markers(["deno.json", "deno.jsonc"]),
-    ]
+    Vec::new()
 }
 
-/// Starts a server process; the TypeScript server's command is resolved
-/// for the project at `root` first.
-fn launch(config: &LspServerConfig, root: &Path) -> anyhow::Result<StartedServer> {
-    // A path from Settings › Language Servers runs as given.
-    if config.id().as_ref() == TYPESCRIPT_SERVER && config.command() == Path::new("tsc") {
-        let server = typescript_server(root, &ToolDirs::detect())
-            .ok_or_else(|| anyhow::anyhow!("TypeScript is not installed"))?;
-        log::info!(target: "lsp", "TypeScript server for {}: {server:?}", root.display());
-        let config = config
-            .clone()
-            .command_line(server.command(), server.args().iter().cloned());
-        return LanguageServer::spawn(config, root);
-    }
-    LanguageServer::spawn(config.clone(), root)
+struct Candidate {
+    config: LspServerConfig,
+    options: LanguageServerOptions,
+    custom_command: bool,
 }
 
-/// What [`LanguageServers::attach`] found for an editor's project.
 enum Resolution {
-    /// Start (or reuse) this server.
-    Use(ServerKey),
-    /// The server's executable is missing.
+    Use(Box<LspServerConfig>),
     Missing(ServerKey),
-    /// A pinned tool the server needs is not installed; it can be.
     MissingTool(ServerKey, &'static toolchain::Tool),
 }
 
-/// Which server serves the project at `root` for `server_id`: Deno
-/// projects get `deno lsp` instead of the TypeScript server. Blocking.
-fn resolve(server_id: SharedString, command: &Path, root: &Path) -> Resolution {
-    let key = |id: SharedString| ServerKey::new(id, root);
-    if server_id.as_ref() == TYPESCRIPT_SERVER && command == Path::new("tsc") {
-        return match js_server(root, &ToolDirs::detect()) {
-            JsServer::Deno(_) => Resolution::Use(key(DENO_SERVER.into())),
-            JsServer::TypeScript(_) => Resolution::Use(key(server_id)),
-            JsServer::MissingDeno => Resolution::Missing(key(DENO_SERVER.into())),
-            JsServer::MissingTypeScript(tool) => Resolution::MissingTool(key(server_id), tool),
-        };
+/// File checks and compiler discovery run off the UI thread, once a plugin
+/// has registered a server for the language.
+fn resolve(candidates: Vec<Candidate>, root: &Path) -> Option<Resolution> {
+    let has_file = |name: &String| root.join(name).is_file();
+    let Candidate {
+        config,
+        options,
+        custom_command,
+    } = candidates.into_iter().find(|candidate| {
+        let options = &candidate.options;
+        (options.project_files().is_empty() || options.project_files().iter().any(has_file))
+            && !options.exclude_project_files().iter().any(has_file)
+    })?;
+    let key = ServerKey::new(config.id().clone(), root);
+    if !custom_command && let Some(tool) = options.tool() {
+        return Some(
+            match toolchain::js::compiler(tool, config.command(), root, &ToolDirs::detect()) {
+                Ok(Some(compiler)) => {
+                    let args = config.arg_list().to_vec();
+                    Resolution::Use(Box::new(
+                        config
+                            .command_line(compiler.command(), compiler.args())
+                            .args(args),
+                    ))
+                }
+                Ok(None) => Resolution::Missing(key),
+                Err(tool) => Resolution::MissingTool(key, tool),
+            },
+        );
     }
-    if executable_exists(command, root) {
-        Resolution::Use(key(server_id))
+    Some(if executable_exists(config.command(), root) {
+        Resolution::Use(Box::new(config))
     } else {
-        Resolution::Missing(key(server_id))
-    }
+        Resolution::Missing(key)
+    })
 }
 
 /// What [`LanguageServers`] reports.
@@ -141,6 +125,7 @@ struct Registration {
     origin: SharedString,
     /// Only a plugin registration supplies a language association.
     language: Option<SharedString>,
+    options: LanguageServerOptions,
 }
 
 /// Remember loaded files even while no provider is installed. Dropping
@@ -148,9 +133,9 @@ struct Registration {
 struct EditorBinding {
     editor: WeakEntity<FileEditor>,
     root: PathBuf,
-    server: Option<SharedString>,
-    // Resolution can redirect an editor to another server, e.g. Deno.
+    candidates: Vec<SharedString>,
     resolved: Option<SharedString>,
+    waiting_for: Option<&'static str>,
     _attach: Option<Task<()>>,
     _release: Subscription,
 }
@@ -170,8 +155,6 @@ pub struct LanguageServers {
     configs: IndexMap<SharedString, Vec<Registration>>,
     /// Settings › Language Servers, by server id.
     overrides: HashMap<SharedString, ServerOverride>,
-    /// Editors waiting for a tool to be installed, with their project root.
-    pending: Vec<(WeakEntity<FileEditor>, PathBuf)>,
     installing: HashSet<&'static str>,
     _subscription: Subscription,
 }
@@ -207,7 +190,7 @@ fn apply_server_edit(request: lang_lsp::ApplyEditRequest, cx: &mut gpui_kit::App
 impl LanguageServers {
     /// A set of servers started on demand from `configs`.
     pub fn new(configs: Vec<LspServerConfig>, cx: &mut Context<Self>) -> Self {
-        Self::with_launcher(configs, Arc::new(launch), cx)
+        Self::with_launcher(configs, Arc::new(LanguageServer::spawn_with_config), cx)
     }
 
     pub(crate) fn with_launcher(
@@ -224,6 +207,7 @@ impl LanguageServers {
                         config: config.clone(),
                         origin: "Built-in".into(),
                         language: None,
+                        options: Default::default(),
                     }],
                 )
             })
@@ -254,7 +238,6 @@ impl LanguageServers {
             reported: HashSet::new(),
             configs: registered,
             overrides: HashMap::new(),
-            pending: Vec::new(),
             installing: HashSet::new(),
             _subscription: subscription,
         }
@@ -273,6 +256,16 @@ impl LanguageServers {
         contribution: Option<(SharedString, SharedString)>,
         cx: &mut Context<Self>,
     ) {
+        self.register_with_options(config, contribution, Default::default(), cx);
+    }
+
+    pub(crate) fn register_with_options(
+        &mut self,
+        config: LspServerConfig,
+        contribution: Option<(SharedString, SharedString)>,
+        options: LanguageServerOptions,
+        cx: &mut Context<Self>,
+    ) {
         let id = config.id().clone();
         let (origin, language) = match contribution {
             Some((plugin, language)) => (plugin, Some(language)),
@@ -286,6 +279,7 @@ impl LanguageServers {
             config,
             origin,
             language,
+            options,
         });
         self.refresh_servers(&[id], cx);
     }
@@ -308,18 +302,23 @@ impl LanguageServers {
             .values()
             .filter_map(|binding| {
                 let editor = binding.editor.upgrade()?;
-                let next = self.server_for(editor.read(cx));
-                let replaced = binding
-                    .server
-                    .iter()
-                    .chain(&binding.resolved)
-                    .any(|id| changed.contains(id));
-                (replaced || next != binding.server).then(|| (editor, binding.root.clone()))
+                let next = self.candidate_ids(editor.read(cx));
+                // Keep a selected server connected when a different plugin
+                // for this language is enabled or disabled in another project.
+                if let Some(selected) = &binding.resolved
+                    && next.contains(selected)
+                    && !changed.contains(selected)
+                {
+                    return None;
+                }
+                let replaced = binding.candidates.iter().any(|id| changed.contains(id));
+                (replaced || next != binding.candidates).then(|| (editor, binding.root.clone()))
             })
             .collect();
         for (editor, _) in &affected {
-            if let Some(binding) = self.editors.remove(&editor.entity_id())
-                && binding.server.is_some()
+            let id = editor.read(cx).editor_state().entity_id();
+            if let Some(binding) = self.editors.remove(&id)
+                && binding.resolved.is_some()
             {
                 editor.update(cx, |editor, cx| editor.detach_language_service(cx));
             }
@@ -355,28 +354,23 @@ impl LanguageServers {
         }
     }
 
-    /// Applies Settings › Language Servers: disabled servers are not
-    /// started for new editors, and a path replaces the configured
-    /// command (for servers started from now on).
+    /// Reconnect affected editors when a server is disabled, re-enabled,
+    /// or pointed at a different executable.
     pub fn set_overrides(
         &mut self,
         overrides: HashMap<SharedString, ServerOverride>,
         cx: &mut Context<Self>,
     ) {
-        if self.overrides == overrides {
-            return;
-        }
-        self.overrides = overrides;
-        self.reported.clear();
-        let configs: Vec<LspServerConfig> = self
-            .active()
-            .map(|entry| self.effective(entry.config.clone()))
+        let changed: Vec<_> = self
+            .configs
+            .keys()
+            .filter(|id| self.overrides.get(*id) != overrides.get(*id))
+            .cloned()
             .collect();
-        for config in configs {
-            self.manager
-                .update(cx, |manager, _| manager.register_config(config));
+        self.overrides = overrides;
+        if !changed.is_empty() {
+            self.refresh_servers(&changed, cx);
         }
-        cx.notify();
     }
 
     /// Every server, with who provided it ("Built-in" or the plugin id).
@@ -421,32 +415,61 @@ impl LanguageServers {
         }
     }
 
-    /// The id of the server that serves `editor`'s language, if any is
-    /// configured.
-    pub fn server_for(&self, editor: &FileEditor) -> Option<SharedString> {
-        let language = editor.language()?;
-        let language_id = language.id().as_str();
-        language
+    fn candidate_ids(&self, editor: &FileEditor) -> Vec<SharedString> {
+        let Some(language) = editor.language() else {
+            return Vec::new();
+        };
+        let id = language.id().as_str();
+        let mut ids: Vec<_> = language
             .lsp_server_ids()
             .iter()
-            .find(|id| self.config(id).is_some())
+            .filter(|id| self.config(id).is_some())
             .cloned()
-            .or_else(|| {
-                self.active()
-                    .find(|entry| entry.language.as_deref() == Some(language_id))
-                    .map(|entry| entry.config.id().clone())
-            })
+            .collect();
+        for entry in self.active() {
+            if (entry.language.as_deref() == Some(id)
+                || entry
+                    .options
+                    .additional_languages()
+                    .iter()
+                    .any(|other| other == id))
+                && !ids.contains(entry.config.id())
+            {
+                ids.push(entry.config.id().clone());
+            }
+        }
+        ids
     }
 
-    /// Connects `editor` to the server of its language for the project at
-    /// `root`, starting the server if needed. Does nothing for a language
-    /// without a server. A server that cannot be used is reported once as
-    /// [`LanguageServersEvent::Unavailable`].
+    /// The server selected for this editor's language and project, once resolved.
+    pub fn server_for(&self, editor: &FileEditor) -> Option<SharedString> {
+        self.editors
+            .get(&editor.editor_state().entity_id())?
+            .resolved
+            .clone()
+    }
+
+    /// Track the editor even when its plugin hasn't activated yet.
     pub fn attach(&mut self, editor: &Entity<FileEditor>, root: &Path, cx: &mut Context<Self>) {
-        let id = editor.entity_id();
-        let server = self.server_for(editor.read(cx));
-        let task = server.as_ref().filter(|id| self.is_enabled(id)).map(|id| {
-            self.start_attachment(editor.downgrade(), root.to_path_buf(), id.clone(), cx)
+        let id = editor.read(cx).editor_state().entity_id();
+        let ids = self.candidate_ids(editor.read(cx));
+        let candidates: Vec<_> = ids
+            .iter()
+            .filter(|id| self.is_enabled(id))
+            .filter_map(|id| {
+                let entry = self.configs.get(id)?.last()?;
+                Some(Candidate {
+                    config: self.effective(entry.config.clone()),
+                    options: entry.options.clone(),
+                    custom_command: self
+                        .overrides
+                        .get(id)
+                        .is_some_and(|setting| setting.path.is_some()),
+                })
+            })
+            .collect();
+        let task = (!candidates.is_empty()).then(|| {
+            self.start_attachment(id, editor.downgrade(), root.to_path_buf(), candidates, cx)
         });
         let release = cx.observe_release(editor, move |this, _, _| {
             this.editors.remove(&id);
@@ -456,8 +479,9 @@ impl LanguageServers {
             EditorBinding {
                 editor: editor.downgrade(),
                 root: root.to_path_buf(),
-                server,
+                candidates: ids,
                 resolved: None,
+                waiting_for: None,
                 _attach: task,
                 _release: release,
             },
@@ -466,49 +490,39 @@ impl LanguageServers {
 
     fn start_attachment(
         &self,
+        id: EntityId,
         editor: WeakEntity<FileEditor>,
         root: PathBuf,
-        server_id: SharedString,
+        candidates: Vec<Candidate>,
         cx: &mut Context<Self>,
     ) -> Task<()> {
-        let command = self
-            .command_of(&server_id)
-            .expect("configured server")
-            .to_path_buf();
         cx.spawn(async move |this, cx| {
             let lookup_root = root.clone();
             let resolution = cx
-                .background_spawn(async move { resolve(server_id, &command, &lookup_root) })
+                .background_spawn(async move { resolve(candidates, &lookup_root) })
                 .await;
-            let key = match resolution {
-                // Deno projects get `deno lsp`, which can be off too.
-                Resolution::Use(key) | Resolution::Missing(key)
-                    if !this
-                        .read_with(cx, |this, _| this.is_enabled(key.server_id()))
-                        .unwrap_or(false) =>
-                {
-                    return;
-                }
-                Resolution::Use(key) => key,
-                Resolution::Missing(key) => {
-                    let _ = this.update(cx, |this, cx| this.report_missing(&key, cx));
-                    return;
-                }
-                Resolution::MissingTool(key, tool) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.pending.push((editor.clone(), root.clone()));
+            let Ok(Some((key, start))) = this.update(cx, |this, cx| {
+                let config = match resolution? {
+                    Resolution::Use(config) => *config,
+                    Resolution::Missing(key) => {
+                        this.report_missing(&key, cx);
+                        return None;
+                    }
+                    Resolution::MissingTool(key, tool) => {
+                        this.editors.get_mut(&id)?.waiting_for = Some(tool.name);
                         this.report_missing_tool(&key, tool, cx);
-                    });
-                    return;
+                        return None;
+                    }
+                };
+                if !this.is_enabled(config.id()) {
+                    return None;
                 }
-            };
-            let Ok(Some(start)) = this.update(cx, |this, cx| {
-                let binding = this.editors.get_mut(&editor.entity_id())?;
-                binding.resolved = Some(key.server_id().clone());
-                Some(
-                    this.manager
-                        .update(cx, |manager, cx| manager.ensure_server(key.clone(), cx)),
-                )
+                let key = ServerKey::new(config.id().clone(), &root);
+                this.editors.get_mut(&id)?.resolved = Some(config.id().clone());
+                let start = this.manager.update(cx, |manager, cx| {
+                    manager.ensure_project_server(config, &root, cx)
+                });
+                Some((key, start))
             }) else {
                 return;
             };
@@ -550,7 +564,7 @@ impl LanguageServers {
         }
         let title = format!("{} is not installed", tool.display_name).into();
         let message = format!(
-            "Code insight for JavaScript and TypeScript needs the {} {} language server.",
+            "This project needs {} {} for code insight.",
             tool.display_name, tool.version
         )
         .into();
@@ -568,9 +582,10 @@ impl LanguageServers {
             return;
         }
         let root = self
-            .pending
-            .first()
-            .map(|(_, root)| root.clone())
+            .editors
+            .values()
+            .find(|binding| binding.waiting_for == Some(tool.name))
+            .map(|binding| binding.root.clone())
             .unwrap_or_default();
         cx.spawn(async move |this, cx| {
             let installed = cx
@@ -600,7 +615,14 @@ impl LanguageServers {
                     ),
                 };
                 // A later failure may warn again.
-                this.reported.retain(|id| id.as_ref() != TYPESCRIPT_SERVER);
+                let affected: Vec<_> = this
+                    .active()
+                    .filter(|entry| entry.options.tool() == Some(tool.name))
+                    .map(|entry| entry.config.id().clone())
+                    .collect();
+                for id in affected {
+                    this.reported.remove(&id);
+                }
                 cx.emit(LanguageServersEvent::ToolInstalled {
                     root,
                     title: title.into(),
@@ -608,10 +630,16 @@ impl LanguageServers {
                     success,
                 });
                 if success {
-                    for (editor, root) in std::mem::take(&mut this.pending) {
-                        if let Some(editor) = editor.upgrade() {
-                            this.attach(&editor, &root, cx);
-                        }
+                    let waiting: Vec<_> = this
+                        .editors
+                        .values()
+                        .filter(|binding| binding.waiting_for == Some(tool.name))
+                        .filter_map(|binding| {
+                            Some((binding.editor.upgrade()?, binding.root.clone()))
+                        })
+                        .collect();
+                    for (editor, root) in waiting {
+                        this.attach(&editor, &root, cx);
                     }
                 }
             });
@@ -683,32 +711,23 @@ mod tests {
 
     #[gpui_kit::test]
     fn unloading_only_retires_the_owning_provider(cx: &mut gpui_kit::TestAppContext) {
-        let languages = cx.new(|cx| LanguageServers::new(builtin_servers(), cx));
+        let languages = cx
+            .new(|cx| LanguageServers::new(vec![LspServerConfig::new("example", "original")], cx));
         languages.update(cx, |languages, cx| {
             for plugin in ["first", "second"] {
                 languages.register_server(
-                    LspServerConfig::new(TYPESCRIPT_SERVER, plugin),
-                    Some((plugin.into(), "typescript".into())),
+                    LspServerConfig::new("example", plugin),
+                    Some((plugin.into(), "example".into())),
                     cx,
                 );
             }
             languages.remove_plugin("first", cx);
-            assert_eq!(
-                languages.command_of(TYPESCRIPT_SERVER),
-                Some(Path::new("second"))
-            );
+            assert_eq!(languages.command_of("example"), Some(Path::new("second")));
             languages.remove_plugin("second", cx);
-            assert_eq!(
-                languages.command_of(TYPESCRIPT_SERVER),
-                Some(Path::new("tsc"))
-            );
-            assert_eq!(languages.servers().len(), 2);
-            let restored = languages
-                .manager()
-                .read(cx)
-                .config(TYPESCRIPT_SERVER)
-                .unwrap();
-            assert_eq!(restored.command(), Path::new("tsc"));
+            assert_eq!(languages.command_of("example"), Some(Path::new("original")));
+            assert_eq!(languages.servers().len(), 1);
+            let restored = languages.manager().read(cx).config("example").unwrap();
+            assert_eq!(restored.command(), Path::new("original"));
         });
     }
 

@@ -1,5 +1,5 @@
 //! Languages & Frameworks > Node.js: the JavaScript interpreters found on
-//! the machine (Node.js, Deno, Bun) and the TypeScript language server,
+//! the machine (Node.js, Deno, Bun) and the TypeScript compiler,
 //! with Install when it is missing.
 
 use std::path::PathBuf;
@@ -13,7 +13,7 @@ use toolchain::js::{Interpreter, TYPESCRIPT, interpreters};
 use crate::dialog::SettingsDialog;
 use crate::widgets::{PushButton, group_title};
 
-/// The action that installs the pinned TypeScript server (the app's
+/// The action that installs the pinned TypeScript compiler (the app's
 /// `Intelicraft.InstallTool.<name>`).
 const INSTALL_TYPESCRIPT: &str = "Intelicraft.InstallTool.typescript";
 
@@ -21,7 +21,7 @@ const INSTALL_TYPESCRIPT: &str = "Intelicraft.InstallTool.typescript";
 #[derive(Clone, Debug)]
 struct NodeJsInfo {
     interpreters: Vec<Interpreter>,
-    /// The pinned TypeScript server's install directory, if installed.
+    /// The pinned TypeScript compiler's install directory, if installed.
     typescript: Option<PathBuf>,
 }
 
@@ -111,13 +111,16 @@ impl SettingsDialog {
                 interpreter.path().display().to_string().into(),
             ));
         }
+        if !crate::language_servers::registered(TYPESCRIPT, cx) {
+            return page.into_any_element();
+        }
         page = page.child(group_title("TypeScript", cx));
         let tool = toolchain::tool(TYPESCRIPT);
         let version = tool.map(|tool| tool.version).unwrap_or_default();
         page = match &info.typescript {
             Some(dir) => page.child(row(
                 "typescript-server",
-                format!("TypeScript {version} language server").into(),
+                format!("TypeScript {version} compiler").into(),
                 dir.display().to_string().into(),
             )),
             None => page.child(
@@ -127,9 +130,7 @@ impl SettingsDialog {
                     .items_center()
                     .gap(ij_px(tokens.label_gap(), cx))
                     .pl(ij_px(tokens.check_box_indent(), cx))
-                    .child(format!(
-                        "TypeScript {version} language server is not installed"
-                    ))
+                    .child(format!("TypeScript {version} compiler is not installed"))
                     .child(
                         PushButton::new("settings-install-typescript", "Install").on_click(
                             |_, window, cx| {
@@ -147,7 +148,7 @@ impl SettingsDialog {
                 .text_color(text.info_foreground())
                 .child(
                     "A project's own node_modules/typescript (version 7 or later) takes \
-                     precedence. Deno projects use deno lsp instead.",
+                     precedence. Enable the Deno plugin for Deno projects.",
                 ),
         )
         .into_any_element()

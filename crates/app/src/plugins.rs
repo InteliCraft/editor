@@ -303,11 +303,16 @@ impl LanguageHost for AppLanguageHost {
         if let Some(options) = config.initialization_options() {
             server = server.initialization_options(options.clone());
         }
+        let options = config.options();
+        server = server.root_markers(options.root_markers().iter().cloned());
+        if let Some(settings) = options.settings() {
+            server = server.settings(settings.clone());
+        }
         let language_id = config.language_id().clone();
         ensure_language(&language_id, config.file_globs(), cx);
         let contribution = Some((config.plugin_id().clone(), language_id));
         languages.update(cx, |languages, cx| {
-            languages.register_server(server, contribution, cx);
+            languages.register_with_options(server, contribution, options.clone(), cx);
         });
     }
 
@@ -647,8 +652,9 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
 
-    #[gpui_kit::test]
-    fn rust_plugin_reconnects_an_open_file_and_shuts_down_cleanly(cx: &mut TestAppContext) {
+    fn language_host(
+        cx: &mut TestAppContext,
+    ) -> (Entity<LanguageServers>, AppLanguageHost, Arc<AtomicUsize>) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             ij_theme::init(cx);
@@ -686,6 +692,90 @@ mod tests {
             languages: Some(languages.downgrade()),
             ..Default::default()
         };
+        (languages, host, exits)
+    }
+
+    #[gpui_kit::test]
+    fn project_rules_choose_one_plugin_for_all_script_languages(cx: &mut TestAppContext) {
+        let (languages, _, _) = language_host(cx);
+        let fixture = tempfile::tempdir().unwrap();
+        let node = fixture.path().join("node");
+        let deno = fixture.path().join("deno");
+        let jsonc = fixture.path().join("jsonc");
+        for root in [&node, &deno, &jsonc] {
+            std::fs::create_dir(root).unwrap();
+        }
+        std::fs::write(deno.join("deno.json"), "{}").unwrap();
+        std::fs::write(jsonc.join("deno.jsonc"), "{}").unwrap();
+        let mut window = cx.add_empty_window().clone();
+        let mut files = Vec::new();
+        for (root, expected) in [(&node, "typescript"), (&deno, "deno"), (&jsonc, "deno")] {
+            for filename in ["a.ts", "b.tsx", "c.js", "d.jsx"] {
+                let editor = window.update(|window, cx| {
+                    cx.new(|cx| {
+                        editor::FileEditor::from_text(
+                            Some(root.join(filename)),
+                            "const x = 1;",
+                            window,
+                            cx,
+                        )
+                    })
+                });
+                languages.update(cx, |languages, cx| languages.attach(&editor, root, cx));
+                files.push((editor, expected));
+            }
+        }
+        let register = |id: &'static str, filter: &str, cx: &mut TestAppContext| {
+            let options = toml::from_str(&format!(
+                r#"
+                additional-languages = ["javascript", "tsx"]
+                {filter} = ["deno.json", "deno.jsonc"]
+            "#
+            ))
+            .unwrap();
+            languages.update(cx, |languages, cx| {
+                languages.register_with_options(
+                    lang_lsp::LspServerConfig::new(id, std::env::current_exe().unwrap()),
+                    Some((format!("lang-{id}").into(), "typescript".into())),
+                    options,
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let check = |enabled: &[&str], cx: &mut TestAppContext| {
+            cx.read(|cx| {
+                let languages = languages.read(cx);
+                for (file, expected) in &files {
+                    let editor = file.read(cx);
+                    let active = enabled.contains(expected);
+                    assert_eq!(
+                        languages.server_for(editor).as_deref(),
+                        active.then_some(*expected)
+                    );
+                    assert_eq!(editor.language_service().is_some(), active);
+                }
+            });
+        };
+        register("typescript", "exclude-project-files", cx);
+        check(&["typescript"], cx);
+        register("deno", "project-files", cx);
+        check(&["typescript", "deno"], cx);
+        languages.update(cx, |languages, cx| {
+            languages.remove_plugin("lang-typescript", cx)
+        });
+        cx.run_until_parked();
+        check(&["deno"], cx);
+        register("typescript", "exclude-project-files", cx);
+        check(&["deno", "typescript"], cx);
+        languages.update(cx, |languages, cx| languages.remove_plugin("lang-deno", cx));
+        cx.run_until_parked();
+        check(&["typescript"], cx);
+    }
+
+    #[gpui_kit::test]
+    fn rust_plugin_reconnects_an_open_file_and_shuts_down_cleanly(cx: &mut TestAppContext) {
+        let (languages, host, exits) = language_host(cx);
         // Use an existing path to pass executable discovery. The launcher
         // above serves all requests over memory pipes.
         let config = plugin_host::LspServerConfig::new(

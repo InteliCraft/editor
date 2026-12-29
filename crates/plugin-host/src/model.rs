@@ -394,6 +394,7 @@ pub struct LspServerConfig {
     command: SharedString,
     args: Vec<SharedString>,
     initialization_options: Option<serde_json::Value>,
+    pub(crate) options: Arc<crate::LanguageServerOptions>,
 }
 
 impl LspServerConfig {
@@ -412,7 +413,13 @@ impl LspServerConfig {
             command: command.into(),
             args: Vec::new(),
             initialization_options: None,
+            options: Default::default(),
         }
+    }
+
+    /// Optional project rules from the contributing plugin's manifest.
+    pub fn options(&self) -> &crate::LanguageServerOptions {
+        &self.options
     }
 
     /// Sets the file globs the server handles.

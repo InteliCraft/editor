@@ -83,8 +83,8 @@ pub use manager::{
 };
 pub use manifest::{
     API_VERSION, ActionShortcuts, Contributions, DownloadRule, EditorAccess, FsAccess, FsRequest,
-    FsRootKind, GrammarSource, LanguageDecl, MANIFEST_FILE_NAME, ManifestError, PluginManifest,
-    ProcessRule, RequestedCapabilities, is_api_supported,
+    FsRootKind, GrammarSource, LanguageDecl, LanguageServerOptions, MANIFEST_FILE_NAME,
+    ManifestError, PluginManifest, ProcessRule, RequestedCapabilities, is_api_supported,
 };
 pub use model::{
     AppearanceFile, ColorSchemeFragment, DeclaredLanguage, EditorEvent, EditorEventKind, Grammar,

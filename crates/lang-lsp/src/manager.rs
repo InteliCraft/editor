@@ -123,6 +123,8 @@ pub type ServerLauncher =
 type Waiter = oneshot::Sender<Result<Arc<LspLanguageService>, SharedString>>;
 
 struct ServerSlot {
+    /// A project-specific command survives crash restarts without changing other roots.
+    project_config: Option<LspServerConfig>,
     status: ServerStatus,
     service: Option<Arc<LspLanguageService>>,
     waiters: Vec<Waiter>,
@@ -138,6 +140,7 @@ struct ServerSlot {
 impl ServerSlot {
     fn new() -> Self {
         Self {
+            project_config: None,
             status: ServerStatus::Starting,
             service: None,
             waiters: Vec::new(),
@@ -282,6 +285,25 @@ impl LspServerManager {
         key: ServerKey,
         cx: &mut Context<Self>,
     ) -> Task<Result<Arc<LspLanguageService>>> {
+        self.ensure_with_config(key, None, cx)
+    }
+
+    /// Start a registered server with an executable resolved for this root.
+    pub fn ensure_project_server(
+        &mut self,
+        config: LspServerConfig,
+        root: &Path,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Arc<LspLanguageService>>> {
+        self.ensure_with_config(ServerKey::new(config.id().clone(), root), Some(config), cx)
+    }
+
+    fn ensure_with_config(
+        &mut self,
+        key: ServerKey,
+        project_config: Option<LspServerConfig>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Arc<LspLanguageService>>> {
         if !self.configs.contains_key(key.server_id.as_ref()) {
             return Task::ready(Err(anyhow!(
                 "no language server configuration {}",
@@ -303,6 +325,7 @@ impl LspServerManager {
                 ServerStatus::Starting | ServerStatus::Restarting
             );
         if !starting {
+            slot.project_config = project_config;
             self.launch(key, ServerStatus::Starting, cx);
         }
         cx.background_spawn(async move {
@@ -335,10 +358,15 @@ impl LspServerManager {
     }
 
     fn launch(&mut self, key: ServerKey, status: ServerStatus, cx: &mut Context<Self>) {
-        let Some(config) = self.configs.get(key.server_id.as_ref()).cloned() else {
+        let Some(slot) = self.servers.get_mut(&key) else {
             return;
         };
-        let Some(slot) = self.servers.get_mut(&key) else {
+        let Some(config) = slot
+            .project_config
+            .as_ref()
+            .or_else(|| self.configs.get(key.server_id()))
+            .cloned()
+        else {
             return;
         };
         slot.generation += 1;

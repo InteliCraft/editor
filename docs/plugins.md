@@ -24,6 +24,14 @@ disconnects those editors and stops its servers across all projects.
 Rust syntax highlighting is built in. Enable the Rust plugin (`lang-rust`)
 to use rust-analyzer for completions, diagnostics and navigation.
 
+JavaScript, JSX, TypeScript and TSX highlighting is also built in. Both
+official plugins can be enabled together. The Deno plugin (`lang-deno`)
+uses `deno lsp` when the project root contains `deno.json` or `deno.jsonc`.
+The TypeScript plugin (`lang-typescript`) handles other projects with
+TypeScript 7 or later. It prefers the project's own compiler and offers
+to install the pinned version if needed. Disabling either plugin leaves
+its projects without that server.
+
 ## Managing plugins
 
 Settings › Plugins has two tabs:
@@ -311,6 +319,33 @@ for nothing. To keep that from running arbitrary files, the command of
 `LspServer` must be a program name (found on `PATH`) or a file inside the
 plugin's own data directory, as a host path or as `$data/...`; anything
 else is refused with `capability-denied`.
+
+### Language server options
+
+An API 0.3 component can add project rules to an `LspServer` it registers.
+The table name must match the server id. The table alone never starts a
+process. For example, the Deno plugin registers `deno` for `typescript`
+and supplies these options in `plugin.toml`.
+
+```toml
+[language-servers.deno]
+additional-languages = ["javascript", "tsx"]
+project-files = ["deno.json", "deno.jsonc"]
+root-markers = ["deno.json", "deno.jsonc"]
+settings.deno = { enable = true, lint = true }
+```
+
+All fields are optional. `additional-languages` lists other editor language
+ids for the same server. A nonempty `project-files` list requires at least
+one matching file at the project root. Any match in `exclude-project-files`
+rules the server out. `root-markers` guides per-file root lookup. These
+three lists take plain file names. `settings` answers the server's
+`workspace/configuration` requests.
+
+The TypeScript plugin sets `tool = "typescript"` with command `tsc` to
+request local or pinned compiler discovery. Only this tool and command
+pair is supported. A user-specified executable in Language Servers settings
+takes precedence over compiler discovery.
 
 ### Downloads: `[[capabilities.download]]`
 

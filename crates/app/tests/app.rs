@@ -271,26 +271,38 @@ async fn reopening_a_project_restores_its_tabs(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn rust_highlighting_does_not_require_a_language_server(cx: &mut TestAppContext) {
+async fn built_in_highlighting_does_not_require_language_server_plugins(cx: &mut TestAppContext) {
     let fixture = fixture();
     let builtin = intelicraft::builtin_servers();
-    assert!(builtin.iter().all(|server| server.id() != "rust-analyzer"));
+    assert!(builtin.is_empty());
+    let cases = [
+        ("main.rs", "rust"),
+        ("main.ts", "typescript"),
+        ("main.mts", "typescript"),
+        ("main.cts", "typescript"),
+        ("main.js", "javascript"),
+        ("main.jsx", "javascript"),
+        ("main.tsx", "tsx"),
+    ];
+    for (name, _) in &cases[1..] {
+        std::fs::write(fixture.root.join("src").join(name), "const answer = 42;").unwrap();
+    }
     start(cx, options(&fixture).with_language_servers(builtin));
     let (window, workspace) = open(cx, &fixture.root).await;
-    open_from_tree(cx, window, &fixture.root.join("src/main.rs"));
-    let tab = active_tab(cx, &workspace);
-    cx.read(|cx| {
-        let editor = tab.read(cx).editor().read(cx);
-        let languages = Intelicraft::language_servers(cx).unwrap();
-        let languages = languages.read(cx);
-        assert_eq!(editor.editor_state().read(cx).language_name(), "rust");
-        assert!(editor.language().unwrap().lsp_server_ids().is_empty());
-        assert!(languages.command_of("rust-analyzer").is_none());
-        assert!(languages.server_for(editor).is_none());
-        assert!(editor.language_service().is_none());
-        assert!(languages.command_of("typescript").is_some());
-        assert!(languages.command_of("deno").is_some());
-    });
+    for (name, grammar) in cases {
+        open_from_tree(cx, window, &fixture.root.join("src").join(name));
+        let tab = active_tab(cx, &workspace);
+        cx.read(|cx| {
+            let editor = tab.read(cx).editor().read(cx);
+            let languages = Intelicraft::language_servers(cx).unwrap();
+            let languages = languages.read(cx);
+            assert_eq!(editor.editor_state().read(cx).language_name(), grammar);
+            assert!(editor.language().unwrap().lsp_server_ids().is_empty());
+            assert!(languages.servers().is_empty());
+            assert!(languages.server_for(editor).is_none());
+            assert!(editor.language_service().is_none());
+        });
+    }
     win(cx, window, |window, cx| {
         assert!(window.notifications(cx).is_empty())
     });
