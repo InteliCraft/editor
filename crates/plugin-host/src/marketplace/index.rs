@@ -35,7 +35,7 @@ pub type MarketplaceProvenance = Provenance;
 const WEBSITE_PLUGINS_URL: &str = "https://intelicraft.dev/plugins";
 
 /// Where the marketplace index is published.
-pub const DEFAULT_INDEX_URL: &str = "https://intelicraft.github.io/plugins/index.json";
+pub const DEFAULT_INDEX_URL: &str = "https://plugins.intelicraft.dev/v1/index.json";
 
 /// Why an index could not be read.
 #[derive(Clone, Debug, PartialEq, Eq)]

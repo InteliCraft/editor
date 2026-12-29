@@ -73,7 +73,12 @@ fn the_index_is_fetched_parsed_and_cached_by_etag() {
     let second = client.fetch_index().unwrap();
     assert!(second.is_not_modified(), "the second fetch is a 304");
     assert_eq!(second.index(), first.index());
-    let requests = server.requests();
+    // An optional signature may be asked for too, now that keys are pinned.
+    let requests: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|(path, _)| !path.ends_with(".sig"))
+        .collect();
     assert_eq!(requests[0], ("/index.json".into(), None));
     assert_eq!(requests[1], ("/index.json".into(), Some("\"v1\"".into())));
 }
@@ -375,10 +380,13 @@ fn the_counted_download_url_is_followed_to_the_asset_and_hash_checked() {
         .download("hello", &version, plugins_dir.path())
         .unwrap();
     assert_eq!(staged.manifest().id(), "hello");
+    // With production keys pinned, an unsigned repository is still asked
+    // for an optional signature; only the downloads matter here.
     let paths: Vec<String> = server
         .requests()
         .into_iter()
         .map(|(path, _)| path)
+        .filter(|path| !path.ends_with(".sig"))
         .collect();
     assert_eq!(
         paths,

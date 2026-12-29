@@ -99,6 +99,8 @@ impl Harness {
             .with_state_file(tmp.path().join("plugin-state.toml"));
         let marketplace_config = MarketplaceConfig::new()
             .with_index_url(server.url("/index.json"))
+            // The fixture index is unsigned; signing is tested in plugin-host.
+            .with_trusted_keys([])
             .with_proxy(ProxySetting::Direct);
         let (manager, marketplace) = cx.update(|cx| {
             gpui_kit::init(cx);

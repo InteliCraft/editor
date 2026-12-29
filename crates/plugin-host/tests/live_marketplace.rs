@@ -1,5 +1,5 @@
 //! The real marketplace: installs the sample plugin from the published
-//! index (https://intelicraft.github.io/plugins/index.json) and its GitHub
+//! index (https://plugins.intelicraft.dev/v1/index.json, signed) and its GitHub
 //! release. Needs the network, so it is ignored by default:
 //!
 //!     cargo test -p plugin-host --test live_marketplace -- --ignored
@@ -32,6 +32,11 @@ fn the_sample_plugin_installs_from_the_published_index(cx: &mut TestAppContext) 
             .is_some_and(|index| index.plugins().iter().any(|p| p.id() == "hello-toolwindow"))
     });
     assert!(listed, "the index lists hello-toolwindow");
+    let verified = marketplace.read_with(cx, |marketplace, _| marketplace.is_index_verified());
+    assert!(
+        verified,
+        "the published index carries a signature from the pinned key"
+    );
 
     marketplace
         .update(cx, |marketplace, cx| {

@@ -202,6 +202,8 @@ async fn the_packed_lang_xml_plugin_highlights_an_xml_file(cx: &mut TestAppConte
         .with_marketplace(
             MarketplaceConfig::new()
                 .with_index_url(server.url("/index.json"))
+                // The fixture index is unsigned; signing is tested in plugin-host.
+                .with_trusted_keys([])
                 .with_proxy(ProxySetting::Direct),
         );
     let manager = start(cx, options);
@@ -335,6 +337,8 @@ async fn installing_from_the_marketplace_adds_the_plugin_to_the_window(cx: &mut 
         .with_marketplace(
             MarketplaceConfig::new()
                 .with_index_url(server.url("/index.json"))
+                // The fixture index is unsigned; signing is tested in plugin-host.
+                .with_trusted_keys([])
                 .with_proxy(ProxySetting::Direct),
         );
     let manager = start(cx, options);
