@@ -7,8 +7,10 @@ use std::sync::Arc;
 
 use editor::FileEditor;
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, WeakEntity,
+    AppContext as _, Context, Entity, EntityId, EventEmitter, SharedString, Subscription, Task,
+    WeakEntity,
 };
+use indexmap::IndexMap;
 use lang_lsp::{
     LanguageServer, LspManagerEvent, LspServerConfig, LspServerManager, ServerKey, ServerStatus,
     StartedServer,
@@ -30,8 +32,6 @@ pub fn builtin_servers() -> Vec<LspServerConfig> {
     // The Deno extension's defaults, as `deno lsp` expects them.
     let deno = json!({ "enable": true, "lint": true });
     vec![
-        LspServerConfig::new("rust-analyzer", "rust-analyzer")
-            .root_markers(["Cargo.toml", "rust-project.json"]),
         LspServerConfig::new(TYPESCRIPT_SERVER, "tsc")
             .args(["--lsp", "--stdio"])
             .root_markers(["package.json", "tsconfig.json", "jsconfig.json"]),
@@ -135,11 +135,24 @@ pub struct ServerOverride {
     pub path: Option<PathBuf>,
 }
 
-/// A server a plugin contributed for a language.
-struct PluginServer {
-    plugin_id: SharedString,
-    language_id: SharedString,
-    server_id: SharedString,
+/// Keep shadowed registrations so unloading an override restores its predecessor.
+struct Registration {
+    config: LspServerConfig,
+    origin: SharedString,
+    /// Only a plugin registration supplies a language association.
+    language: Option<SharedString>,
+}
+
+/// Remember loaded files even while no provider is installed. Dropping
+/// this entry cancels any in-flight executable lookup or service attachment.
+struct EditorBinding {
+    editor: WeakEntity<FileEditor>,
+    root: PathBuf,
+    server: Option<SharedString>,
+    // Resolution can redirect an editor to another server, e.g. Deno.
+    resolved: Option<SharedString>,
+    _attach: Option<Task<()>>,
+    _release: Subscription,
 }
 
 /// Owns the [`LspServerManager`] and connects file editors to the server of
@@ -151,11 +164,10 @@ struct PluginServer {
 /// UI thread.
 pub struct LanguageServers {
     manager: Entity<LspServerManager>,
-    plugin_servers: Vec<PluginServer>,
+    editors: HashMap<EntityId, EditorBinding>,
     reported: HashSet<SharedString>,
-    commands: HashMap<SharedString, PathBuf>,
-    /// Every configuration as registered, with who provided it.
-    configs: Vec<(LspServerConfig, SharedString)>,
+    /// Registration order determines priority. The last provider of each id wins.
+    configs: IndexMap<SharedString, Vec<Registration>>,
     /// Settings › Language Servers, by server id.
     overrides: HashMap<SharedString, ServerOverride>,
     /// Editors waiting for a tool to be installed, with their project root.
@@ -195,16 +207,29 @@ fn apply_server_edit(request: lang_lsp::ApplyEditRequest, cx: &mut gpui_kit::App
 impl LanguageServers {
     /// A set of servers started on demand from `configs`.
     pub fn new(configs: Vec<LspServerConfig>, cx: &mut Context<Self>) -> Self {
-        let commands = configs
-            .iter()
-            .map(|config| (config.id().clone(), config.command().to_path_buf()))
-            .collect();
+        Self::with_launcher(configs, Arc::new(launch), cx)
+    }
+
+    pub(crate) fn with_launcher(
+        configs: Vec<LspServerConfig>,
+        launcher: lang_lsp::ServerLauncher,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let registered = configs
             .iter()
-            .map(|config| (config.clone(), SharedString::from("Built-in")))
+            .map(|config| {
+                (
+                    config.id().clone(),
+                    vec![Registration {
+                        config: config.clone(),
+                        origin: "Built-in".into(),
+                        language: None,
+                    }],
+                )
+            })
             .collect();
         let manager = cx.new(|_| {
-            let mut manager = LspServerManager::with_launcher(Arc::new(launch));
+            let mut manager = LspServerManager::with_launcher(launcher);
             for config in configs {
                 manager.register_config(config);
             }
@@ -225,9 +250,8 @@ impl LanguageServers {
         );
         Self {
             manager,
-            plugin_servers: Vec::new(),
+            editors: HashMap::new(),
             reported: HashSet::new(),
-            commands,
             configs: registered,
             overrides: HashMap::new(),
             pending: Vec::new(),
@@ -249,34 +273,71 @@ impl LanguageServers {
         contribution: Option<(SharedString, SharedString)>,
         cx: &mut Context<Self>,
     ) {
-        let server_id = config.id().clone();
-        let origin = contribution.as_ref().map_or_else(
-            || SharedString::from("Plugin"),
-            |(plugin, _)| plugin.clone(),
-        );
+        let id = config.id().clone();
+        let (origin, language) = match contribution {
+            Some((plugin, language)) => (plugin, Some(language)),
+            None => ("Plugin".into(), None),
+        };
+        let providers = self.configs.entry(id.clone()).or_default();
+        providers.retain(|entry| {
+            entry.origin != origin || entry.language.is_some() != language.is_some()
+        });
+        providers.push(Registration {
+            config,
+            origin,
+            language,
+        });
+        self.refresh_servers(&[id], cx);
+    }
+
+    fn active(&self) -> impl Iterator<Item = &Registration> {
         self.configs
-            .retain(|(existing, _)| existing.id() != &server_id);
-        self.configs.push((config.clone(), origin));
-        let config = self.effective(config);
-        self.commands
-            .insert(server_id.clone(), config.command().to_path_buf());
-        // A replaced configuration gets a fresh chance to warn.
-        self.reported.remove(&server_id);
-        self.manager
-            .update(cx, |manager, _| manager.register_config(config));
-        cx.notify();
-        if let Some((plugin_id, language_id)) = contribution {
-            self.plugin_servers.retain(|server| {
-                !(server.plugin_id == plugin_id
-                    && server.language_id == language_id
-                    && server.server_id == server_id)
-            });
-            self.plugin_servers.push(PluginServer {
-                plugin_id,
-                language_id,
-                server_id,
+            .values()
+            .filter_map(|providers| providers.last())
+    }
+
+    fn config(&self, id: &str) -> Option<&LspServerConfig> {
+        Some(&self.configs.get(id)?.last()?.config)
+    }
+
+    /// Cancel obsolete attachments before stopping their servers. Only
+    /// editors whose chosen provider changed need to reconnect.
+    fn refresh_servers(&mut self, changed: &[SharedString], cx: &mut Context<Self>) {
+        let affected: Vec<_> = self
+            .editors
+            .values()
+            .filter_map(|binding| {
+                let editor = binding.editor.upgrade()?;
+                let next = self.server_for(editor.read(cx));
+                let replaced = binding
+                    .server
+                    .iter()
+                    .chain(&binding.resolved)
+                    .any(|id| changed.contains(id));
+                (replaced || next != binding.server).then(|| (editor, binding.root.clone()))
+            })
+            .collect();
+        for (editor, _) in &affected {
+            if let Some(binding) = self.editors.remove(&editor.entity_id())
+                && binding.server.is_some()
+            {
+                editor.update(cx, |editor, cx| editor.detach_language_service(cx));
+            }
+        }
+        for id in changed {
+            self.reported.remove(id);
+            let config = self.config(id).map(|config| self.effective(config.clone()));
+            self.manager.update(cx, |manager, cx| {
+                manager.unregister_config(id, cx);
+                if let Some(config) = config {
+                    manager.register_config(config);
+                }
             });
         }
+        for (editor, root) in affected {
+            self.attach(&editor, &root, cx);
+        }
+        cx.notify();
     }
 
     /// `config` with the executable Settings sets for it.
@@ -308,13 +369,10 @@ impl LanguageServers {
         self.overrides = overrides;
         self.reported.clear();
         let configs: Vec<LspServerConfig> = self
-            .configs
-            .iter()
-            .map(|(config, _)| self.effective(config.clone()))
+            .active()
+            .map(|entry| self.effective(entry.config.clone()))
             .collect();
         for config in configs {
-            self.commands
-                .insert(config.id().clone(), config.command().to_path_buf());
             self.manager
                 .update(cx, |manager, _| manager.register_config(config));
         }
@@ -323,7 +381,9 @@ impl LanguageServers {
 
     /// Every server, with who provided it ("Built-in" or the plugin id).
     pub fn servers(&self) -> Vec<(LspServerConfig, SharedString)> {
-        self.configs.clone()
+        self.active()
+            .map(|entry| (entry.config.clone(), entry.origin.clone()))
+            .collect()
     }
 
     /// Whether Settings lets the server `server_id` start.
@@ -336,14 +396,29 @@ impl LanguageServers {
 
     /// The command `server_id` starts with.
     pub fn command_of(&self, server_id: &str) -> Option<&Path> {
-        self.commands.get(server_id).map(PathBuf::as_path)
+        let config = self.config(server_id)?;
+        Some(
+            self.overrides
+                .get(server_id)
+                .and_then(|setting| setting.path.as_deref())
+                .unwrap_or_else(|| config.command()),
+        )
     }
 
-    /// Forgets the language associations `plugin_id` contributed. Running
-    /// servers keep running for the editors already attached.
-    pub fn remove_plugin(&mut self, plugin_id: &str) {
-        self.plugin_servers
-            .retain(|server| server.plugin_id.as_ref() != plugin_id);
+    /// Remove this plugin's registrations and retire its running servers.
+    pub fn remove_plugin(&mut self, plugin_id: &str, cx: &mut Context<Self>) {
+        let owns = |entry: &Registration| entry.language.is_some() && entry.origin == plugin_id;
+        let mut changed = Vec::new();
+        self.configs.retain(|id, providers| {
+            if providers.last().is_some_and(owns) {
+                changed.push(id.clone());
+            }
+            providers.retain(|entry| !owns(entry));
+            !providers.is_empty()
+        });
+        if !changed.is_empty() {
+            self.refresh_servers(&changed, cx);
+        }
     }
 
     /// The id of the server that serves `editor`'s language, if any is
@@ -354,14 +429,13 @@ impl LanguageServers {
         language
             .lsp_server_ids()
             .iter()
-            .chain(
-                self.plugin_servers
-                    .iter()
-                    .filter(|server| server.language_id.as_ref() == language_id)
-                    .map(|server| &server.server_id),
-            )
-            .find(|id| self.commands.contains_key(*id))
+            .find(|id| self.config(id).is_some())
             .cloned()
+            .or_else(|| {
+                self.active()
+                    .find(|entry| entry.language.as_deref() == Some(language_id))
+                    .map(|entry| entry.config.id().clone())
+            })
     }
 
     /// Connects `editor` to the server of its language for the project at
@@ -369,17 +443,38 @@ impl LanguageServers {
     /// without a server. A server that cannot be used is reported once as
     /// [`LanguageServersEvent::Unavailable`].
     pub fn attach(&mut self, editor: &Entity<FileEditor>, root: &Path, cx: &mut Context<Self>) {
-        let Some(server_id) = self.server_for(editor.read(cx)) else {
-            return;
-        };
-        if !self.is_enabled(&server_id) {
-            return;
-        }
-        let Some(command) = self.commands.get(&server_id).cloned() else {
-            return;
-        };
-        let editor = editor.downgrade();
-        let root = root.to_path_buf();
+        let id = editor.entity_id();
+        let server = self.server_for(editor.read(cx));
+        let task = server.as_ref().filter(|id| self.is_enabled(id)).map(|id| {
+            self.start_attachment(editor.downgrade(), root.to_path_buf(), id.clone(), cx)
+        });
+        let release = cx.observe_release(editor, move |this, _, _| {
+            this.editors.remove(&id);
+        });
+        self.editors.insert(
+            id,
+            EditorBinding {
+                editor: editor.downgrade(),
+                root: root.to_path_buf(),
+                server,
+                resolved: None,
+                _attach: task,
+                _release: release,
+            },
+        );
+    }
+
+    fn start_attachment(
+        &self,
+        editor: WeakEntity<FileEditor>,
+        root: PathBuf,
+        server_id: SharedString,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let command = self
+            .command_of(&server_id)
+            .expect("configured server")
+            .to_path_buf();
         cx.spawn(async move |this, cx| {
             let lookup_root = root.clone();
             let resolution = cx
@@ -407,9 +502,13 @@ impl LanguageServers {
                     return;
                 }
             };
-            let Ok(start) = this.update(cx, |this, cx| {
-                this.manager
-                    .update(cx, |manager, cx| manager.ensure_server(key.clone(), cx))
+            let Ok(Some(start)) = this.update(cx, |this, cx| {
+                let binding = this.editors.get_mut(&editor.entity_id())?;
+                binding.resolved = Some(key.server_id().clone());
+                Some(
+                    this.manager
+                        .update(cx, |manager, cx| manager.ensure_server(key.clone(), cx)),
+                )
             }) else {
                 return;
             };
@@ -421,7 +520,6 @@ impl LanguageServers {
                 }
             }
         })
-        .detach();
     }
 
     fn report_missing(&mut self, key: &ServerKey, cx: &mut Context<Self>) {
@@ -582,6 +680,37 @@ pub fn executable_exists(command: &Path, root: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui_kit::test]
+    fn unloading_only_retires_the_owning_provider(cx: &mut gpui_kit::TestAppContext) {
+        let languages = cx.new(|cx| LanguageServers::new(builtin_servers(), cx));
+        languages.update(cx, |languages, cx| {
+            for plugin in ["first", "second"] {
+                languages.register_server(
+                    LspServerConfig::new(TYPESCRIPT_SERVER, plugin),
+                    Some((plugin.into(), "typescript".into())),
+                    cx,
+                );
+            }
+            languages.remove_plugin("first", cx);
+            assert_eq!(
+                languages.command_of(TYPESCRIPT_SERVER),
+                Some(Path::new("second"))
+            );
+            languages.remove_plugin("second", cx);
+            assert_eq!(
+                languages.command_of(TYPESCRIPT_SERVER),
+                Some(Path::new("tsc"))
+            );
+            assert_eq!(languages.servers().len(), 2);
+            let restored = languages
+                .manager()
+                .read(cx)
+                .config(TYPESCRIPT_SERVER)
+                .unwrap();
+            assert_eq!(restored.command(), Path::new("tsc"));
+        });
+    }
 
     #[test]
     fn finds_executables_on_path_and_by_path() {

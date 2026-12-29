@@ -271,13 +271,43 @@ async fn reopening_a_project_restores_its_tabs(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn rust_highlighting_does_not_require_a_language_server(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let builtin = intelicraft::builtin_servers();
+    assert!(builtin.iter().all(|server| server.id() != "rust-analyzer"));
+    start(cx, options(&fixture).with_language_servers(builtin));
+    let (window, workspace) = open(cx, &fixture.root).await;
+    open_from_tree(cx, window, &fixture.root.join("src/main.rs"));
+    let tab = active_tab(cx, &workspace);
+    cx.read(|cx| {
+        let editor = tab.read(cx).editor().read(cx);
+        let languages = Intelicraft::language_servers(cx).unwrap();
+        let languages = languages.read(cx);
+        assert_eq!(editor.editor_state().read(cx).language_name(), "rust");
+        assert!(editor.language().unwrap().lsp_server_ids().is_empty());
+        assert!(languages.command_of("rust-analyzer").is_none());
+        assert!(languages.server_for(editor).is_none());
+        assert!(editor.language_service().is_none());
+        assert!(languages.command_of("typescript").is_some());
+        assert!(languages.command_of("deno").is_some());
+    });
+    win(cx, window, |window, cx| {
+        assert!(window.notifications(cx).is_empty())
+    });
+}
+
+#[gpui_kit::test]
 async fn a_missing_language_server_shows_one_warning(cx: &mut TestAppContext) {
     let fixture = fixture();
-    let servers = vec![LspServerConfig::new(
-        "rust-analyzer",
-        "intelicraft-no-such-language-server",
-    )];
-    start(cx, options(&fixture).with_language_servers(servers));
+    start(cx, options(&fixture).with_language_servers(vec![]));
+    let languages = cx.read(|cx| Intelicraft::language_servers(cx).unwrap());
+    languages.update(cx, |languages, cx| {
+        languages.register_server(
+            LspServerConfig::new("rust-analyzer", "intelicraft-no-such-language-server"),
+            Some(("lang-rust".into(), "rust".into())),
+            cx,
+        );
+    });
     let (window, workspace) = open(cx, &fixture.root).await;
 
     open_from_tree(cx, window, &fixture.root.join("src/main.rs"));

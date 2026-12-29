@@ -189,6 +189,35 @@ impl LspServerManager {
         self.configs.insert(config.id().clone(), config);
     }
 
+    /// Retire all instances of a configuration, including pending starts.
+    /// Remove the slots immediately so a reloaded plugin gets fresh services.
+    pub fn unregister_config(&mut self, server_id: &str, cx: &mut Context<Self>) {
+        self.configs.remove(server_id);
+        let keys: Vec<_> = self
+            .servers
+            .keys()
+            .filter(|key| key.server_id() == server_id)
+            .cloned()
+            .collect();
+        for key in keys {
+            let shutdown = self.stop_server(&key, cx);
+            let slot = self.servers.remove(&key).expect("key came from servers");
+            cx.emit(LspManagerEvent::ProgressChanged(key));
+            // Cancel the event pump, but keep the transport alive to deliver
+            // shutdown and exit. Dropping stuck I/O kills the child process.
+            if let Some(io) = slot._io {
+                cx.background_spawn(async move {
+                    shutdown.await;
+                    smol::future::or(io, async {
+                        smol::Timer::after(std::time::Duration::from_secs(2)).await;
+                    })
+                    .await;
+                })
+                .detach();
+            }
+        }
+    }
+
     pub fn config(&self, server_id: &str) -> Option<&LspServerConfig> {
         self.configs.get(server_id)
     }

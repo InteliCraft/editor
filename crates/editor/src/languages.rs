@@ -18,8 +18,7 @@ pub fn builtin_languages() -> Vec<LanguageConfig> {
             .extensions(["rs"])
             .line_comment("//")
             .block_comment("/*", "*/")
-            .grammar("rust")
-            .lsp_servers(["rust-analyzer"]),
+            .grammar("rust"),
         LanguageConfig::new("toml", "TOML")
             .extensions(["toml"])
             .file_names(["Cargo.lock", "Pipfile", "poetry.lock"])

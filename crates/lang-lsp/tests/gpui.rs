@@ -398,3 +398,36 @@ async fn edit_events_older_than_the_synced_text_are_not_sent(cx: &mut TestAppCon
     // The stale events send nothing after the synced text.
     assert_eq!(attachment.version(), synced);
 }
+
+#[gpui_kit::test]
+async fn unregister_stops_every_root_and_cancels_pending_starts(cx: &mut TestAppContext) {
+    let manager = cx.new(|_| {
+        let mut manager = LspServerManager::with_launcher(Arc::new(launch_in_memory));
+        manager.register_config(fake_config());
+        manager.register_config(LspServerConfig::new("other", "unused"));
+        manager
+    });
+    let mut servers = Vec::new();
+    for root in ["/one", "/two"] {
+        let key = ServerKey::new("fake", root);
+        let service = manager
+            .update(cx, |m, cx| m.ensure_server(key, cx))
+            .await
+            .unwrap();
+        servers.push(service.server());
+    }
+    let pending = manager.update(cx, |manager, cx| {
+        let pending = manager.ensure_server(ServerKey::new("fake", "/three"), cx);
+        manager.unregister_config("fake", cx);
+        pending
+    });
+    assert!(pending.await.is_err());
+    cx.run_until_parked();
+    assert!(servers.iter().all(|server| !server.is_running()));
+    manager.read_with(cx, |manager, _| {
+        assert!(manager.config("fake").is_none());
+        assert!(manager.config("other").is_some());
+        assert_eq!(manager.servers().count(), 0);
+        assert!(manager.progress().is_empty());
+    });
+}

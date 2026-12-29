@@ -86,6 +86,11 @@ pub(super) struct InplaceRename {
 }
 
 impl InplaceRename {
+    pub(super) fn clear_decorations(&self, cx: &mut App) {
+        self.highlights.set(Vec::new(), cx);
+        self.frame.set(Vec::new(), cx);
+    }
+
     /// The name as typed so far.
     fn name(&self, text: &str) -> String {
         let range = &self.ranges[0];
@@ -649,8 +654,7 @@ impl FileEditor {
         let Some(rename) = self.insight.rename.take() else {
             return;
         };
-        rename.highlights.set(Vec::new(), cx);
-        rename.frame.set(Vec::new(), cx);
+        rename.clear_decorations(cx);
         let completion = rename.completion;
         self.state.update(cx, |state, _| {
             if state.lsp().completion_provider.is_none() {

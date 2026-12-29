@@ -57,10 +57,7 @@ impl Plugins {
             }));
         let language_host = AppLanguageHost {
             languages: languages.map(Entity::downgrade),
-            grammars: Rc::default(),
-            pending_grammars: Rc::default(),
-            declared: Rc::default(),
-            owners: Rc::default(),
+            ..Default::default()
         };
         manager.update(cx, |manager, _| {
             manager.set_editor_host(Rc::new(editor_host));
@@ -172,6 +169,7 @@ fn announce_updates(marketplace: &Entity<Marketplace>, cx: &mut App) {
 
 /// Feeds the language contributions of plugins to the language registry,
 /// the language servers and the editor's highlighter.
+#[derive(Default)]
 struct AppLanguageHost {
     languages: Option<WeakEntity<LanguageServers>>,
     /// The WebAssembly grammars each plugin registered, by plugin id.
@@ -570,7 +568,7 @@ impl LanguageHost for AppLanguageHost {
             refresh_open_editors(cx);
         }
         if let Some(languages) = self.languages.as_ref().and_then(WeakEntity::upgrade) {
-            languages.update(cx, |languages, _| languages.remove_plugin(plugin_id));
+            languages.update(cx, |languages, cx| languages.remove_plugin(plugin_id, cx));
         }
     }
 }
@@ -633,4 +631,131 @@ fn ensure_language(language_id: &SharedString, globs: &[SharedString], cx: &mut 
             .file_names(globs.iter().cloned())
             .grammar(language_id.clone()),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::TestAppContext;
+    use lang_lsp::{
+        LanguageServer, ServerKey, StartedServer,
+        rpc::pipe::pipe,
+        testing::{FakeServerExit, run_fake_server},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[gpui_kit::test]
+    fn rust_plugin_reconnects_an_open_file_and_shuts_down_cleanly(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            ij_theme::init(cx);
+            editor::init(cx);
+        });
+        let exits = Arc::new(AtomicUsize::new(0));
+        let clean = exits.clone();
+        let languages = cx.new(|cx| {
+            LanguageServers::with_launcher(
+                crate::builtin_servers(),
+                Arc::new(move |config, root| {
+                    let (client_tx, server_rx) = pipe();
+                    let (server_tx, client_rx) = pipe();
+                    let started =
+                        LanguageServer::from_transport(config.clone(), root, client_rx, client_tx);
+                    let (server, io, events) = started.into_parts();
+                    let clean = clean.clone();
+                    Ok(StartedServer::new(
+                        server,
+                        Box::pin(async move {
+                            let (_, result) =
+                                futures::future::join(io, run_fake_server(server_rx, server_tx))
+                                    .await;
+                            if result.unwrap() == FakeServerExit::Clean {
+                                clean.fetch_add(1, Ordering::SeqCst);
+                            }
+                        }),
+                        events,
+                    ))
+                }),
+                cx,
+            )
+        });
+        let host = AppLanguageHost {
+            languages: Some(languages.downgrade()),
+            ..Default::default()
+        };
+        // Use an existing path to pass executable discovery. The launcher
+        // above serves all requests over memory pipes.
+        let config = plugin_host::LspServerConfig::new(
+            "lang-rust",
+            "rust-analyzer",
+            "rust",
+            std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .to_string(),
+        );
+        let root = std::env::temp_dir();
+        let key = ServerKey::new("rust-analyzer", &root);
+        let window = cx.add_empty_window();
+        let editor = window.update(|window, cx| {
+            cx.new(|cx| {
+                editor::FileEditor::from_text(Some(root.join("main.rs")), "// TODO", window, cx)
+            })
+        });
+        languages.update(cx, |languages, cx| languages.attach(&editor, &root, cx));
+        // Disable before the asynchronous lookup can finish.
+        cx.update(|cx| {
+            host.lsp_server_registered(&config, cx);
+            host.contributions_removed("lang-rust", cx);
+        });
+        cx.run_until_parked();
+        for count in 1..=2 {
+            cx.update(|cx| host.lsp_server_registered(&config, cx));
+            cx.run_until_parked();
+            let server = cx.read(|cx| {
+                let editor = editor.read(cx);
+                let state = editor.editor_state().read(cx);
+                assert!(editor.language_service().is_some());
+                assert!(state.lsp().completion_provider.is_some());
+                assert_eq!(state.diagnostics().unwrap().len(), 1);
+                languages
+                    .read(cx)
+                    .manager()
+                    .read(cx)
+                    .service(&key)
+                    .unwrap()
+                    .server()
+            });
+            cx.update(|cx| host.contributions_removed("lang-rust", cx));
+            cx.run_until_parked();
+            assert!(!server.is_running());
+            assert_eq!(exits.load(Ordering::SeqCst), count);
+            cx.read(|cx| {
+                let languages = languages.read(cx);
+                assert!(languages.command_of("rust-analyzer").is_none());
+                assert!(
+                    languages
+                        .servers()
+                        .iter()
+                        .all(|(_, origin)| origin != "lang-rust")
+                );
+                let manager = languages.manager().read(cx);
+                assert!(manager.config("rust-analyzer").is_none());
+                assert!(manager.status(&key).is_none());
+                let editor = editor.read(cx);
+                assert!(languages.server_for(editor).is_none());
+                assert!(editor.language_service().is_none());
+                let state = editor.editor_state().read(cx);
+                assert!(state.lsp().completion_provider.is_none());
+                assert!(state.lsp().code_action_providers.is_empty());
+                assert!(state.lsp().show_document.is_some());
+                assert!(state.diagnostics().unwrap().is_empty());
+                assert_eq!(state.language_name(), "rust");
+                assert_eq!(state.text().to_string(), "// TODO");
+            });
+        }
+    }
 }

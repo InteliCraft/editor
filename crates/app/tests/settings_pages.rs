@@ -126,19 +126,27 @@ async fn editor_commit_and_debugger_settings_reach_their_features(cx: &mut TestA
     });
 }
 
-#[gpui_kit::test]
-async fn a_disabled_language_server_is_not_started(cx: &mut TestAppContext) {
-    let fixture = fixture();
-    let servers = vec![LspServerConfig::new(
-        "rust-analyzer",
-        "intelicraft-no-such-language-server",
-    )];
+fn start_with_rust_plugin(cx: &mut TestAppContext, fixture: &Fixture) {
     start(
         cx,
         AppOptions::in_memory()
             .with_storage(Storage::Dir(fixture.state.clone()))
-            .with_language_servers(servers),
+            .with_language_servers(vec![]),
     );
+    let languages = cx.read(|cx| Intelicraft::language_servers(cx).unwrap());
+    languages.update(cx, |languages, cx| {
+        languages.register_server(
+            LspServerConfig::new("rust-analyzer", "intelicraft-no-such-language-server"),
+            Some(("lang-rust".into(), "rust".into())),
+            cx,
+        );
+    });
+}
+
+#[gpui_kit::test]
+async fn a_disabled_language_server_is_not_started(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    start_with_rust_plugin(cx, &fixture);
     apply(cx, |settings| {
         settings
             .language_servers
@@ -187,16 +195,7 @@ async fn a_disabled_language_server_is_not_started(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn a_no_popup_group_shows_no_balloon(cx: &mut TestAppContext) {
     let fixture = fixture();
-    let servers = vec![LspServerConfig::new(
-        "rust-analyzer",
-        "intelicraft-no-such-language-server",
-    )];
-    start(
-        cx,
-        AppOptions::in_memory()
-            .with_storage(Storage::Dir(fixture.state.clone()))
-            .with_language_servers(servers),
-    );
+    start_with_rust_plugin(cx, &fixture);
     let groups = cx.read(workspace::notification_groups);
     assert!(
         groups

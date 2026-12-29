@@ -177,13 +177,14 @@ async fn file_color_rules_are_added_and_colored(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn language_servers_can_be_disabled_and_pointed_elsewhere(cx: &mut TestAppContext) {
     setup(cx, None);
+    let (window, dialog) = open(cx, SettingsPage::LanguageServers).await;
     cx.update(|cx| {
         settings::set_language_server_catalog(
             vec![
                 settings::LanguageServerInfo {
                     id: "rust-analyzer".into(),
                     command: "rust-analyzer".into(),
-                    origin: "Built-in".into(),
+                    origin: "lang-rust".into(),
                 },
                 settings::LanguageServerInfo {
                     id: "zls".into(),
@@ -194,7 +195,7 @@ async fn language_servers_can_be_disabled_and_pointed_elsewhere(cx: &mut TestApp
             cx,
         )
     });
-    let (window, dialog) = open(cx, SettingsPage::LanguageServers).await;
+    cx.run_until_parked();
     click(cx, window, &settings::server_enabled_id("zls"));
     type_into(
         cx,
@@ -208,6 +209,16 @@ async fn language_servers_can_be_disabled_and_pointed_elsewhere(cx: &mut TestApp
     assert!(!servers.server("zls").enabled);
     assert_eq!(servers.server("rust-analyzer").path, "/opt/ra");
     assert!(servers.server("rust-analyzer").enabled);
+    cx.update(|cx| settings::set_language_server_catalog(Vec::new(), cx));
+    cx.run_until_parked();
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(settings::server_enabled_id("rust-analyzer"))
+                .is_none()
+        );
+    });
 }
 
 #[gpui_kit::test]

@@ -280,6 +280,15 @@ impl SettingsDialog {
         }
         this.watch_plugin_settings(window, cx);
         this.create_page_controls(window, cx);
+        // A plugin can finish activation or be disabled while Settings is open.
+        this._subscriptions
+            .push(cx.observe_global_in::<crate::language_servers::Catalog>(
+                window,
+                |this, window, cx| {
+                    this.create_language_server_inputs(window, cx);
+                    cx.notify();
+                },
+            ));
         this
     }
 

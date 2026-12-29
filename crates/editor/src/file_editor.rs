@@ -279,7 +279,7 @@ impl FileEditor {
     /// Retarget this view without reloading edits or resetting its undo history.
     pub fn follow_rename(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self._load = None;
-        self.lsp = None;
+        self.detach_language_service(cx);
         self.path = Some(path.clone());
         self.refresh_language(cx);
         self.sync_options(window, cx);
@@ -1110,6 +1110,44 @@ impl FileEditor {
         }
     }
 
+    /// Disconnect a retired service without changing the document, grammar,
+    /// or the host's document navigation callback.
+    pub fn detach_language_service(&mut self, cx: &mut Context<Self>) {
+        let Some(attachment) = self.lsp.take() else {
+            return;
+        };
+        let id = attachment.service().id();
+        drop(attachment);
+        self._intentions_probe = Task::ready(());
+        self.probed_caret = None;
+        self.bulb = None;
+        if let Some(rename) = &self.insight.rename {
+            rename.clear_decorations(cx);
+        }
+        self.insight = Default::default();
+        self.clear_usage_highlights_on_edit(cx);
+        self.state.update(cx, |state, cx| {
+            state.dismiss_lsp_overlays(cx);
+            state.clear_diagnostic_popover(cx);
+            if let Some(set) = state.diagnostics_mut() {
+                set.clear();
+            }
+            // Replacing the engine's LSP state also drops its asynchronous
+            // requests and cached semantic tokens and inlay hints.
+            let lsp = state.lsp_mut();
+            let previous = std::mem::take(lsp);
+            lsp.set_completion_highlighter(previous.completion_highlighter().clone());
+            lsp.show_document = previous.show_document;
+            lsp.document_color_provider = previous.document_color_provider;
+            lsp.completion_menu = previous.completion_menu;
+            lsp.code_action_providers = previous.code_action_providers;
+            lsp.code_action_providers
+                .retain(|provider| provider.id() != id);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
     /// Connects a language service (an LSP server, a plugin): completion,
     /// hover, definitions, code actions, semantic tokens, inlay hints and
     /// diagnostics, through `lang_lsp`'s editor bridge. Replaces an earlier
@@ -1130,7 +1168,7 @@ impl FileEditor {
             .id()
             .clone();
         let document = DocumentId::from_path(path)?;
-        self.lsp = None;
+        self.detach_language_service(cx);
         for view in self.other_views(cx) {
             let shared = view.update(cx, |peer, cx| {
                 let attachment = peer.lsp.as_ref()?;

@@ -24,7 +24,7 @@ pub struct LanguageServerInfo {
 }
 
 #[derive(Default)]
-struct Catalog(Vec<LanguageServerInfo>);
+pub(crate) struct Catalog(Vec<LanguageServerInfo>);
 
 impl Global for Catalog {}
 
@@ -56,28 +56,32 @@ impl SettingsDialog {
         cx: &mut Context<Self>,
     ) {
         for server in catalog(cx) {
-            let current = self.pending.language_servers.server(&server.id);
-            let id = server.id.clone();
-            self.text_input(
-                server_path_input_id(&server.id),
-                &current.path,
-                window,
-                cx,
-                move |settings, text| {
-                    let entry = settings
-                        .language_servers
-                        .servers
-                        .entry(id.clone())
-                        .or_default();
-                    entry.path = text.trim().to_owned();
-                    if *entry == Default::default() {
-                        settings.language_servers.servers.remove(&id);
-                    }
-                },
-            );
-            if let Some(input) = self.input(&server_path_input_id(&server.id)) {
-                let command = server.command.clone();
-                input.update(cx, |input, cx| input.set_placeholder(command, window, cx));
+            let input_id = server_path_input_id(&server.id);
+            if self.input(&input_id).is_none() {
+                let current = self.pending.language_servers.server(&server.id);
+                let id = server.id.clone();
+                self.text_input(
+                    input_id.clone(),
+                    &current.path,
+                    window,
+                    cx,
+                    move |settings, text| {
+                        let entry = settings
+                            .language_servers
+                            .servers
+                            .entry(id.clone())
+                            .or_default();
+                        entry.path = text.trim().to_owned();
+                        if *entry == Default::default() {
+                            settings.language_servers.servers.remove(&id);
+                        }
+                    },
+                );
+            }
+            if let Some(input) = self.input(&input_id) {
+                input.update(cx, |input, cx| {
+                    input.set_placeholder(server.command, window, cx)
+                });
             }
         }
     }

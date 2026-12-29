@@ -17,8 +17,12 @@ its manifest; it loads without Wasmtime.
 Discovery and activation are scheduled right after startup, so the first
 window is built before any plugin loads. Each plugin then compiles and runs
 on its own thread. Tool windows, status bar widgets and notifications appear
-in every project window; language servers a plugin registers are started for
-files of their language.
+in every project window. A plugin’s language servers attach to matching
+files, including those already open. Disabling or uninstalling the plugin
+disconnects those editors and stops its servers across all projects.
+
+Rust syntax highlighting is built in. Enable the Rust plugin (`lang-rust`)
+to use rust-analyzer for completions, diagnostics and navigation.
 
 ## Managing plugins
 

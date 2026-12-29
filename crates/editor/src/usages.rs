@@ -404,6 +404,7 @@ impl FileEditor {
     /// Edits move the text under the highlights: drop them, as IntelliJ's
     /// highlighters do once the identifier changes.
     pub(crate) fn clear_usage_highlights_on_edit(&mut self, cx: &mut Context<Self>) {
+        self.usages.request = Task::ready(());
         if self.usages.caret.is_empty() && self.usages.persistent.is_empty() {
             return;
         }
