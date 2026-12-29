@@ -545,6 +545,7 @@ mod tests {
     use super::*;
     use crate::{
         manifest::DownloadRule,
+        rules::DownloadRuleMatch as _,
         testing::{FixtureServer, Route, sha256_hex, zip_bytes},
     };
 

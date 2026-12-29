@@ -241,7 +241,7 @@ impl RequestedCapabilities {
         process_grew || download_grew || self.editor > previous.editor || fs_grew
     }
 
-    pub(crate) fn from_parts(
+    pub fn from_parts(
         fs: Vec<FsRequest>,
         editor: EditorAccess,
         process: Vec<ProcessRule>,
@@ -537,7 +537,7 @@ pub struct FsRequest {
 }
 
 impl FsRequest {
-    pub(crate) fn new(root: FsRootKind, access: FsAccess) -> Self {
+    pub fn new(root: FsRootKind, access: FsAccess) -> Self {
         Self { root, access }
     }
 
@@ -553,7 +553,7 @@ impl FsRequest {
 }
 
 /// A directory tree a plugin can be granted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FsRootKind {
     /// The open project's root directory.
@@ -566,7 +566,7 @@ pub enum FsRootKind {
 }
 
 /// Access level on a directory root.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FsAccess {
     /// Read and list.
@@ -576,7 +576,9 @@ pub enum FsAccess {
 }
 
 /// Access level on open documents.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum EditorAccess {
     /// No access.

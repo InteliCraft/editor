@@ -7344,6 +7344,7 @@ dependencies = [
  "indexmap",
  "log",
  "plugin-host",
+ "plugin-manifest",
  "plugin-pack",
  "semver",
  "serde",
@@ -7359,6 +7360,17 @@ dependencies = [
  "wasmtime-wasi",
  "wasmtime-wasi-io",
  "zip",
+]
+
+[[package]]
+name = "plugin-manifest"
+version = "0.1.0"
+dependencies = [
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]

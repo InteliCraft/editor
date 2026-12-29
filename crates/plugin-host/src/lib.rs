@@ -56,15 +56,16 @@
 //! ```
 
 mod downloads;
+// The manifest model lives in `plugin-manifest`, shared with the marketplace
+// server; `crate::manifest` and `crate::schema` keep naming it here.
+use plugin_manifest::{manifest, schema};
 mod hosts;
 mod manager;
-mod manifest;
 pub mod marketplace;
 mod model;
 mod package;
 mod rules;
 mod runtime;
-mod schema;
 mod settings;
 mod state;
 #[cfg(feature = "test-support")]

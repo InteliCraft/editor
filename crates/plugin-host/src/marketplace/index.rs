@@ -1,21 +1,28 @@
-//! `index.json`, schema 1: the plugins the marketplace offers.
+//! `index.json`: the plugins the marketplace offers.
 //!
-//! The format is documented in the registry repository,
-//! `InteliCraft/plugins/docs/index-format.md`. Unknown fields are ignored;
-//! a newer `schema` is refused with [`IndexError::UnsupportedSchema`].
+//! The wire format is [`plugin_manifest::index`], shared with the
+//! marketplace server and documented in `docs/marketplace-api.md`. Schema 1
+//! (the GitHub Pages index) and schema 2 (the server) both read; unknown
+//! fields are ignored and a newer `schema` is refused with
+//! [`IndexError::UnsupportedSchema`].
 
 use std::cmp::Reverse;
 
+use plugin_manifest::index::{
+    Grammar, IndexDocument, IndexPlugin, IndexVersion, Provenance, Rating,
+};
 use semver::Version;
 use serde::Deserialize;
 
 use crate::manifest::{
-    DownloadRule, EditorAccess, FsAccess, FsRequest, FsRootKind, ProcessRule,
-    RequestedCapabilities, is_api_supported,
+    DownloadRule, FsRequest, ProcessRule, RequestedCapabilities, is_api_supported,
 };
 
-/// The index schema this client reads.
-pub const INDEX_SCHEMA: u32 = 1;
+/// The newest index schema this client reads.
+pub use plugin_manifest::index::INDEX_SCHEMA;
+
+/// A grammar built into a release, as the index lists it.
+pub type MarketplaceGrammar = Grammar;
 
 /// Where the marketplace index is published.
 pub const DEFAULT_INDEX_URL: &str = "https://intelicraft.github.io/plugins/index.json";
@@ -63,7 +70,7 @@ impl MarketplaceIndex {
         if schema.schema > INDEX_SCHEMA {
             return Err(IndexError::UnsupportedSchema(schema.schema));
         }
-        let raw: RawIndex =
+        let raw: IndexDocument =
             serde_json::from_str(text).map_err(|error| IndexError::Malformed(error.to_string()))?;
         Ok(Self {
             generated: raw.generated,
@@ -114,6 +121,7 @@ pub struct MarketplacePlugin {
     verified: bool,
     stars: u64,
     downloads: u64,
+    rating: Option<Rating>,
     updated: Option<String>,
     readme: Option<String>,
     icon: Option<String>,
@@ -121,7 +129,7 @@ pub struct MarketplacePlugin {
 }
 
 impl MarketplacePlugin {
-    fn from_raw(raw: RawPlugin) -> Self {
+    fn from_raw(raw: IndexPlugin) -> Self {
         let mut versions: Vec<MarketplaceVersion> = raw
             .versions
             .into_iter()
@@ -137,7 +145,8 @@ impl MarketplacePlugin {
             tags: raw.tags,
             verified: raw.verified,
             stars: raw.stars,
-            downloads: raw.downloads,
+            downloads: raw.installs,
+            rating: raw.rating,
             updated: raw.updated,
             readme: raw.readme,
             icon: raw.icon,
@@ -200,6 +209,11 @@ impl MarketplacePlugin {
         self.downloads
     }
 
+    /// The users' rating; `None` from an index without ratings.
+    pub fn rating(&self) -> Option<Rating> {
+        self.rating
+    }
+
     /// When the newest stable version was published (RFC 3339).
     pub fn updated(&self) -> Option<&str> {
         self.updated.as_deref()
@@ -248,58 +262,20 @@ pub struct MarketplaceVersion {
     version: Version,
     api: String,
     url: String,
+    download_url: Option<String>,
     sha256: String,
     size: u64,
+    installs: u64,
     published: Option<String>,
     prerelease: bool,
     capabilities: RequestedCapabilities,
     grammars: Vec<MarketplaceGrammar>,
     attested: bool,
-}
-
-/// A tree-sitter grammar built into a release: where its source is and
-/// under which licence, as the package's `grammars/<name>.toml` records.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct MarketplaceGrammar {
-    name: String,
-    repository: String,
-    rev: String,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default)]
-    license: Option<String>,
-}
-
-impl MarketplaceGrammar {
-    /// The grammar's name, as in `[grammars.<name>]`.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// The git repository of its source.
-    pub fn repository(&self) -> &str {
-        &self.repository
-    }
-
-    /// The commit it was built from.
-    pub fn rev(&self) -> &str {
-        &self.rev
-    }
-
-    /// The subdirectory of the repository holding the grammar.
-    pub fn path(&self) -> Option<&str> {
-        self.path.as_deref()
-    }
-
-    /// The licence of its source, an SPDX expression; `None` when the
-    /// package was not packed by the publish action or `plugin-pack`.
-    pub fn license(&self) -> Option<&str> {
-        self.license.as_deref()
-    }
+    provenance: Option<Provenance>,
 }
 
 impl MarketplaceVersion {
-    fn from_raw(raw: RawVersion) -> Option<Self> {
+    fn from_raw(raw: IndexVersion) -> Option<Self> {
         let version = Version::parse(&raw.version).ok()?;
         let capabilities = RequestedCapabilities::from_parts(
             raw.capabilities
@@ -328,13 +304,16 @@ impl MarketplaceVersion {
             version,
             api: raw.api,
             url: raw.url,
+            download_url: raw.download_url,
             sha256: raw.sha256.to_ascii_lowercase(),
             size: raw.size,
+            installs: raw.installs,
             published: raw.published,
             prerelease: raw.prerelease,
             capabilities,
             grammars: raw.grammars,
             attested: raw.attested,
+            provenance: raw.provenance,
         })
     }
 
@@ -391,6 +370,22 @@ impl MarketplaceVersion {
     /// Whether the asset has a build provenance attestation.
     pub fn is_attested(&self) -> bool {
         self.attested
+    }
+
+    /// Where to fetch the asset so the install is counted (schema 2); the
+    /// SHA-256 is checked all the same.
+    pub fn download_url(&self) -> Option<&str> {
+        self.download_url.as_deref()
+    }
+
+    /// Installs of this version (schema 2).
+    pub fn installs(&self) -> u64 {
+        self.installs
+    }
+
+    /// The CI run that built and published it (schema 2).
+    pub fn provenance(&self) -> Option<&Provenance> {
+        self.provenance.as_ref()
     }
 }
 
@@ -504,103 +499,6 @@ impl SearchQuery {
     }
 }
 
-#[derive(Deserialize)]
-struct RawIndex {
-    #[serde(default)]
-    generated: Option<String>,
-    #[serde(default)]
-    plugins: Vec<RawPlugin>,
-}
-
-#[derive(Deserialize)]
-struct RawPlugin {
-    id: String,
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    description: Option<String>,
-    repo: String,
-    #[serde(default)]
-    homepage: Option<String>,
-    #[serde(default)]
-    tags: Vec<String>,
-    #[serde(default)]
-    verified: bool,
-    #[serde(default)]
-    stars: u64,
-    #[serde(default)]
-    downloads: u64,
-    #[serde(default)]
-    updated: Option<String>,
-    #[serde(default)]
-    readme: Option<String>,
-    #[serde(default)]
-    icon: Option<String>,
-    #[serde(default)]
-    versions: Vec<RawVersion>,
-}
-
-#[derive(Deserialize)]
-struct RawVersion {
-    version: String,
-    api: String,
-    url: String,
-    sha256: String,
-    size: u64,
-    #[serde(default)]
-    published: Option<String>,
-    #[serde(default)]
-    prerelease: bool,
-    #[serde(default)]
-    capabilities: RawCapabilities,
-    #[serde(default)]
-    grammars: Vec<MarketplaceGrammar>,
-    #[serde(default)]
-    attested: bool,
-}
-
-#[derive(Default, Deserialize)]
-struct RawCapabilities {
-    #[serde(default)]
-    editor: EditorAccess,
-    #[serde(default)]
-    process: bool,
-    #[serde(default)]
-    process_rules: Option<Vec<RawProcessRule>>,
-    #[serde(default)]
-    download: Vec<RawDownloadRule>,
-    #[serde(default)]
-    fs: Vec<RawFsRequest>,
-}
-
-#[derive(Deserialize)]
-struct RawProcessRule {
-    command: String,
-    #[serde(default = "any_args")]
-    args: Vec<String>,
-}
-
-fn any_args() -> Vec<String> {
-    vec!["**".to_owned()]
-}
-
-#[derive(Deserialize)]
-struct RawDownloadRule {
-    host: String,
-    #[serde(default = "any_path")]
-    path: String,
-}
-
-fn any_path() -> String {
-    "/**".to_owned()
-}
-
-#[derive(Deserialize)]
-struct RawFsRequest {
-    root: FsRootKind,
-    access: FsAccess,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -690,9 +588,38 @@ mod tests {
     #[test]
     fn refuses_newer_schemas() {
         assert_eq!(
-            MarketplaceIndex::parse(r#"{"schema": 2, "plugins": "anything"}"#),
-            Err(IndexError::UnsupportedSchema(2))
+            MarketplaceIndex::parse(r#"{"schema": 3, "plugins": "anything"}"#),
+            Err(IndexError::UnsupportedSchema(3))
         );
+    }
+
+    #[test]
+    fn reads_schema_2_ratings_installs_and_provenance() {
+        let index = MarketplaceIndex::parse(
+            r#"{"schema": 2, "plugins": [{"id": "a", "repo": "o/a", "installs": 4,
+                "rating": {"average": 4.5, "count": 2}, "versions": [
+                {"version": "1.0.0", "api": "0.3", "url": "https://github.com/o/a/1.zip",
+                 "download_url": "https://plugins.intelicraft.dev/v1/download/a/1.0.0",
+                 "sha256": "AB", "size": 1, "installs": 4, "attested": true,
+                 "provenance": {"repo": "o/a", "workflow": "o/a/.github/workflows/r.yml@refs/tags/v1.0.0",
+                                "commit": "0123", "run_url": "https://github.com/o/a/actions/runs/1"}}]}]}"#,
+        )
+        .unwrap();
+        let plugin = index.plugin("a").unwrap();
+        assert_eq!(plugin.downloads(), 4);
+        let rating = plugin.rating().unwrap();
+        assert_eq!((rating.average, rating.count), (4.5, 2));
+        let version = &plugin.versions()[0];
+        assert_eq!(
+            version.download_url(),
+            Some("https://plugins.intelicraft.dev/v1/download/a/1.0.0")
+        );
+        assert_eq!(version.installs(), 4);
+        assert_eq!(version.provenance().unwrap().commit, "0123");
+        // Schema 1 has none of it.
+        let old = MarketplaceIndex::parse(INDEX).unwrap();
+        assert_eq!(old.plugin("a").unwrap().rating(), None);
+        assert_eq!(old.plugin("a").unwrap().versions()[0].download_url(), None);
     }
 
     #[test]

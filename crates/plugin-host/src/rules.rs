@@ -165,51 +165,61 @@ pub(crate) fn expand_data(command: &str, data_dir: Option<&Path>) -> Option<Path
     Some(data_dir?.join(relative))
 }
 
-impl ProcessRule {
+/// Matching for [`ProcessRule`], which `plugin-manifest` defines without
+/// the host's path handling.
+pub(crate) trait ProcessRuleMatch {
     /// Whether the rule lets the plugin run `command` with `args`.
     /// `command` is what the plugin asked for, with `$data/` already
     /// expanded: a plain name is matched by name (it is looked up on `PATH`
     /// when run, never by its resolved path), anything else as a path.
-    pub fn matches(&self, command: &str, args: &[String], data_dir: Option<&Path>) -> bool {
-        self.matches_command(command, data_dir) && self.matches_args(args)
-    }
+    fn matches(&self, command: &str, args: &[String], data_dir: Option<&Path>) -> bool;
+}
 
-    fn matches_command(&self, command: &str, data_dir: Option<&Path>) -> bool {
-        let rule = self.command();
-        if rule == "*" {
-            return true;
-        }
-        if let Some(pattern) = rule.strip_prefix(DATA_PREFIX) {
-            return data_dir
-                .and_then(|data_dir| data_relative(Path::new(command), data_dir))
-                .is_some_and(|relative| glob_matches(pattern, &relative, Some('/')));
-        }
-        if rule.starts_with('/') {
-            return normalized_absolute(Path::new(command))
-                .is_some_and(|path| path == Path::new(rule));
-        }
-        rule == command
-    }
-
-    fn matches_args(&self, args: &[String]) -> bool {
-        let patterns = self.args();
-        let (fixed, rest_allowed) = match patterns.split_last() {
-            Some((last, fixed)) if last == "**" => (fixed, true),
-            _ => (patterns, false),
-        };
-        if args.len() < fixed.len() || (!rest_allowed && args.len() != fixed.len()) {
-            return false;
-        }
-        fixed
-            .iter()
-            .zip(args)
-            .all(|(pattern, arg)| glob_matches(pattern, arg, None))
+impl ProcessRuleMatch for ProcessRule {
+    fn matches(&self, command: &str, args: &[String], data_dir: Option<&Path>) -> bool {
+        matches_command(self, command, data_dir) && matches_args(self, args)
     }
 }
 
-impl DownloadRule {
+fn matches_command(rule: &ProcessRule, command: &str, data_dir: Option<&Path>) -> bool {
+    let rule = rule.command();
+    if rule == "*" {
+        return true;
+    }
+    if let Some(pattern) = rule.strip_prefix(DATA_PREFIX) {
+        return data_dir
+            .and_then(|data_dir| data_relative(Path::new(command), data_dir))
+            .is_some_and(|relative| glob_matches(pattern, &relative, Some('/')));
+    }
+    if rule.starts_with('/') {
+        return normalized_absolute(Path::new(command)).is_some_and(|path| path == Path::new(rule));
+    }
+    rule == command
+}
+
+fn matches_args(rule: &ProcessRule, args: &[String]) -> bool {
+    let patterns = rule.args();
+    let (fixed, rest_allowed) = match patterns.split_last() {
+        Some((last, fixed)) if last == "**" => (fixed, true),
+        _ => (patterns, false),
+    };
+    if args.len() < fixed.len() || (!rest_allowed && args.len() != fixed.len()) {
+        return false;
+    }
+    fixed
+        .iter()
+        .zip(args)
+        .all(|(pattern, arg)| glob_matches(pattern, arg, None))
+}
+
+/// Matching for [`DownloadRule`].
+pub(crate) trait DownloadRuleMatch {
     /// Whether the rule covers `https://<host><path>`.
-    pub fn matches(&self, host: &str, path: &str) -> bool {
+    fn matches(&self, host: &str, path: &str) -> bool;
+}
+
+impl DownloadRuleMatch for DownloadRule {
+    fn matches(&self, host: &str, path: &str) -> bool {
         let path = if path.is_empty() { "/" } else { path };
         self.host().eq_ignore_ascii_case(host) && glob_matches(self.path(), path, Some('/'))
     }

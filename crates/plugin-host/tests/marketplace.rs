@@ -79,11 +79,11 @@ fn the_index_is_fetched_parsed_and_cached_by_etag() {
 #[test]
 fn a_newer_schema_is_refused() {
     let server = FixtureServer::start();
-    server.serve("/index.json", r#"{"schema": 2, "plugins": {}}"#, None);
+    server.serve("/index.json", r#"{"schema": 3, "plugins": {}}"#, None);
     let error = client(&server, None).fetch_index().unwrap_err();
     assert_eq!(
         error,
-        MarketplaceError::Index(IndexError::UnsupportedSchema(2))
+        MarketplaceError::Index(IndexError::UnsupportedSchema(3))
     );
     assert!(error.to_string().contains("update Intelicraft"), "{error}");
 }
