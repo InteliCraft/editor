@@ -63,7 +63,7 @@ pub struct IndexPlugin {
     /// The README, markdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub readme: Option<String>,
-    /// A URL of the icon (SVG).
+    /// The icon: the text of the package's `icon.svg`, not a URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     #[serde(default)]
