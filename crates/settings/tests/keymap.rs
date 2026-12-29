@@ -632,7 +632,7 @@ async fn the_plus_button_sets_keys_the_field_cannot_record(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-async fn the_edit_menu_lists_what_intellij_lists(cx: &mut TestAppContext) {
+async fn the_edit_menu_lists_supported_shortcut_edits(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     setup(cx, dir.path());
     let (handle, panel) = open_settings(cx).await;
@@ -645,15 +645,7 @@ async fn the_edit_menu_lists_what_intellij_lists(cx: &mut TestAppContext) {
         let menu = ij_ui::open_context_menu_entity(window, cx).expect("the edit menu");
         menu.read(cx).item_texts()
     });
-    assert_eq!(
-        items,
-        [
-            "Add Keyboard Shortcut",
-            "Add Mouse Shortcut",
-            "Add Abbreviation",
-            "Remove Ctrl+Shift+N"
-        ]
-    );
+    assert_eq!(items, ["Add Keyboard Shortcut", "Remove Ctrl+Shift+N"]);
 }
 
 #[gpui_kit::test]

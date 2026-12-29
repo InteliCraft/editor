@@ -44,8 +44,9 @@ pub use debug::{BreakpointState, ExecutionPoint, InlineValue};
 pub use document::{LineSeparator, TextDocument};
 pub use file_editor::{
     FILE_EDITOR_CONTEXT, FileEditor, FileEditorEvent, LoadState, RefactoringPreviewHost,
-    SaveActions, ScrollType, TextEdit, duplicate, file_editor_actions, join_lines,
-    set_save_actions, toggle_block_comment, toggle_line_comment,
+    SaveActions, ScrollType, TextEdit, duplicate, file_editor_actions, init_templates, join_lines,
+    recently_changed, set_history_directory, set_save_actions, toggle_block_comment,
+    toggle_line_comment,
 };
 pub use find_settings::{FindSettings, TOGGLE_SCROLL_TO_RESULTS};
 pub use goto_line::{GOTO_LINE_TITLE, open_goto_line, parse_coordinates};

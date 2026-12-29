@@ -85,7 +85,7 @@ impl FileEditor {
         self.state.focus_handle(cx).focus(window, cx);
     }
 
-    fn step_match(&mut self, previous: bool, cx: &mut Context<Self>) {
+    pub(super) fn step_match(&mut self, previous: bool, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
             if previous {
                 state.previous_search_match(cx);

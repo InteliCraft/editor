@@ -33,6 +33,18 @@ use crate::style::EditorMetrics;
 pub(super) const ACTIONS: &[&str] = &[
     "RenameElement",
     "Refactorings.QuickListPopupAction",
+    "IntroduceVariable",
+    "IntroduceConstant",
+    "IntroduceParameter",
+    "ExtractMethod",
+    "Inline",
+    "Move",
+    "CopyElement",
+    "SafeDelete",
+    "ChangeSignature",
+    "OverrideMethods",
+    "ImplementMethods",
+    "Generate",
     "ReformatCode",
     "ShowReformatFileDialog",
     "OptimizeImports",
@@ -123,7 +135,7 @@ impl FileEditor {
     }
 
     /// Shows `text` in an error hint at the caret.
-    pub(super) fn show_error_hint(
+    pub(crate) fn show_error_hint(
         &mut self,
         text: impl Into<SharedString>,
         cx: &mut Context<Self>,
@@ -146,13 +158,12 @@ impl FileEditor {
         self.insight.hint = None;
         match id {
             "RenameElement" => self.rename_element(window, cx),
-            "Refactorings.QuickListPopupAction" => self.show_refactor_this(window, cx),
             "ReformatCode" => self.reformat_code(window, cx),
             "ShowReformatFileDialog" => self.show_reformat_file_dialog(window, cx),
             "OptimizeImports" => self.optimize_imports(window, cx),
             "ParameterInfo" => self.show_parameter_info(None, window, cx),
             "QuickImplementations" => self.show_quick_definition(window, cx),
-            _ => {}
+            _ => self.show_refactor_this(id, window, cx),
         }
         cx.notify();
     }

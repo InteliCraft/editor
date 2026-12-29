@@ -297,8 +297,9 @@ async fn hello_toolwindow_round_trips_through_the_workspace(cx: &mut TestAppCont
     cx.run_until_parked();
     h.update(cx, |window, cx| {
         window.render_frame(cx);
+        assert!(window.try_find_by_label("IDE Scripting Console").is_none());
         let builtin = window
-            .find_by_label("IDE Scripting Console")
+            .find_by_label("Save File as Template…")
             .bounds()
             .origin
             .y;

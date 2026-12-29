@@ -269,23 +269,12 @@ async fn appearance_options_apply_and_survive_reopening(cx: &mut TestAppContext)
         ("settings-project-colors", ProjectColors),
         ("settings-full-path", FullPath),
         ("settings-menu-icons", MenuIcons),
+        ("settings-main-menu", MainMenuBar),
+        ("settings-keep-popups", KeepPopups),
         ("settings-tool-window-background", ToolWindowBackground),
         ("settings-indent-guides", IndentGuides),
         ("settings-smaller-indents", SmallerIndents),
     ];
-    win(cx, window, |window, cx| {
-        window.render_frame(cx);
-        for id in [
-            "settings-keep-popups",
-            "settings-alt-dnd",
-            "settings-smooth-scrolling",
-            "settings-mnemonics-controls",
-            "settings-mnemonics-menu",
-            "settings-background-image",
-        ] {
-            assert_eq!(window.find(id).disabled(), Some(true), "{id}");
-        }
-    });
     let original = cx.read(|cx| *cx.ij_tokens());
     let defaults = AppearanceOptions::default();
     for (id, option) in options {
@@ -368,4 +357,141 @@ async fn settings_search_finds_controls_and_hides_unrelated_pages(cx: &mut TestA
     cx.read(|cx| assert_eq!(dialog.read(cx).page(), SettingsPage::EditorFont));
     click(cx, window, "settings-forward");
     cx.read(|cx| assert_eq!(dialog.read(cx).page(), SettingsPage::Keymap));
+}
+
+#[gpui_kit::test]
+async fn system_themes_and_scheme_defaults_are_reversible(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    setup(cx, Some(path.clone()));
+    let (window, dialog) = open(cx, SettingsPage::Appearance).await;
+    click(cx, window, "settings-sync-with-os");
+    dialog.update(cx, |dialog, cx| {
+        let names = ij_theme::editor_scheme_names(cx);
+        dialog.choose(
+            "settings-color-scheme",
+            names.iter().position(|name| name == "Darcula").unwrap(),
+            cx,
+        );
+    });
+    apply(cx, window);
+    let stored = SettingsStore::load(Some(path));
+    let appearance = &stored.settings().appearance;
+    assert!(appearance.sync_with_os);
+    assert_eq!(
+        appearance.preferred_theme(gpui_kit::WindowAppearance::Dark),
+        "Islands Dark"
+    );
+    assert_eq!(
+        appearance.preferred_theme(gpui_kit::WindowAppearance::VibrantLight),
+        "Islands Light"
+    );
+    cx.read(|cx| {
+        assert_eq!(
+            cx.ij_theme().id(),
+            appearance.preferred_theme(cx.window_appearance())
+        );
+        assert_eq!(cx.ij_theme().scheme().name(), "Darcula");
+    });
+    click(cx, window, "settings-sync-with-os");
+    dialog.update(cx, |dialog, cx| {
+        let default_index = ij_theme::editor_scheme_names(cx).len();
+        dialog.choose("settings-color-scheme", default_index, cx);
+    });
+    apply(cx, window);
+    assert!(saved(cx).color_scheme.scheme.is_empty());
+    cx.read(|cx| assert_eq!(cx.ij_theme().id(), appearance.theme));
+}
+
+#[gpui_kit::test]
+async fn accessibility_menus_updates_and_build_tools_apply_real_preferences(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    setup(cx, Some(path.clone()));
+    let (window, dialog) = open(cx, SettingsPage::Accessibility).await;
+    click(cx, window, "settings-caret-blinking");
+    dialog.update(cx, |dialog, cx| {
+        dialog.select_page(SettingsPage::MenusToolbars, cx)
+    });
+    click(cx, window, "settings-navigation-bar");
+    dialog.update(cx, |dialog, cx| {
+        dialog.select_page(SettingsPage::Updates, cx)
+    });
+    click(cx, window, "settings-advanced-plugin-updates");
+    dialog.update(cx, |dialog, cx| {
+        dialog.select_page(SettingsPage::BuildTools, cx)
+    });
+    for id in [
+        "settings-cargo-workspace",
+        "settings-cargo-release",
+        "settings-cargo-offline",
+    ] {
+        click(cx, window, id);
+    }
+    apply(cx, window);
+    let store = SettingsStore::load(Some(path));
+    let settings = store.settings();
+    assert!(!settings.editor_general.caret_blinking);
+    assert!(
+        !settings
+            .appearance
+            .options
+            .enabled(ij_ui::AppearanceOption::NavigationBar)
+    );
+    assert!(!settings.advanced.plugin_update_checks);
+    let build = settings.build_tools;
+    assert!(build.workspace && build.release && build.offline);
+}
+
+#[gpui_kit::test]
+async fn trusted_locations_are_opt_in_and_pending_until_apply(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    setup(cx, Some(path.clone()));
+    let (window, _) = open(cx, SettingsPage::TrustedLocations).await;
+    click(cx, window, "settings-restrict-local-compilers");
+    click(cx, window, "settings-trust-directory");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories && options.multiple && !options.files);
+        Some(vec![dir.path().to_owned(), dir.path().to_owned()])
+    });
+    cx.run_until_parked();
+    assert!(!saved(cx).restrict_local_compilers);
+    assert!(saved(cx).trusted_locations.is_empty());
+    apply(cx, window);
+    let canonical = dir.path().canonicalize().unwrap();
+    let store = SettingsStore::load(Some(path.clone()));
+    assert!(store.settings().restrict_local_compilers);
+    assert_eq!(
+        store.settings().trusted_locations,
+        std::slice::from_ref(&canonical)
+    );
+    click(
+        cx,
+        window,
+        &format!("settings-remove-trust:{}", canonical.display()),
+    );
+    apply(cx, window);
+    assert!(
+        SettingsStore::load(Some(path))
+            .settings()
+            .trusted_locations
+            .is_empty()
+    );
+}
+
+#[gpui_kit::test]
+async fn table_preview_settings_are_applied(cx: &mut TestAppContext) {
+    setup(cx, None);
+    let (window, dialog) = open(cx, SettingsPage::DataEditor).await;
+    click(cx, window, "table-row-numbers");
+    click(cx, window, "table-show-nulls");
+    dialog.update(cx, |dialog, cx| dialog.choose("table-preview-limit", 0, cx));
+    apply(cx, window);
+    let table = saved(cx).data_editor;
+    assert!(!table.row_numbers);
+    assert!(!table.show_nulls);
+    assert_eq!(table.row_limit, 25);
 }

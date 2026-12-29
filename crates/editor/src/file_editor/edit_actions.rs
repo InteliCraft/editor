@@ -22,6 +22,17 @@ pub(super) const ACTIONS: &[&str] = &[
     "$Paste",
     "$Delete",
     "$SelectAll",
+    "EditorCloneCaretAbove",
+    "EditorCloneCaretBelow",
+    "SelectNextOccurrence",
+    "SelectAllOccurrences",
+    "UnselectPreviousOccurrence",
+    "FindNext",
+    "FindPrevious",
+    "FindWordAtCaret",
+    "FindPrevWordAtCaret",
+    "MoveStatementUp",
+    "MoveStatementDown",
     "Find",
     "Replace",
     "EditorDuplicate",
@@ -241,6 +252,97 @@ pub fn join_lines(text: &str, selection: Range<usize>) -> Option<TextEdit> {
     })
 }
 
+/// Keep the newest match active, including when a search wraps.
+fn occurrences(
+    text: &str,
+    mut selected: Vec<(Range<usize>, bool)>,
+    range: Range<usize>,
+    id: &str,
+) -> Vec<(Range<usize>, bool)> {
+    let empty = selected[0].0.is_empty();
+    if id == "UnselectPreviousOccurrence" {
+        if selected.len() == 1 {
+            return vec![(range.end..range.end, false)];
+        }
+        selected.remove(0);
+        let previous = selected
+            .iter()
+            .rposition(|(r, _)| r.start < range.start)
+            .unwrap_or(selected.len() - 1);
+        selected.rotate_left(previous);
+        return selected;
+    }
+    if empty && id == "SelectNextOccurrence" {
+        return vec![(range, false)];
+    }
+    let needle = &text[range.clone()];
+    let matches = text
+        .match_indices(needle)
+        .map(|(start, _)| start..start + needle.len());
+    if id == "SelectAllOccurrences" {
+        return std::iter::once((range.clone(), false))
+            .chain(
+                matches
+                    .filter(|r| r.end <= range.start || r.start >= range.end)
+                    .map(|r| (r, false)),
+            )
+            .collect();
+    }
+    let add = id == "SelectNextOccurrence";
+    let mut available = matches.filter(|r| {
+        !add || selected
+            .iter()
+            .all(|(s, _)| s.end <= r.start || s.start >= r.end)
+    });
+    let found = if matches!(id, "FindPrevious" | "FindPrevWordAtCaret") {
+        available
+            .clone()
+            .take_while(|r| r.end <= range.start)
+            .last()
+            .or_else(|| available.last())
+    } else {
+        available
+            .clone()
+            .find(|r| r.start >= range.end)
+            .or_else(|| available.next())
+    };
+    if let Some(next) = found {
+        if !add {
+            selected.clear();
+        }
+        selected.insert(0, (next, false));
+    }
+    selected
+}
+
+fn move_lines(text: &str, selection: Range<usize>, up: bool) -> Option<TextEdit> {
+    let span = line_span(text, &selection);
+    let lines = &text[span.clone()];
+    let (range, replacement, shift) = if up {
+        let end = span.start.checked_sub(1)?;
+        let start = text[..end].rfind('\n').map_or(0, |i| i + 1);
+        (
+            start..span.end,
+            format!("{lines}\n{}", &text[start..end]),
+            -((span.start - start) as isize),
+        )
+    } else {
+        let start = span.end + 1;
+        let after = text.get(start..)?.split('\n').next()?;
+        (
+            span.start..start + after.len(),
+            format!("{after}\n{lines}"),
+            (after.len() + 1) as isize,
+        )
+    };
+    Some(TextEdit {
+        range,
+        text: replacement,
+        selection: selection.start.saturating_add_signed(shift)
+            ..selection.end.saturating_add_signed(shift).min(text.len()),
+    })
+}
+
 impl FileEditor {
     /// Runs one of [`ACTIONS`].
     pub(super) fn run_edit_action(
@@ -257,6 +359,8 @@ impl FileEditor {
             "$Paste" => Some(Box::new(engine::Paste)),
             "$Delete" => Some(Box::new(engine::Delete)),
             "$SelectAll" => Some(Box::new(engine::SelectAll)),
+            "EditorCloneCaretAbove" => Some(Box::new(engine::AddCursorAbove)),
+            "EditorCloneCaretBelow" => Some(Box::new(engine::AddCursorBelow)),
             "Find" => Some(Box::new(engine::Search)),
             "Replace" => Some(Box::new(engine::Replace)),
             _ => None,
@@ -269,12 +373,44 @@ impl FileEditor {
             window.dispatch_action(action, cx);
             return;
         }
+        match id {
+            "FindNext" | "FindPrevious" if self.find_bar.is_some() => {
+                self.step_match(id == "FindPrevious", cx);
+                return;
+            }
+            "SelectNextOccurrence"
+            | "SelectAllOccurrences"
+            | "UnselectPreviousOccurrence"
+            | "FindNext"
+            | "FindPrevious"
+            | "FindWordAtCaret"
+            | "FindPrevWordAtCaret" => {
+                self.state.update(cx, |state, cx| {
+                    let selections = state.selections();
+                    let primary = &selections[0].0;
+                    let range = if primary.is_empty() {
+                        super::insight::word_at(state.text(), state.cursor())
+                    } else {
+                        Some(primary.clone())
+                    };
+                    if let Some(range) = range {
+                        let next = occurrences(&state.text().to_string(), selections, range, id);
+                        state.set_selections(next, cx);
+                    }
+                });
+                return;
+            }
+            _ => {}
+        }
         let (text, selection) = {
             let state = self.state.read(cx);
             (state.text().to_string(), state.selected_range())
         };
         let language = self.language.as_ref();
         let edit = match id {
+            "MoveStatementUp" | "MoveStatementDown" => {
+                move_lines(&text, selection, id == "MoveStatementUp")
+            }
             "EditorDuplicate" => Some(duplicate(&text, selection)),
             "EditorJoinLines" => join_lines(&text, selection),
             "CommentByLineComment" => language

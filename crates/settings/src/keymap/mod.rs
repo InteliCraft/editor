@@ -9,8 +9,7 @@
 //!   shortcuts as key caps on the right; search by text and Find Actions by
 //!   Shortcut.
 //! - Editing an action (right-click, Enter or a double click): Add Keyboard
-//!   Shortcut, Add Mouse Shortcut and Add Abbreviation (both disabled:
-//!   Intelicraft has neither yet), Remove <shortcut>, Remove All Shortcuts,
+//!   Shortcut, Remove <shortcut>, Remove All Shortcuts,
 //!   Reset Shortcuts.
 //! - The page follows the plugins: an action or a keymap a plugin brings or
 //!   takes while Settings is open shows at once ([`KeymapPanel::reload`]).
@@ -1101,11 +1100,6 @@ impl KeymapPanel {
                     .ok();
                 },
             ));
-            // Mouse shortcuts and abbreviations cannot be added yet: the
-            // items are there, as in IntelliJ, and disabled.
-            menu = menu
-                .item(ij_ui::MenuItem::new("Add Mouse Shortcut").disabled(true))
-                .item(ij_ui::MenuItem::new("Add Abbreviation").disabled(true));
             if !shortcuts.is_empty() || can_reset {
                 menu = menu.separator();
             }

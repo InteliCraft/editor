@@ -36,6 +36,7 @@ mod tests_view;
 mod view;
 
 use actions::{ActionRegistry, ActionSpec};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, Context, Global, Window, point};
 use ij_theme::{ActiveIjTheme as _, ij_px};
 
@@ -67,6 +68,31 @@ pub use services::{SERVICES_TOOL_WINDOW, ServiceGroup, ServiceRun, ServicesView,
 pub use tests_view::{TestNodeId, TestResultsEvent, TestResultsView, TestSelection, TestTree};
 pub use view::RunToolWindow;
 
+/// Build Tools settings, shared by Build and Rebuild. Only this fixed
+/// vocabulary is used to assemble Cargo arguments.
+#[derive(Default)]
+struct BuildFlags(Vec<&'static str>);
+
+impl Global for BuildFlags {}
+
+/// Update Cargo build defaults for all current and future projects.
+pub fn set_build_options(release: bool, workspace: bool, offline: bool, cx: &mut App) {
+    let flags = [
+        (release, "--release"),
+        (workspace, "--workspace"),
+        (offline, "--offline"),
+    ]
+    .into_iter()
+    .filter_map(|(on, flag)| on.then_some(flag))
+    .collect();
+    cx.set_global(BuildFlags(flags));
+}
+
+fn build_flags(cx: &App) -> &[&'static str] {
+    cx.try_global::<BuildFlags>()
+        .map_or(&[], |flags| flags.0.as_slice())
+}
+
 /// Marks that [`init`] ran.
 struct Initialized;
 
@@ -89,6 +115,9 @@ pub fn init(cx: &mut App) {
         ("Stop", "Stop"),
         ("Rerun", "Rerun"),
         ("ChooseRunConfiguration", "Run…"),
+        ("ChooseDebugConfiguration", "Debug…"),
+        ("CompileDirty", "Build Project"),
+        ("CompileProject", "Rebuild Project"),
         ("editRunConfigurations", "Edit Configurations…"),
     ] {
         if registry.spec(id).is_none() {
@@ -136,16 +165,82 @@ pub fn init(cx: &mut App) {
             controller.choose_configuration(position, window, cx)
         })
     });
+    registry.on_run("ChooseDebugConfiguration", |window, cx| {
+        with_controller(window, cx, |controller, window, cx| {
+            controller.choose_debug_configuration(window, cx);
+        });
+    });
+    registry.on_run("CompileProject", rebuild_project);
     // Build | Build Project: `cargo build` in a Run tab.
     registry.on_run("CompileDirty", |window, cx| {
         with_controller(window, cx, |controller, window, cx| {
-            controller.build_project(window, cx);
+            if controller.build_project(window, cx).is_none() {
+                unavailable_build(window, cx);
+            }
         })
     });
     registry.on_run("editRunConfigurations", |window, cx| {
         if let Some(controller) = RunController::for_window(window, cx) {
             open_edit_configurations(controller, None, window, cx);
         }
+    });
+}
+
+fn unavailable_build(window: &mut Window, cx: &mut App) {
+    window.open_alert_dialog(cx, |alert, _, _| {
+        alert.title("Build Project")
+            .description("No Cargo project or build configuration was found. Add a configuration named build in Run → Edit Configurations.")
+            .ok_text("Close").on_ok(|_, _, _| true)
+    });
+}
+
+/// Confirm removal of build outputs before scheduling the clean build.
+/// The configuration is fixed and receives no project-controlled shell text.
+fn rebuild_project(window: &mut Window, cx: &mut App) {
+    let Some(controller) = RunController::for_window(window, cx) else {
+        return;
+    };
+    let runs = controller.read(cx);
+    let (config, description) = if runs.root().join("Cargo.toml").is_file() {
+        let flags = build_flags(cx);
+        let build = format!("cargo build {}", flags.join(" "));
+        let clean = if flags.contains(&"--offline") {
+            "cargo clean --offline"
+        } else {
+            "cargo clean"
+        };
+        let mut shell = ShellSettings::new(format!("{clean} && {build}"));
+        if cfg!(windows) {
+            shell.interpreter = "powershell.exe".into();
+            shell.script =
+                format!("{clean}; if ($LASTEXITCODE -eq 0) {{ {build} }}; exit $LASTEXITCODE");
+        }
+        (
+            RunConfiguration::shell("Rebuild Project", shell),
+            "Run cargo clean and cargo build? This removes the Cargo workspace’s build artifacts before rebuilding.",
+        )
+    } else if let Some(config) = runs.configurations().get("rebuild") {
+        (config.clone(), "Run this project’s rebuild configuration?")
+    } else {
+        window.open_alert_dialog(cx, |alert, _, _| {
+            alert.title("Rebuild Project")
+                .description("No Cargo project or rebuild configuration was found. Add a configuration named rebuild in Run → Edit Configurations.")
+                .ok_text("Close").on_ok(|_, _, _| true)
+        });
+        return;
+    };
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let controller = controller.clone();
+        let config = config.clone();
+        alert
+            .title("Rebuild Project?")
+            .description(description)
+            .show_cancel(true)
+            .ok_text("Rebuild")
+            .on_ok(move |_, window, cx| {
+                controller.update(cx, |runs, cx| runs.run(config.clone(), window, cx));
+                true
+            })
     });
 }
 

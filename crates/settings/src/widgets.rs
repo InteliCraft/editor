@@ -1,5 +1,5 @@
 //! The IntelliJ controls the Settings pages are built from: push buttons,
-//! check boxes, read-only combo boxes, comments and group titles, painted
+//! check boxes, comments and group titles, painted
 //! with the Darcula/Islands look (`DarculaButtonUI`, `DarculaCheckBoxUI`,
 //! `DarculaComboBoxUI`, `TitledSeparator`).
 
@@ -11,12 +11,9 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, IntoElement, SharedString, Window,
     div,
 };
-use ij_assets::{IconSize, IjIcon, icons};
+use ij_assets::icons;
 use ij_theme::tokens::UI_FONT_SIZE;
 use ij_theme::{ActiveIjTheme as _, IjColor, ij_px, ij_px_f, ij_radius};
-
-/// How strongly a disabled icon is drawn; IntelliJ paints a grayed copy.
-pub(crate) const DISABLED_OPACITY: f32 = 0.5;
 
 pub(crate) type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type ToggleHandler = Box<dyn Fn(&bool, &mut Window, &mut App)>;
@@ -416,123 +413,6 @@ pub(crate) fn indented_rows(cx: &App) -> gpui_kit::Div {
         .flex_col()
         .pl(ij_px(tokens.check_box_indent(), cx))
         .gap(ij_px(tokens.row_gap(), cx))
-}
-
-/// A non-editable combo box (`DarculaComboBoxUI`) showing `value` and an
-/// optional dim `hint`, with the arrow at the end.
-#[derive(IntoElement)]
-pub(crate) struct ComboField {
-    id: ElementId,
-    value: SharedString,
-    hint: Option<SharedString>,
-    width: gpui_kit::Pixels,
-    editable: bool,
-    disabled: bool,
-    on_click: Option<ClickHandler>,
-}
-
-impl ComboField {
-    pub(crate) fn new(
-        id: impl Into<ElementId>,
-        value: impl Into<SharedString>,
-        width: gpui_kit::Pixels,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            value: value.into(),
-            hint: None,
-            width,
-            editable: false,
-            disabled: false,
-            on_click: None,
-        }
-    }
-
-    /// Draws the arrow in its own button, as an editable combo box does.
-    pub(crate) fn editable(mut self, editable: bool) -> Self {
-        self.editable = editable;
-        self
-    }
-
-    pub(crate) fn hint(mut self, hint: impl Into<SharedString>) -> Self {
-        self.hint = Some(hint.into());
-        self
-    }
-
-    pub(crate) fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-}
-
-impl RenderOnce for ComboField {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let tokens = *cx.ij_tokens().settings();
-        let component = *cx.ij_tokens().component();
-        let text = *cx.ij_tokens().text();
-        let margin = component.text_field_margin();
-        let disabled = self.disabled;
-        let editable = self.editable;
-        let on_click = self.on_click;
-        let border = if disabled {
-            component.disabled_border_color()
-        } else {
-            component.border_color()
-        };
-        BaseButton::new(self.id)
-            .accessibility_label(self.value.clone())
-            .disabled(disabled)
-            .flex()
-            .flex_row()
-            .flex_none()
-            .items_center()
-            .w(self.width)
-            .h(ij_px(tokens.combo_height(), cx))
-            .pl(ij_px(margin.left, cx))
-            .when(!editable, |this| this.pr(ij_px(margin.right, cx)))
-            .rounded(ij_radius(component.arc() * 2, cx))
-            .border(ij_px_f(1., cx))
-            .border_color(border)
-            .when(!disabled, |this| this.bg(tokens.combo_background()))
-            .text_color(if disabled {
-                text.disabled_foreground()
-            } else {
-                text.foreground()
-            })
-            .whitespace_nowrap()
-            .on_click(move |event, window, cx| {
-                if !disabled && let Some(handler) = &on_click {
-                    handler(event, window, cx);
-                }
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .gap(ij_px(tokens.label_gap(), cx))
-                    .child(self.value)
-                    .when_some(self.hint, |this, hint| {
-                        this.child(div().text_color(text.info_foreground()).child(hint))
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .h_full()
-                    .items_center()
-                    .when(editable, |this| {
-                        this.px(ij_px(margin.right, cx))
-                            .border_l(ij_px_f(1., cx))
-                            .border_color(border)
-                    })
-                    .when(disabled, |this| this.opacity(DISABLED_OPACITY))
-                    .child(IjIcon::new(icons::general::CHEVRON_DOWN).size(IconSize::Small)),
-            )
-    }
 }
 
 /// A comment under a control: small, dim text, one child per line.

@@ -10,10 +10,12 @@ publish.workspace = true
 gpui-kit.workspace = true
 anyhow.workspace = true
 serde.workspace = true
+shell-words = "1"
 actions = { path = "../actions" }
 ij-assets = { path = "../ij-assets" }
 ij-theme = { path = "../ij-theme" }
 ij-ui = { path = "../ij-ui" }
+lang-lsp = { path = "../lang-lsp" }
 plugin-host = { path = "../plugin-host" }
 toolchain = { path = "../toolchain" }
 workspace = { path = "../workspace" }

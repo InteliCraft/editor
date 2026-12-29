@@ -6,8 +6,7 @@
 //!   Colors, HTTP Proxy, Editor > General, Font and Color Scheme, Keymap,
 //!   Plugins, Version Control > Commit, Debugger, Language Servers, Node.js,
 //!   Actions on Save, Tools › <plugin name> for each plugin that declares
-//!   `[settings]`, and Advanced Settings; the rest of IntelliJ's tree shows
-//!   placeholders. The feature pages' settings are tables of
+//!   `[settings]`, and Advanced Settings. The feature pages' settings are tables of
 //!   `settings.toml` ([`UserSettings`]); the application hands them to the
 //!   features, except the color scheme and the HTTP proxy, which this crate
 //!   applies itself.
@@ -29,12 +28,15 @@ mod actions_on_save;
 mod advanced;
 mod appearance;
 mod commit;
+mod data_editor;
 mod debugger;
 mod dialog;
 mod editor_general;
+mod external_tools;
 mod file_colors;
 mod keymap;
 mod language_servers;
+mod maintenance;
 mod nodejs;
 mod notifications;
 mod page;
@@ -42,6 +44,9 @@ mod plugin_dialogs;
 mod plugin_rating;
 mod plugin_settings;
 mod plugins;
+mod quick_lists;
+mod scopes;
+pub use maintenance::PluginPreferences;
 mod plugins_page;
 mod proxy;
 mod sections;
@@ -60,7 +65,9 @@ use ij_assets::icons;
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_px_f};
 use ij_ui::ActionButton;
 
+pub use data_editor::DataEditorSettings;
 pub use dialog::{KEY_CONTEXT, SettingsDialog};
+pub use external_tools::ExternalTool;
 pub use file_colors::rule_color_id;
 pub use keymap::{
     ConflictLine, KEYBOARD_SHORTCUT_TITLE, KeyboardShortcutDialog, KeymapPanel,
@@ -68,6 +75,7 @@ pub use keymap::{
 };
 pub use language_servers::{
     LanguageServerInfo, server_enabled_id, server_path_input_id, set_language_server_catalog,
+    set_language_server_monitor,
 };
 pub use notifications::{display_choice_id, display_from, display_to};
 pub use page::{PluginPage, SettingsPage};
@@ -85,8 +93,8 @@ pub use sections::{
     StripTrailingSpaces, TESTS_SCOPE,
 };
 pub use store::{
-    ActionsOnSaveSettings, AppearanceSettings, EditorFontSettings, EditorSettings, SettingsStore,
-    UserSettings, apply_settings,
+    ActionsOnSaveSettings, AppearanceSettings, BuildToolSettings, EditorFontSettings,
+    EditorSettings, SettingsStore, UserSettings, apply_settings, observe_appearance,
 };
 
 /// The action id that opens the dialog (`Ctrl+Alt+S` in the keymap).
@@ -193,7 +201,26 @@ pub fn restore_default_settings(cx: &mut App) -> anyhow::Result<()> {
 /// Opens the Settings dialog on `page`, over the window, with a title bar
 /// standing in for the dialog window's own.
 pub fn open_settings(page: SettingsPage, window: &mut Window, cx: &mut App) {
+    open_page(page, None, window, cx);
+}
+
+/// Opens Settings with the suggested plugin selected for review.
+pub fn show_plugin(id: gpui_kit::SharedString, window: &mut Window, cx: &mut App) {
+    open_page(SettingsPage::Plugins, Some(id), window, cx);
+}
+
+fn open_page(
+    page: SettingsPage,
+    plugin: Option<gpui_kit::SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let view = cx.new(|cx| SettingsDialog::new(page, window, cx));
+    if let Some(id) = plugin
+        && let Some(page) = view.read(cx).plugins_page().cloned()
+    {
+        page.update(cx, |page, cx| page.select_plugin(id, window, cx));
+    }
     let tokens = *cx.ij_tokens().settings();
     let popup = *cx.ij_tokens().popup();
     let width = ij_px(tokens.dialog_size().width, cx);
@@ -226,6 +253,7 @@ pub fn open_settings(page: SettingsPage, window: &mut Window, cx: &mut App) {
                     }),
             );
         dialog
+            .overlay_closable(!content.read(cx).pinned)
             .w(width)
             .centered()
             .close_button(false)

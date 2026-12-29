@@ -11,7 +11,7 @@ use plugin_host::marketplace::DEFAULT_INDEX_URL;
 
 use crate::dialog::SettingsDialog;
 use crate::sections::AdvancedSettings;
-use crate::widgets::{CheckBox, comment, line};
+use crate::widgets::{CheckBox, PushButton, comment, line};
 
 pub(crate) const INDEX_URL: &str = "settings-advanced-index-url";
 
@@ -71,6 +71,9 @@ impl SettingsDialog {
         });
         self.push_subscription(subscription);
         self.advanced_search = Some(search);
+        if let Some(marketplace) = crate::plugins::slot(cx).and_then(|slot| slot.marketplace) {
+            self.push_subscription(cx.observe(&marketplace, |_, _, cx| cx.notify()));
+        }
         let url = marketplace_index_url(cx);
         self.index_url = url.clone();
         self.text_input(
@@ -114,23 +117,76 @@ impl SettingsDialog {
         self.index_url = marketplace_index_url(cx);
     }
 
+    pub(crate) fn render_updates(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut page = self.advanced_list("", true, cx);
+        if let Some(marketplace) = crate::plugins::slot(cx).and_then(|slot| slot.marketplace) {
+            let model = marketplace.read(cx);
+            let loading = model.is_loading();
+            let changed = self.index_url_modified(cx);
+            let status = if changed {
+                "Apply the repository change before checking for updates.".to_owned()
+            } else if loading {
+                "Checking for updates…".to_owned()
+            } else if let Some(error) = model.load_error() {
+                error.to_string()
+            } else if model.index().is_none() {
+                "No update check yet".to_owned()
+            } else {
+                match model.updates(cx).len() {
+                    0 => "All installed plugins are up to date.".to_owned(),
+                    1 => "One plugin update available".to_owned(),
+                    count => format!("{count} plugin updates available"),
+                }
+            };
+            page = page
+                .child(line(
+                    PushButton::new("settings-check-updates", "Check Now")
+                        .disabled(changed || loading)
+                        .on_click(move |_, _, cx| {
+                            marketplace.update(cx, |marketplace, cx| marketplace.refresh(cx));
+                        }),
+                ))
+                .child(status);
+        } else {
+            page = page.child("Plugin Marketplace is unavailable in this session.");
+        }
+        page.into_any_element()
+    }
+
     pub(crate) fn render_advanced(&self, cx: &mut Context<Self>) -> AnyElement {
         let tokens = *cx.ij_tokens().settings();
-        let text = *cx.ij_tokens().text();
         let query = self
             .advanced_search
             .as_ref()
             .map(|search| search.read(cx).value().trim().to_lowercase())
             .unwrap_or_default();
+        div()
+            .flex()
+            .flex_col()
+            .gap(ij_px(tokens.row_gap(), cx))
+            .child(
+                div()
+                    .w(ij_px(tokens.combo_width(), cx) * 1.5)
+                    .h(ij_px(tokens.search_field_height(), cx))
+                    .children(self.advanced_search.as_ref().map(SearchField::new)),
+            )
+            .child(self.advanced_list(&query, false, cx))
+            .into_any_element()
+    }
+
+    fn advanced_list(&self, query: &str, updates: bool, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let tokens = *cx.ij_tokens().settings();
+        let text = *cx.ij_tokens().text();
         let has_marketplace = self.index_url.is_some();
         let shown: Vec<&AdvancedOption> = OPTIONS
             .iter()
+            .filter(|option| !updates || option.group == "Plugins")
             .filter(|option| has_marketplace || !matches!(option.kind, Kind::Text(INDEX_URL)))
             .filter(|option| {
                 query.is_empty()
                     || format!("{} {} {}", option.group, option.label, option.description)
                         .to_lowercase()
-                        .contains(&query)
+                        .contains(query)
             })
             .collect();
         let mut list = div().flex().flex_col().gap(ij_px(tokens.row_gap(), cx));
@@ -186,18 +242,7 @@ impl SettingsDialog {
                     .child("Nothing to show"),
             );
         }
-        div()
-            .flex()
-            .flex_col()
-            .gap(ij_px(tokens.row_gap(), cx))
-            .child(
-                div()
-                    .w(ij_px(tokens.combo_width(), cx) * 1.5)
-                    .h(ij_px(tokens.search_field_height(), cx))
-                    .children(self.advanced_search.as_ref().map(SearchField::new)),
-            )
-            .child(list)
-            .into_any_element()
+        list
     }
 }
 

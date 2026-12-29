@@ -50,6 +50,8 @@ pub struct EditorOptions {
     pub soft_wrap_files: String,
     /// "Home moves caret to first non-whitespace character".
     pub smart_home: bool,
+    /// Keep a private local copy of previous saved versions.
+    pub local_history: bool,
     /// "Remove trailing spaces on:".
     pub strip_trailing_spaces: StripTrailingSpaces,
     /// "Keep trailing spaces on caret line".
@@ -71,6 +73,7 @@ impl Default for EditorOptions {
             soft_wraps: true,
             soft_wrap_files: DEFAULT_SOFT_WRAP_FILES.to_owned(),
             smart_home: true,
+            local_history: true,
             strip_trailing_spaces: StripTrailingSpaces::Modified,
             keep_trailing_spaces_on_caret_line: true,
             remove_trailing_blank_lines: false,

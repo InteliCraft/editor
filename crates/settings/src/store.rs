@@ -22,6 +22,12 @@ pub struct AppearanceSettings {
     /// The theme id: `"Islands Dark"`, `"Islands Light"` or the name of a
     /// plugin's theme.
     pub theme: String,
+    /// Use the preferred light and dark themes as the system appearance changes.
+    pub sync_with_os: bool,
+    /// Preferred theme in light mode.
+    pub light_theme: String,
+    /// Preferred theme in dark mode.
+    pub dark_theme: String,
     /// "Use compact mode": the compact UI density.
     pub compact: bool,
     /// The IDE zoom as the UI font size; 13 is 100%.
@@ -35,6 +41,9 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             theme: IjThemeKind::default().id().to_owned(),
+            sync_with_os: false,
+            light_theme: IjThemeKind::IslandsLight.id().to_owned(),
+            dark_theme: IjThemeKind::IslandsDark.id().to_owned(),
             compact: false,
             ui_font_size: UI_FONT_SIZE as f32,
             options: Default::default(),
@@ -43,6 +52,39 @@ impl Default for AppearanceSettings {
 }
 
 impl AppearanceSettings {
+    /// The active preference, including plugin themes that may load later.
+    pub fn preferred_theme(&self, appearance: gpui_kit::WindowAppearance) -> &str {
+        if self.sync_with_os {
+            match appearance {
+                gpui_kit::WindowAppearance::Dark | gpui_kit::WindowAppearance::VibrantDark => {
+                    &self.dark_theme
+                }
+                _ => &self.light_theme,
+            }
+        } else {
+            &self.theme
+        }
+    }
+
+    fn apply_theme(&self, appearance: gpui_kit::WindowAppearance, cx: &mut App) {
+        let id = self.preferred_theme(appearance);
+        if cx.ij_theme().id() == id || ij_theme::set_active_theme(id, cx) {
+            return;
+        }
+        let fallback = if self.sync_with_os
+            && matches!(
+                appearance,
+                gpui_kit::WindowAppearance::Light | gpui_kit::WindowAppearance::VibrantLight
+            ) {
+            IjThemeKind::IslandsLight
+        } else {
+            IjThemeKind::IslandsDark
+        };
+        if cx.ij_theme().kind() != fallback || cx.ij_theme().is_from_plugin() {
+            ij_theme::set_active(fallback, cx);
+        }
+    }
+
     /// The theme the id names, or the default theme.
     pub fn theme_kind(&self) -> IjThemeKind {
         IjThemeKind::ALL
@@ -96,17 +138,39 @@ impl ActionsOnSaveSettings {
     }
 }
 
+/// Build Tools → Cargo. Only known flags reach a build command.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct BuildToolSettings {
+    /// Build the optimized profile.
+    pub release: bool,
+    /// Build all members of the Cargo workspace.
+    pub workspace: bool,
+    /// Disallow network access for dependency resolution.
+    pub offline: bool,
+}
+
 /// Everything in `settings.toml`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct UserSettings {
+    /// Allow a separate stdio process to list language and plugin metadata.
+    pub mcp_enabled: bool,
+    pub plugins: crate::PluginPreferences,
     /// `[appearance]`.
     pub appearance: AppearanceSettings,
     /// `[editor]`.
     pub editor: EditorFontSettings,
     /// `[actions_on_save]`.
     pub actions_on_save: ActionsOnSaveSettings,
+    /// JSON table preview preferences.
+    pub data_editor: crate::DataEditorSettings,
+    /// User-defined programs by name. Never run on startup or save.
+    pub external_tools: std::collections::BTreeMap<String, crate::ExternalTool>,
+    /// User-defined path macros for external tools.
+    pub path_variables: std::collections::BTreeMap<String, String>,
     /// `[editor_general]`.
     pub editor_general: EditorGeneralSettings,
     /// `[color_scheme]`.
@@ -115,12 +179,24 @@ pub struct UserSettings {
     pub commit: CommitSettings,
     /// `[debugger]`.
     pub debugger: DebuggerSettings,
+    /// `[build_tools]`.
+    pub build_tools: BuildToolSettings,
     /// `[notifications]`.
     pub notifications: NotificationSettings,
     /// `[file_colors]`.
     pub file_colors: FileColorSettings,
+    /// Named project-relative patterns referenced by File Colors rules.
+    pub scopes: std::collections::BTreeMap<String, String>,
+    /// Named menus of command ids in display order.
+    pub quick_lists: std::collections::BTreeMap<String, Vec<String>>,
+    /// Briefly display executed commands and their key bindings.
+    pub presentation_assistant: bool,
     /// `[language_servers]`.
     pub language_servers: LanguageServerSettings,
+    /// Restrict automatic local TypeScript compiler discovery to trusted folders.
+    pub restrict_local_compilers: bool,
+    /// Absolute directories selected for local TypeScript discovery.
+    pub trusted_locations: Vec<PathBuf>,
     /// `[proxy]`.
     pub proxy: ProxySettings,
     /// `[advanced]`.
@@ -142,6 +218,7 @@ impl UserSettings {
                 compact: cx.ij_density().is_compact(),
                 ui_font_size: f32::from(Theme::global(cx).font_size),
                 options: ij_ui::AppearanceOptions::get(cx),
+                ..Default::default()
             },
             editor: cx
                 .try_global::<EditorSettings>()
@@ -296,8 +373,26 @@ pub fn apply_settings(settings: UserSettings, cx: &mut App) -> Result<()> {
     cx.global::<SettingsStore>().save()
 }
 
+/// Follow native theme changes for the lifetime of this window. A change
+/// only affects the runtime theme, leaving the saved manual choice intact.
+pub fn observe_appearance(window: &gpui_kit::Window) {
+    window
+        .observe_window_appearance(|window, cx| {
+            if let Some(store) = cx.try_global::<SettingsStore>()
+                && store.settings.appearance.sync_with_os
+            {
+                let appearance = store.settings.appearance.clone();
+                appearance.apply_theme(window.appearance(), cx);
+                cx.refresh_windows();
+            }
+        })
+        .detach();
+}
+
 /// Applies `settings` to the running application without saving.
 pub(crate) fn apply_to_app(settings: &UserSettings, cx: &mut App) {
+    crate::quick_lists::sync_quick_lists(&settings.quick_lists, cx);
+    workspace::set_presentation_assistant(settings.presentation_assistant, cx);
     let appearance = &settings.appearance;
     if cx.try_global::<ij_ui::AppearanceOptions>() != Some(&appearance.options) {
         cx.set_global(appearance.options);
@@ -311,15 +406,7 @@ pub(crate) fn apply_to_app(settings: &UserSettings, cx: &mut App) {
             .enabled(ij_ui::AppearanceOption::SmallerIndents),
         cx,
     );
-    // A plugin's theme applies once the plugin has added it; until then,
-    // and after it is gone, the built-in theme the id names (the default).
-    if cx.ij_theme().id() != appearance.theme && !ij_theme::set_active_theme(&appearance.theme, cx)
-    {
-        let kind = appearance.theme_kind();
-        if cx.ij_theme().id() != kind.id() {
-            ij_theme::set_active(kind, cx);
-        }
-    }
+    appearance.apply_theme(cx.window_appearance(), cx);
     let density = if appearance.compact {
         IjDensity::Compact
     } else {

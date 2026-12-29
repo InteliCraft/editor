@@ -98,8 +98,8 @@ pub(crate) const ROOTS: &[SettingsPage] = &[
     SettingsPage::VersionControl,
     SettingsPage::BuildExecutionDeployment,
     SettingsPage::LanguagesFrameworks,
-    SettingsPage::McpServer,
     SettingsPage::Tools,
+    SettingsPage::McpServer,
     SettingsPage::BackupSync,
     SettingsPage::AdvancedSettings,
 ];
@@ -193,7 +193,7 @@ impl SettingsPage {
             Self::ActionsOnSave => "Actions on Save",
             Self::ExternalTools => "External Tools",
             Self::PluginSettings(page) => page.name,
-            Self::BackupSync => "Backup and Sync",
+            Self::BackupSync => "Settings Backup",
             Self::AdvancedSettings => "Advanced Settings",
         }
     }
@@ -278,12 +278,7 @@ impl SettingsPage {
     pub const fn is_project_level(self) -> bool {
         matches!(
             self,
-            Self::SystemSettings
-                | Self::FileColors
-                | Self::Scopes
-                | Self::RequiredPlugins
-                | Self::PathVariables
-                | Self::VersionControl
+            Self::SystemSettings | Self::FileColors | Self::Scopes | Self::VersionControl
         )
     }
 

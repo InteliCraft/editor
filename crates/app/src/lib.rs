@@ -21,6 +21,8 @@
 //! manager and its UI bridge, and one [`ProjectSession`] per project window,
 //! dropped when the window's workspace is released.
 
+mod data_preview;
+mod external_tools;
 mod file_tab;
 mod js_debug;
 mod keymap;
@@ -28,6 +30,7 @@ mod language_servers;
 mod menu_actions;
 mod plugins;
 mod progress_widget;
+mod recommendations;
 mod search_files;
 mod session;
 mod settings_sync;
@@ -250,6 +253,12 @@ pub fn init(options: AppOptions, cx: &mut App) {
     // The Home frame's theme menu sets the Appearance setting, as the
     // Settings dialog does, so the choice is there after a restart.
     welcome::WelcomeThemeChooser::set(cx, choose_theme);
+    let history_dir = match &options.storage {
+        Storage::User => dirs::data_local_dir().map(|dir| dir.join("intelicraft")),
+        storage => storage.dir(),
+    };
+    editor::set_history_directory(history_dir.map(|dir| dir.join("history")), cx);
+    editor::init_templates(options.storage.dir().map(|dir| dir.join("templates")), cx);
     FileTab::register(cx);
     install_navigation_host(cx);
 
@@ -504,6 +513,7 @@ fn choose_theme(id: &str, cx: &mut App) {
         .try_global::<settings::SettingsStore>()
         .map(|store| store.settings().clone())
         .unwrap_or_default();
+    user.appearance.sync_with_os = false;
     user.appearance.theme = id.to_owned();
     if let Err(error) = settings::apply_settings(user, cx) {
         eprintln!("intelicraft: cannot save settings: {error:#}");

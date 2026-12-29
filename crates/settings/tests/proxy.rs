@@ -50,6 +50,30 @@ async fn the_http_proxy_reaches_the_marketplace_and_downloads(cx: &mut TestAppCo
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(!text.contains("secret"), "{text}");
 
+    click(cx, window, "settings-proxy-remember");
+    apply(cx, window);
+    assert!(std::fs::read_to_string(&path).unwrap().contains("secret"));
+    dialog.update(cx, |dialog, cx| {
+        dialog.select_page(SettingsPage::Passwords, cx)
+    });
+    click(cx, window, "settings-forget-password");
+    assert!(saved(cx).proxy.remember_password, "pending until Apply");
+    apply(cx, window);
+    assert!(!saved(cx).proxy.remember_password);
+    assert!(saved(cx).proxy.password.is_empty());
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("secret"));
+    click(cx, window, "settings-open-proxy");
+    cx.read(|cx| {
+        assert!(
+            dialog
+                .read(cx)
+                .input("settings-proxy-password")
+                .unwrap()
+                .read(cx)
+                .value()
+                .is_empty()
+        )
+    });
     click(cx, window, "settings-proxy-none");
     apply(cx, window);
     assert_eq!(

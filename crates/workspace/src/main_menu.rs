@@ -110,6 +110,7 @@ const GROUPS: &[(&str, &[Entry])] = &[
             Action("ShowProjectStructureSettings", "Project Structure…"),
             Separator,
             Action("SaveAll", "Save All"),
+            Action("LocalHistory.ShowHistory", "Local History…"),
             Action("Synchronize", "Reload All from Disk"),
             Action("InvalidateCaches", "Invalidate Caches…"),
             Separator,
@@ -135,6 +136,8 @@ const GROUPS: &[(&str, &[Entry])] = &[
             Action("$SelectAll", "Select All"),
             Separator,
             Action("EditorJoinLines", "Join Lines"),
+            Action("EditorCloneCaretAbove", "Add Caret Above"),
+            Action("EditorCloneCaretBelow", "Add Caret Below"),
             Action("EditorDuplicate", "Duplicate Line or Selection"),
             Separator,
             Submenu("Macros", MACROS_MENU),
@@ -150,8 +153,9 @@ const GROUPS: &[(&str, &[Entry])] = &[
             Action("RecentChangedFiles", "Recently Changed Files"),
             Separator,
             Action("QuickJavaDoc", "Quick Documentation"),
-            Action("ToggleFullScreen", "Enter Full Screen"),
-            Action("ToggleZenMode", "Enter Zen Mode"),
+            Action("ViewAsTable", "View as Table…"),
+            Action("ToggleFullScreen", "Toggle Full Screen"),
+            Action("ToggleZenMode", "Toggle Zen Mode"),
         ],
     ),
     (
@@ -179,6 +183,7 @@ const GROUPS: &[(&str, &[Entry])] = &[
         &[
             Action("OverrideMethods", "Override Methods…"),
             Action("ImplementMethods", "Implement Methods…"),
+            Action("InsertLiveTemplate", "Insert Live Template…"),
             Action("Generate", "Generate…"),
             Separator,
             Action("CommentByLineComment", "Comment with Line Comment"),
@@ -496,6 +501,9 @@ fn add_entry(
     cx: &mut Context<IjMenu>,
 ) -> IjMenu {
     match entry {
+        // Preserve the plugin ordering anchor without advertising a
+        // scripting console when no plugin provides one.
+        Action("IdeScriptingConsole", _) if !target.is_enabled("IdeScriptingConsole", cx) => menu,
         Action(id, text) => {
             let text = actions::action_text(id, cx).unwrap_or_else(|| text.into());
             menu.item(action_item(id, text, target, cx))

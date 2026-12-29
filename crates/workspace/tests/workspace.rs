@@ -766,3 +766,80 @@ async fn long_menus_scroll_to_keyboard_selection(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[gpui_kit::test]
+async fn persistent_menu_opens_the_clicked_group_and_keeps_toggle_items_open(
+    cx: &mut TestAppContext,
+) {
+    setup(cx);
+    let selected = Rc::new(std::cell::Cell::new(false));
+    cx.update(|cx| {
+        let mut options = ij_ui::AppearanceOptions::default();
+        options.set(ij_ui::AppearanceOption::MainMenuBar, true);
+        options.set(ij_ui::AppearanceOption::KeepPopups, true);
+        cx.set_global(options);
+        let registry = ActionRegistry::global_mut(cx);
+        let read = selected.clone();
+        let write = selected.clone();
+        registry.on_toggle_state("ShowNavBar", move |_| read.get());
+        registry.on_run("ShowNavBar", move |_, _| write.set(!write.get()));
+    });
+    let (window, workspace) = open(cx, None).await;
+    win(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("main-menu").is_none());
+        window.click("main-menu-group:View", cx);
+        window.render_frame(cx);
+    });
+    click_menu_item(cx, window, "Navigation Bar");
+    assert!(selected.get());
+    cx.read(|cx| assert!(workspace.read(cx).is_main_menu_open()));
+    click_menu_item(cx, window, "Navigation Bar");
+    assert!(!selected.get());
+}
+
+#[gpui_kit::test]
+async fn zen_mode_restores_the_original_layout(cx: &mut TestAppContext) {
+    setup(cx);
+    let (window, workspace) = open(cx, None).await;
+    let manager = cx.read(|cx| workspace.read(cx).tool_windows().clone());
+    let visible = cx.read(|cx| manager.read(cx).visible_ids());
+    assert!(!visible.is_empty());
+    for entering in [true, false] {
+        win(cx, window, |window, cx| {
+            assert!(actions::run_action("ToggleZenMode", window, cx));
+            window.render_frame(cx);
+        });
+        cx.read(|cx| {
+            assert_eq!(
+                workspace.read(cx).layout(cx).visible_tool_windows(),
+                visible.as_slice()
+            );
+            assert_eq!(manager.read(cx).visible_ids().is_empty(), entering);
+        });
+    }
+}
+
+#[gpui_kit::test]
+async fn presentation_assistant_shows_commands_without_consuming_their_shortcuts(
+    cx: &mut TestAppContext,
+) {
+    setup(cx);
+    let (handle, workspace) = open(cx, None).await;
+    cx.update(|cx| workspace::set_presentation_assistant(true, cx));
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        window.press("alt-4", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("presentation-assistant").is_some());
+        assert!(workspace.read(cx).tool_windows().read(cx).is_visible("Run"));
+    });
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(3));
+    cx.run_until_parked();
+    win(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("presentation-assistant").is_none());
+    });
+}

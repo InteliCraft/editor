@@ -14,7 +14,8 @@ use toolchain::DownloadProxy;
 use crate::dialog::SettingsDialog;
 use crate::sections::{ProxyMode, ProxySettings};
 use crate::widgets::{
-    CheckBox, RadioButton, check_row, comment, field_row, indented_rows, text_field,
+    CheckBox, PushButton, RadioButton, check_row, comment, field_row, group_title, indented_rows,
+    line, text_field,
 };
 
 /// The proxy settings the HTTP clients read before each request.
@@ -111,6 +112,51 @@ impl SettingsDialog {
         }
     }
 
+    /// Only clear credentials here. Opting in and entering the masked
+    /// password remain on the HTTP Proxy page.
+    pub(crate) fn render_passwords(&self, cx: &mut Context<Self>) -> AnyElement {
+        let proxy = &self.pending.proxy;
+        let empty = proxy.password.is_empty();
+        let status = if empty {
+            "No HTTP proxy password is configured."
+        } else if proxy.remember_password {
+            "The HTTP proxy password is saved in plain text in settings.toml."
+        } else {
+            "The HTTP proxy password is kept in memory for this session."
+        };
+        let gap = ij_px(cx.ij_tokens().settings().row_gap(), cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(gap)
+            .child(group_title("HTTP Proxy", cx))
+            .child(status)
+            .child(line(
+                PushButton::new("settings-forget-password", "Forget Password")
+                    .disabled(empty && !proxy.remember_password)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.pending.proxy.remember_password = false;
+                        this.pending.proxy.password.clear();
+                        if let Some(input) = this.input(PASSWORD) {
+                            input.update(cx, |input, cx| input.set_value("", window, cx));
+                        }
+                        cx.notify();
+                    })),
+            ))
+            .child(comment(
+                &["Apply or OK clears the password from the session and settings file."],
+                cx,
+            ))
+            .child(line(
+                PushButton::new("settings-open-proxy", "Configure HTTP Proxy…").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.select_page(crate::SettingsPage::HttpProxy, cx)
+                    }),
+                ),
+            ))
+            .into_any_element()
+    }
+
     pub(crate) fn render_proxy(&self, cx: &mut Context<Self>) -> AnyElement {
         let tokens = *cx.ij_tokens().settings();
         let proxy = &self.pending.proxy;
@@ -198,7 +244,7 @@ impl SettingsDialog {
                 field(PASSWORD, None, auth),
                 check_row(cx).child(
                     CheckBox::new("settings-proxy-remember")
-                        .label("Remember")
+                        .label("Remember in settings.toml (plain text)")
                         .checked(proxy.remember_password)
                         .disabled(!auth)
                         .on_click(cx.listener(|this, checked: &bool, _, cx| {

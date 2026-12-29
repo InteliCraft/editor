@@ -154,3 +154,92 @@ impl SettingsDialog {
         .into_any_element()
     }
 }
+
+impl SettingsDialog {
+    pub(crate) fn render_trusted_locations(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::widgets::{CheckBox, comment, line};
+        let tokens = *cx.ij_tokens().settings();
+        let gap = ij_px(tokens.row_gap(), cx);
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .gap(gap)
+            .child(group_title("TypeScript", cx))
+            .child(line(
+                CheckBox::new("settings-restrict-local-compilers")
+                    .label("Only use project-local compilers in trusted locations")
+                    .checked(self.pending.restrict_local_compilers)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.pending.restrict_local_compilers = *checked;
+                        cx.notify();
+                    })),
+            ))
+            .child(comment(
+                &[
+                    "Applies to automatic TypeScript compiler discovery only.",
+                    "Other projects use the pinned compiler. Explicit server paths,",
+                    "plugins and run configurations are unaffected.",
+                ],
+                cx,
+            ))
+            .child(group_title("Trusted directories", cx));
+        for directory in &self.pending.trusted_locations {
+            let path = directory.clone();
+            let id = SharedString::from(format!("settings-remove-trust:{}", directory.display()));
+            page = page.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(gap)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(directory.display().to_string()),
+                    )
+                    .child(PushButton::new(id, "Remove").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.pending
+                                .trusted_locations
+                                .retain(|entry| entry != &path);
+                            cx.notify();
+                        },
+                    ))),
+            );
+        }
+        page.child(line(
+            PushButton::new("settings-trust-directory", "Add Directory…").on_click(cx.listener(
+                |_, _, _, cx| {
+                    let paths = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                        files: false,
+                        directories: true,
+                        multiple: true,
+                        prompt: Some("Add Directory".into()),
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let Ok(Ok(Some(paths))) = paths.await else {
+                            return;
+                        };
+                        let paths = cx
+                            .background_spawn(async move {
+                                paths
+                                    .into_iter()
+                                    .filter_map(|path| path.canonicalize().ok())
+                                    .filter(|path| path.is_dir() && path.to_str().is_some())
+                                    .collect::<Vec<_>>()
+                            })
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.pending.trusted_locations.extend(paths);
+                            this.pending.trusted_locations.sort();
+                            this.pending.trusted_locations.dedup();
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                },
+            )),
+        ))
+        .into_any_element()
+    }
+}

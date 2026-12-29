@@ -114,6 +114,9 @@ pub fn init(cx: &mut App) {
         registry.on_run(id, move |window, cx| open_search_tab(tab, window, cx));
     }
     registry.on_run("RecentFiles", open_recent_files);
+    registry.on_run("RecentChangedFiles", |window, cx| {
+        show_recent(true, window, cx)
+    });
 }
 
 /// Sets the project's files: registers [`FilesContributor`],
@@ -212,6 +215,10 @@ pub fn open_search_with_query(
 /// Opens the Recent Files popup (`Ctrl+E`). Without a [`FileProvider`] the
 /// list is empty.
 pub fn open_recent_files(window: &mut Window, cx: &mut App) {
+    show_recent(false, window, cx)
+}
+
+fn show_recent(edited: bool, window: &mut Window, cx: &mut App) {
     let Some(provider) = cx
         .try_global::<FileProviderSlot>()
         .map(|slot| slot.0.clone())
@@ -219,6 +226,9 @@ pub fn open_recent_files(window: &mut Window, cx: &mut App) {
         return;
     };
     let view = cx.new(|cx| RecentFilesPopup::new(provider, cx));
+    if edited {
+        view.update(cx, |popup, cx| popup.set_edited_only(true, cx));
+    }
     let popup = *cx.ij_tokens().popup();
     let width = ij_px(cx.ij_tokens().switcher().width(), cx);
     let focus = Cell::new(true);

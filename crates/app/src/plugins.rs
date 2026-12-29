@@ -1,7 +1,7 @@
 //! The plugin host as the application runs it: the manager, the workspace
 //! bridge, and the seams plugins reach the editor and the languages through.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
@@ -22,6 +22,7 @@ use crate::language_servers::LanguageServers;
 /// The running plugin host.
 #[derive(Clone)]
 pub struct Plugins {
+    discovered: Rc<Cell<bool>>,
     manager: Entity<PluginManager>,
     bridge: Entity<PluginUiBridge>,
     marketplace: Option<Entity<Marketplace>>,
@@ -65,16 +66,26 @@ impl Plugins {
         });
         crate::keymap::watch_plugins(&manager, cx);
         let starting = manager.downgrade();
+        let discovered = Rc::new(Cell::new(false));
+        let ready = discovered.clone();
         cx.spawn(async move |cx| {
-            let _ = starting.update(cx, |manager, cx| manager.start(cx));
+            let _ = starting.update(cx, |manager, cx| {
+                manager.start(cx);
+                ready.set(true);
+            });
         })
         .detach();
         let marketplace = marketplace.map(|config| start_marketplace(&manager, config, cx));
         Self {
+            discovered,
             manager,
             bridge,
             marketplace,
         }
+    }
+
+    pub(crate) fn discovered(&self) -> bool {
+        self.discovered.get()
     }
 
     /// The marketplace, when the application browses one.
@@ -499,7 +510,13 @@ impl LanguageHost for AppLanguageHost {
         // The user chose it in an earlier session: it applies now.
         let chosen = cx
             .try_global::<settings::SettingsStore>()
-            .is_some_and(|store| store.settings().appearance.theme == id);
+            .is_some_and(|store| {
+                store
+                    .settings()
+                    .appearance
+                    .preferred_theme(cx.window_appearance())
+                    == id
+            });
         if chosen {
             ij_theme::set_active_theme(&id, cx);
             cx.refresh_windows();

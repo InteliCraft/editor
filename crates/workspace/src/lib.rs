@@ -71,7 +71,10 @@ pub use tool_window::{
     PlaceholderToolWindow, ToolWindowAnchor, ToolWindowContentFactory, ToolWindowDescriptor,
     ToolWindowEvent, ToolWindowManager,
 };
-pub use workspace::{ProjectInfo, RunWidgetState, SplitDirection, Workspace, toggle_theme};
+pub use workspace::{
+    ProjectInfo, RunWidgetState, SplitDirection, Workspace, set_presentation_assistant,
+    toggle_theme,
+};
 
 gpui_kit::actions!(
     workspace,
@@ -134,6 +137,10 @@ fn register_handlers(cx: &mut App) {
 
     let registry = ActionRegistry::global_mut(cx);
     macros::register(registry);
+    registry.on_run("ToggleFullScreen", |window, _| window.toggle_fullscreen());
+    registry.on_run("ToggleZenMode", |window, cx| {
+        with_workspace(window, cx, Workspace::toggle_zen_mode);
+    });
     registry.on_run("HideActiveWindow", |window, cx| {
         with_workspace(window, cx, |this, window, cx| {
             let manager = this.tool_windows().clone();

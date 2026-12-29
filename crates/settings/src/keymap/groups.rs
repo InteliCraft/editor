@@ -56,6 +56,7 @@ pub(crate) const MAIN_MENU: &[Item] = &[
             ),
             S,
             A("SaveAll"),
+            A("LocalHistory.ShowHistory"),
             A("Synchronize"),
             A("InvalidateCaches"),
             S,
@@ -117,6 +118,8 @@ pub(crate) const MAIN_MENU: &[Item] = &[
             S,
             // `EditSelectGroup`.
             G("Editor Select Actions", &[A("$SelectAll")]),
+            A("EditorCloneCaretAbove"),
+            A("EditorCloneCaretBelow"),
             S,
             // `EditSmartGroup`.
             G(
@@ -186,6 +189,7 @@ pub(crate) const MAIN_MENU: &[Item] = &[
             A("OverrideMethods"),
             A("ImplementMethods"),
             A("Generate"),
+            A("InsertLiveTemplate"),
             S,
             // `InspectCodeGroup`, in the text-less `InspectCodeInCodeMenuGroup`.
             G("Inspect Code Actions", &[A("InspectCode")]),

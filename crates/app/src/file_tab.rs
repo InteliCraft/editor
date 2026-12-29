@@ -74,13 +74,29 @@ impl FileTab {
         let editor = cx.new(|cx| FileEditor::open_tab(path.clone(), window, cx));
         editor::track_open_editor(&editor, cx);
         let subscription = cx.subscribe_in(&editor, window, Self::on_editor_event);
+        let mut subscriptions = vec![subscription];
+        if let Some(plugins) = Intelicraft::plugins(cx)
+            && let Some(market) = plugins.marketplace()
+        {
+            subscriptions.push(
+                cx.subscribe_in(market, window, |this, _, event, window, cx| {
+                    if matches!(
+                        event,
+                        plugin_host::marketplace::MarketplaceEvent::IndexLoaded
+                    ) {
+                        crate::recommendations::for_tab(this, this.project.root(), window, cx);
+                    }
+                }),
+            );
+        }
         // The title follows the file's VCS status.
         let statuses = cx.observe_global::<project::FileStatuses>(|_, cx| cx.notify());
+        subscriptions.push(statuses);
         Self {
             editor,
             path,
             project,
-            _subscriptions: vec![subscription, statuses],
+            _subscriptions: subscriptions,
         }
     }
 
@@ -154,6 +170,7 @@ impl FileTab {
         match event {
             FileEditorEvent::Loaded => {
                 self.tell_plugins(EditorEvent::DocumentOpened, cx);
+                crate::recommendations::for_tab(self, self.project.root(), window, cx);
                 let editor = self.editor.clone();
                 let root = self.project.root.clone();
                 if let Some(languages) = Intelicraft::language_servers(cx) {

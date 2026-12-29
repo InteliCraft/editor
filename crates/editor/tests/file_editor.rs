@@ -767,3 +767,95 @@ fn switching_from_find_to_replace_preserves_the_typed_query(cx: &mut TestAppCont
     });
     assert_eq!(text_of(&editor, cx), "one two one");
 }
+
+#[gpui_kit::test]
+fn occurrence_carets_edit_and_undo_together(cx: &mut TestAppContext) {
+    let source = "city + city + city";
+    let (editor, cx) = keymap_editor(cx, "main.ts", source, 2);
+    cx.simulate_keystrokes("alt-j alt-j alt-j");
+    cx.run_until_parked();
+    let count = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |file, cx| {
+            file.editor_state().read(cx).selections().len()
+        })
+    };
+    assert_eq!(count(cx), 3);
+    cx.simulate_keystrokes("alt-shift-j");
+    assert_eq!(count(cx), 2);
+    cx.simulate_input("town");
+    cx.run_until_parked();
+    assert_eq!(text_of(&editor, cx), "town + town + city");
+    // The engine separates replacing a selection from the subsequent typing.
+    // Each undo step must apply to both carets together.
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text_of(&editor, cx), "t + t + city");
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text_of(&editor, cx), source);
+}
+
+#[gpui_kit::test]
+fn expands_template_at_unicode_offset_and_undoes_in_one_step(cx: &mut TestAppContext) {
+    let text = "/* café */\n    sout";
+    let (editor, cx) = keymap_editor(cx, "main.ts", text, text.len());
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    let expanded = "/* café */\n    console.log();";
+    assert_eq!(text_of(&editor, cx), expanded);
+    assert_eq!(
+        editor.read_with(cx, |file, cx| file.editor_state().read(cx).cursor()),
+        expanded.find(')').unwrap()
+    );
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text_of(&editor, cx), text);
+}
+
+#[gpui_kit::test]
+fn move_lines_preserves_caret_and_final_newline(cx: &mut TestAppContext) {
+    let (editor, cx) = keymap_editor(cx, "foo.rs", "abc\ndef\n", 1);
+    cx.simulate_keystrokes("ctrl-shift-down");
+    cx.run_until_parked();
+    assert_eq!(text_of(&editor, cx), "def\nabc\n");
+    assert_eq!(
+        editor.read_with(cx, |file, cx| file.editor_state().read(cx).cursor()),
+        5
+    );
+}
+
+#[gpui_kit::test]
+fn disabling_local_history_stops_recording_without_deleting_snapshots(cx: &mut TestAppContext) {
+    setup(cx);
+    let dir = scratch_dir("history");
+    let path = dir.join("test.txt");
+    std::fs::write(&path, "original").unwrap();
+    let history = dir.join("history");
+    cx.update(|cx| editor::set_history_directory(Some(history.clone()), cx));
+    let (editor, cx) = cx.add_window_view(move |window, cx| FileEditor::open(path, window, cx));
+    cx.run_until_parked();
+    let state = editor.read_with(cx, |editor, _| editor.editor_state().clone());
+    for enabled in [true, false] {
+        cx.update(|window, cx| {
+            let mut options = editor::EditorOptions::get(cx);
+            options.local_history = enabled;
+            editor::set_editor_options(options, cx);
+            state.update(cx, |state, cx| state.insert("edit", window, cx));
+        });
+        let save = editor.update(cx, |editor, cx| editor.save(cx));
+        cx.run_until_parked();
+        drop(save);
+        assert!(!editor.read_with(cx, |editor, _| editor.is_dirty()));
+        let folder = std::fs::read_dir(&history)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let versions: Vec<_> = std::fs::read_dir(folder).unwrap().collect();
+        assert_eq!(versions.len(), 1);
+        assert!(
+            std::fs::read(versions[0].as_ref().unwrap().path())
+                .unwrap()
+                .ends_with(b"\0original")
+        );
+    }
+    std::fs::remove_dir_all(dir).ok();
+}

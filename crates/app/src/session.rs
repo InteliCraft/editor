@@ -276,6 +276,19 @@ impl ProjectSession {
             subscriptions.push(cx.subscribe_in(languages, window, Self::on_languages_event));
         }
         if let Some(servers) = &servers {
+            let widget = cx.new(|cx| {
+                crate::language_servers::ServerStatusWidget::new(servers.clone(), root.clone(), cx)
+            });
+            let status_bar = workspace.read(cx).status_bar().clone();
+            status_bar.update(cx, |bar, cx| {
+                bar.add(
+                    "LanguageServers",
+                    PROGRESS_ORDER + 1,
+                    StatusWidgetScope::Always,
+                    widget.into(),
+                    cx,
+                );
+            });
             subscriptions.push(cx.subscribe(servers, |this, _, event, cx| match event {
                 LspManagerEvent::ProgressChanged(_) => this.sync_progress(cx),
                 // A server that started or published diagnostics can answer
@@ -291,13 +304,27 @@ impl ProjectSession {
         }
 
         if let Some(plugins) = Intelicraft::plugins(cx) {
-            subscriptions.push(cx.subscribe(plugins.manager(), |this, _, event, cx| {
-                if let PluginEvent::DownloadsChanged { .. } = event {
-                    this.sync_progress(cx);
-                }
-            }));
+            // The first window can open before startup has scanned the plugin
+            // directories. The manager emits PluginsChanged even for an empty scan.
+            let mut awaiting_scan = !plugins.discovered();
+            if !awaiting_scan {
+                window.defer(cx, |window, cx| {
+                    crate::recommendations::check_required(window, cx)
+                });
+            }
+            subscriptions.push(cx.subscribe_in(
+                plugins.manager(),
+                window,
+                move |this, _, event, window, cx| match event {
+                    PluginEvent::DownloadsChanged { .. } => this.sync_progress(cx),
+                    PluginEvent::PluginsChanged if awaiting_scan => {
+                        awaiting_scan = false;
+                        crate::recommendations::check_required(window, cx);
+                    }
+                    _ => {}
+                },
+            ));
         }
-
         let mut this = Self {
             workspace: workspace.downgrade(),
             project,

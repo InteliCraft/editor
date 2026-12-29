@@ -874,3 +874,20 @@ async fn refactor_this_lists_rename_and_the_servers_refactorings(cx: &mut TestAp
     press(&fixture, "enter", cx);
     assert!(a.read_with(cx, |editor, _| editor.is_renaming_in_place()));
 }
+
+#[gpui_kit::test]
+async fn extract_method_offers_the_matching_server_action(cx: &mut TestAppContext) {
+    let fixture = open(cx, "extract-method", &[("a.rs", A)], 4).await;
+    let editor = fixture.editors[0].clone();
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.dispatch_action(Box::new(actions::RunAction::new("ExtractMethod")), cx);
+    })
+    .unwrap();
+    settle(&fixture, cx);
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.refactor_this_titles()),
+        [SharedString::from("Extract into function")]
+    );
+    press(&fixture, "enter", cx);
+    assert_eq!(text(&editor, cx), format!("// extracted\n{A}"));
+}

@@ -15,6 +15,48 @@ use super::FileEditor;
 
 /// `RefactoringBundle` "refactor.this.title".
 const TITLE: &str = "Refactor This";
+const ALL: &str = "Refactorings.QuickListPopupAction";
+
+/// Servers usually return a broad LSP kind such as refactor.extract.
+/// Use a specific kind when available and the title to distinguish the
+/// operations that share a kind. Always let the user choose the result.
+fn offered(id: &str, action: &CodeAction) -> bool {
+    if action.disabled.is_some() {
+        return false;
+    }
+    let kind = action.kind.as_ref().map_or("", CodeActionKind::as_str);
+    let title = action.title.to_lowercase();
+    let extract = kind.starts_with("refactor.extract")
+        || title.contains("extract")
+        || title.contains("introduce");
+    let matches = |words: &[&str]| {
+        words
+            .iter()
+            .any(|word| title.contains(word) || kind.ends_with(word))
+    };
+    match id {
+        ALL => kind.starts_with("refactor"),
+        "ExtractMethod" => extract && matches(&["function", "method"]),
+        "IntroduceVariable" => extract && matches(&["variable", "local", "binding"]),
+        "IntroduceConstant" => extract && matches(&["constant", "const"]),
+        "IntroduceParameter" => extract && matches(&["parameter", "argument"]),
+        "Inline" => kind.starts_with("refactor.inline") || title.starts_with("inline "),
+        "ChangeSignature" => matches(&["change signature", "changeSignature"]),
+        "Move" => kind.starts_with("refactor.move") || title.starts_with("move "),
+        "CopyElement" => title.starts_with("copy ") || title.starts_with("duplicate "),
+        "SafeDelete" => matches(&["safe delete", "safeDelete"]),
+        "ImplementMethods" => matches(&["implement", "missing members", "missing methods"]),
+        "OverrideMethods" => matches(&["override"]),
+        "Generate" => matches(&[
+            "generate",
+            "implement",
+            "override",
+            "derive ",
+            "add missing",
+        ]),
+        _ => false,
+    }
+}
 
 #[derive(Clone, Debug)]
 enum Item {
@@ -24,6 +66,7 @@ enum Item {
 
 /// The open popup.
 pub(super) struct RefactorThis {
+    title: SharedString,
     items: Vec<Item>,
     selected: usize,
 }
@@ -41,6 +84,8 @@ impl RefactorThis {
             .and_then(|keymap| keymap.shortcuts("RenameElement").first())
             .map(|shortcut| SharedString::from(actions::display_shortcut(shortcut)));
         RefactorThisView {
+            title: self.title.clone(),
+            has_rename: matches!(self.items.first(), Some(Item::Rename)),
             titles: self.items.iter().map(title).collect(),
             selected: self.selected,
             rename_shortcut,
@@ -66,13 +111,28 @@ impl FileEditor {
             .unwrap_or_default()
     }
 
-    pub(super) fn show_refactor_this(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_refactor_this(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let offset = self.state.read(cx).cursor();
+        let title = if id == ALL {
+            SharedString::from(TITLE)
+        } else {
+            actions::action_text(id, cx).unwrap_or_else(|| SharedString::from(id.to_owned()))
+        };
+        self.insight.refactor_this = None;
         let request = self
             .request(cx)
             .filter(|request| request.service.supports(Capability::CodeActions));
         let Some(request) = request else {
-            self.open_refactor_this(Vec::new(), offset, cx);
+            if id == ALL {
+                self.open_refactor_this(title, true, Vec::new(), offset, cx);
+            } else {
+                self.show_error_hint("No language service offers code actions in this file", cx);
+            }
             return;
         };
         let selection = self.state.read(cx).selected_range();
@@ -85,29 +145,32 @@ impl FileEditor {
             range,
             CodeActionContext {
                 diagnostics: Vec::new(),
-                only: Some(vec![CodeActionKind::REFACTOR]),
+                only: match id {
+                    "OverrideMethods" | "ImplementMethods" | "Generate" => None,
+                    _ => Some(vec![CodeActionKind::REFACTOR]),
+                },
                 trigger_kind: Some(lsp_types::CodeActionTriggerKind::INVOKED),
             },
         );
+        let id = id.to_owned();
         self.insight.task = Some(cx.spawn_in(window, async move |this, cx| {
             let actions = actions.await.unwrap_or_default();
             let refactorings = actions
                 .into_iter()
                 .filter_map(|item| match item {
-                    CodeActionOrCommand::CodeAction(action)
-                        if action.disabled.is_none()
-                            && action.kind.as_ref().is_some_and(|kind| {
-                                kind.as_str().starts_with(CodeActionKind::REFACTOR.as_str())
-                            }) =>
-                    {
+                    CodeActionOrCommand::CodeAction(action) if offered(&id, &action) => {
                         Some(action)
                     }
                     _ => None,
                 })
                 .collect();
             let _ = this.update(cx, |this, cx| {
-                if this.state.read(cx).cursor() == offset {
-                    this.open_refactor_this(refactorings, offset, cx);
+                let state = this.state.read(cx);
+                if state.cursor() == offset
+                    && state.selected_range() == selection
+                    && *state.text() == request.text
+                {
+                    this.open_refactor_this(title, id == ALL, refactorings, offset, cx);
                 }
             });
         }));
@@ -115,17 +178,33 @@ impl FileEditor {
 
     fn open_refactor_this(
         &mut self,
+        title: SharedString,
+        has_rename: bool,
         actions: Vec<CodeAction>,
         offset: usize,
         cx: &mut Context<Self>,
     ) {
-        let mut items = vec![Item::Rename];
+        if actions.is_empty() && !has_rename {
+            self.show_error_hint(
+                "The language service offers no matching action at this selection",
+                cx,
+            );
+            return;
+        }
+        let mut items = Vec::new();
+        if has_rename {
+            items.push(Item::Rename);
+        }
         items.extend(
             actions
                 .into_iter()
                 .map(|action| Item::Action(Box::new(action))),
         );
-        self.insight.refactor_this = Some(RefactorThis { items, selected: 0 });
+        self.insight.refactor_this = Some(RefactorThis {
+            title,
+            items,
+            selected: 0,
+        });
         self.insight.caret = Some(offset);
         cx.notify();
     }
@@ -198,6 +277,8 @@ impl FileEditor {
 /// The list popup.
 #[derive(IntoElement)]
 pub(super) struct RefactorThisView {
+    title: SharedString,
+    has_rename: bool,
     titles: Vec<SharedString>,
     selected: usize,
     rename_shortcut: Option<SharedString>,
@@ -208,7 +289,7 @@ impl RenderOnce for RefactorThisView {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let mut list = PopupList::new();
         for (ix, title) in self.titles.into_iter().enumerate() {
-            if ix == 1 {
+            if self.has_rename && ix == 1 {
                 list = list.child(Separator::horizontal());
             }
             // `ActionSelectionAid.NUMBERING`: 1 to 9, then 0.
@@ -220,7 +301,8 @@ impl RenderOnce for RefactorThisView {
             let editor = self.editor.clone();
             let mut row =
                 PopupListRow::new(("refactor-this", ix), text).selected(ix == self.selected);
-            if ix == 0
+            if self.has_rename
+                && ix == 0
                 && let Some(shortcut) = &self.rename_shortcut
             {
                 row = row.shortcut(shortcut.clone());
@@ -238,6 +320,6 @@ impl RenderOnce for RefactorThisView {
         }
         div()
             .occlude()
-            .child(JbPopup::new().title(TITLE).child(list))
+            .child(JbPopup::new().title(self.title).child(list))
     }
 }

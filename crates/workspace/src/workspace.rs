@@ -61,6 +61,12 @@ fn toolbar_slot(cx: &App) -> gpui_kit::Div {
         .pr(ij_px(insets.right, cx))
 }
 
+/// The layout to restore when leaving Zen Mode.
+struct ZenLayout {
+    fullscreen: bool,
+    visible: Vec<SharedString>,
+}
+
 /// The expanded main menu bar (`ExpandableMenu`): which group is open,
 /// and what its items act on.
 struct MainMenuBar {
@@ -248,6 +254,7 @@ pub struct Workspace {
     detector: DoubleModifierDetector,
     /// The expanded main menu bar and its open group.
     main_menu: Option<MainMenuBar>,
+    zen: Option<ZenLayout>,
     /// What had focus when the last mouse button went down, before the
     /// click moved it: the main menu acts on that view.
     focus_before_click: Option<FocusHandle>,
@@ -258,6 +265,7 @@ pub struct Workspace {
     /// for the run configurations popup to open under it.
     run_selector_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     search: Option<Entity<SearchEverywhereStub>>,
+    action_hint: Option<ActionHint>,
     empty_editor: Option<AnyView>,
     store: Option<LayoutStore>,
     save_task: Option<Task<()>>,
@@ -361,10 +369,12 @@ impl Workspace {
             active_panel: None,
             detector: DoubleModifierDetector::new(),
             main_menu: None,
+            zen: None,
             focus_before_click: None,
             vcs_widget_bounds: Default::default(),
             run_selector_bounds: Default::default(),
             search: None,
+            action_hint: None,
             empty_editor: None,
             store,
             save_task: None,
@@ -957,7 +967,12 @@ impl Workspace {
     pub fn layout(&self, cx: &App) -> WorkspaceLayout {
         let manager = self.tool_windows.read(cx);
         let dock = self.dock.read(cx).dump(cx);
-        WorkspaceLayout::new(manager.visible_ids(), manager.weights(), Some(&dock))
+        // Zen mode is transient. Do not persist a stripped-down layout.
+        let visible = self
+            .zen
+            .as_ref()
+            .map_or_else(|| manager.visible_ids(), |state| state.visible.clone());
+        WorkspaceLayout::new(visible, manager.weights(), Some(&dock))
             .with_color_index(self.color_index)
     }
 
@@ -986,11 +1001,43 @@ impl Workspace {
         }));
     }
 
+    /// Temporarily hide tool windows, stripes and the status bar and
+    /// return to the window's previous fullscreen state on exit.
+    pub(crate) fn toggle_zen_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(state) = self.zen.take() {
+            if state.fullscreen != window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+            self.tool_windows.update(cx, |manager, cx| {
+                manager.hide_all(window, cx);
+                for id in state.visible {
+                    manager.show(&id, window, cx);
+                }
+            });
+        } else {
+            self.zen = Some(ZenLayout {
+                fullscreen: window.is_fullscreen(),
+                visible: self.tool_windows.read(cx).visible_ids(),
+            });
+            if !window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+            self.tool_windows
+                .update(cx, |manager, cx| manager.hide_all(window, cx));
+        }
+        self.focus_editor_area(window, cx);
+        cx.notify();
+    }
+
     // Overlays.
 
     /// Expands the main menu bar in place of the hamburger button, with
     /// the File menu open (`ExpandableMenu.switchState`).
     pub fn open_main_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_main_menu(0, window, cx);
+    }
+
+    fn start_main_menu(&mut self, group: usize, window: &mut Window, cx: &mut Context<Self>) {
         let tool_windows: Rc<[(ActionId, SharedString)]> = self
             .tool_windows
             .read(cx)
@@ -1007,13 +1054,13 @@ impl Workspace {
         let action_context = window.focused(cx).unwrap_or_else(|| self.focus.clone());
         let target = main_menu::MenuTarget::capture(window);
         self.main_menu = Some(MainMenuBar {
-            group: 0,
+            group,
             menu: None,
             action_context,
             target,
             tool_windows,
         });
-        self.open_main_menu_group(0, window, cx);
+        self.open_main_menu_group(group, window, cx);
     }
 
     /// Opens the popup of the main menu group `group` under its name.
@@ -1146,6 +1193,8 @@ impl Workspace {
 
     fn render_header(&self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = *cx.ij_tokens().main_toolbar();
+        let persistent =
+            ij_ui::AppearanceOptions::get(cx).enabled(ij_ui::AppearanceOption::MainMenuBar);
         TitleBar::new()
             // The header draws IntelliJ's window buttons itself.
             .window_controls(false)
@@ -1155,7 +1204,7 @@ impl Workspace {
             .pl(ij_px(tokens.product_icon_inset(), cx))
             .text_color(tokens.foreground())
             .child(ProductIcon)
-            .when(self.main_menu.is_none(), |this| {
+            .when(!persistent && self.main_menu.is_none(), |this| {
                 this.child(
                     div()
                         .flex_none()
@@ -1185,49 +1234,51 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .map(|this| match &self.main_menu {
-                        // The expanded menu bar takes the hamburger's place
-                        // and the left widgets'; the rest of the toolbar
-                        // stays, dimmed under a shadow that closes the menu
-                        // when clicked (`ExpandableMenu.ShadowComponent`).
-                        Some(bar) => {
-                            let shadow = tokens
-                                .background()
-                                .with_alpha(cx.ij_tokens().menu().bar_shadow_alpha());
-                            this.ml(ij_px(tokens.product_icon_gap(), cx))
-                                .child(self.render_main_menu_bar(bar, cx))
-                                .child(
-                                    div()
-                                        .relative()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .h_full()
-                                        .pr(ij_px(tokens.placeholder_inset(), cx))
-                                        .children(self.render_toolbar_end(cx))
-                                        .child(
-                                            div()
-                                                .id("main-menu-shadow")
-                                                .absolute()
-                                                .inset_0()
-                                                .occlude()
-                                                .bg(shadow)
-                                                .on_mouse_down(
-                                                    gpui_kit::MouseButton::Left,
-                                                    cx.listener(|this, _, window, cx| {
-                                                        this.close_main_menu(true, window, cx);
-                                                    }),
-                                                ),
-                                        ),
-                                )
-                        }
-                        None => this
-                            .px(ij_px(tokens.placeholder_inset(), cx))
-                            .children(self.render_toolbar_start(cx))
-                            .children(self.render_toolbar_end(cx)),
-                    }),
+                    .map(
+                        |this| match self.main_menu.as_ref().filter(|_| !persistent) {
+                            // The expanded menu bar takes the hamburger's place
+                            // and the left widgets'; the rest of the toolbar
+                            // stays, dimmed under a shadow that closes the menu
+                            // when clicked (`ExpandableMenu.ShadowComponent`).
+                            Some(_) => {
+                                let shadow = tokens
+                                    .background()
+                                    .with_alpha(cx.ij_tokens().menu().bar_shadow_alpha());
+                                this.ml(ij_px(tokens.product_icon_gap(), cx))
+                                    .child(self.render_main_menu_bar(cx))
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h_full()
+                                            .pr(ij_px(tokens.placeholder_inset(), cx))
+                                            .children(self.render_toolbar_end(cx))
+                                            .child(
+                                                div()
+                                                    .id("main-menu-shadow")
+                                                    .absolute()
+                                                    .inset_0()
+                                                    .occlude()
+                                                    .bg(shadow)
+                                                    .on_mouse_down(
+                                                        gpui_kit::MouseButton::Left,
+                                                        cx.listener(|this, _, window, cx| {
+                                                            this.close_main_menu(true, window, cx);
+                                                        }),
+                                                    ),
+                                            ),
+                                    )
+                            }
+                            None => this
+                                .px(ij_px(tokens.placeholder_inset(), cx))
+                                .children(self.render_toolbar_start(cx))
+                                .children(self.render_toolbar_end(cx)),
+                        },
+                    ),
             )
             .child(FrameButtonRow::new(self.frame_buttons.clone()))
     }
@@ -1316,11 +1367,14 @@ impl Workspace {
     /// group names, the open one selected with its popup under it.
     /// Pressing a name opens its group, or closes the open one; while a
     /// group is open, pointing at another opens that one.
-    fn render_main_menu_bar(&self, bar: &MainMenuBar, cx: &Context<Self>) -> impl IntoElement {
+    fn render_main_menu_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let tokens = *cx.ij_tokens().menu();
         let toolbar = *cx.ij_tokens().main_toolbar();
         let outer = tokens.bar_selection_outer_insets();
-        let open = bar.menu.as_ref().map(|(menu, _)| (bar.group, menu.clone()));
+        let open = self
+            .main_menu
+            .as_ref()
+            .and_then(|bar| bar.menu.as_ref().map(|(menu, _)| (bar.group, menu.clone())));
         div()
             .id("main-menu-bar")
             .flex()
@@ -1354,6 +1408,11 @@ impl Workspace {
                                 .is_some_and(|bar| bar.group == ix && bar.menu.is_some())
                             {
                                 this.close_main_menu(true, window, cx);
+                            } else if this.main_menu.is_none() {
+                                if let Some(before) = this.focus_before_click.take() {
+                                    before.focus(window, cx);
+                                }
+                                this.start_main_menu(ix, window, cx);
                             } else {
                                 this.open_main_menu_group(ix, window, cx);
                             }
@@ -1511,7 +1570,31 @@ impl Workspace {
             .child(
                 button(cx).child(
                     ToolbarButton::icon("run-more", icons::general::MORE_VERTICAL)
-                        .tooltip("More Actions"),
+                        .tooltip("More Actions")
+                        .on_click(|event, window, cx| {
+                            ij_ui::open_context_menu(
+                                event.position(),
+                                window,
+                                cx,
+                                |mut menu, window, cx| {
+                                    for id in [
+                                        "ChooseRunConfiguration",
+                                        "ChooseDebugConfiguration",
+                                        "editRunConfigurations",
+                                        "ViewBreakpoints",
+                                    ] {
+                                        if let Some(text) = actions::action_text(id, cx) {
+                                            menu = menu.item(
+                                                ij_ui::MenuItem::run_action(id, text, cx).disabled(
+                                                    !actions::is_action_enabled(id, window, cx),
+                                                ),
+                                            );
+                                        }
+                                    }
+                                    menu
+                                },
+                            );
+                        }),
                 ),
             )
             .when(!live, |this| {
@@ -1691,6 +1774,7 @@ impl Workspace {
             ToolWindowAnchor::Bottom => (Axis::Vertical, HandleEdge::Leading),
         };
         let hide_id = id.clone();
+        let options_id = id.clone();
         // Content with its own header (the Project view) draws it itself.
         let header = (!descriptor.has_own_header()).then(|| {
             ToolWindowHeader::new(
@@ -1703,14 +1787,40 @@ impl Workspace {
                     SharedString::from(format!("tool-window-options-{id}")),
                     icons::general::MORE_VERTICAL,
                 )
-                .tooltip("Options"),
+                .tooltip("Options")
+                .on_click(cx.listener(
+                    move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                        let manager = this.tool_windows.clone();
+                        let id = options_id.clone();
+                        ij_ui::open_context_menu(event.position(), window, cx, |menu, _, cx| {
+                            menu.item(ij_ui::MenuItem::new("Hide").on_click(move |window, cx| {
+                                manager.update(cx, |manager, cx| manager.hide(&id, window, cx));
+                            }))
+                            .item(ij_ui::MenuItem::run_action(
+                                "HideAllWindows",
+                                "Hide All Tool Windows",
+                                cx,
+                            ))
+                            .separator()
+                            .item(ij_ui::MenuItem::run_action(
+                                "StoreDefaultLayout",
+                                "Save Layout",
+                                cx,
+                            ))
+                            .item(ij_ui::MenuItem::run_action(
+                                "RestoreDefaultLayout",
+                                "Restore Layout",
+                                cx,
+                            ))
+                        });
+                    },
+                )),
             )
             .action(
                 ActionButton::new(
                     SharedString::from(format!("tool-window-hide-{id}")),
                     icons::general::HIDE,
                 )
-                .action("HideActiveWindow")
                 .tooltip("Hide")
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.tool_windows
@@ -1960,12 +2070,43 @@ impl Workspace {
             .w_full()
             .h(ij_px(tokens.height(tokens.text_height()), cx))
             .px(ij_px(tokens.horizontal_padding(), cx))
-            .child(self.render_navigation_bar(item.as_ref(), cx))
+            .when_else(
+                ij_ui::AppearanceOptions::get(cx).enabled(ij_ui::AppearanceOption::NavigationBar),
+                |this| this.child(self.render_navigation_bar(item.as_ref(), cx)),
+                |this| this.child(div().flex_1()),
+            )
             .children(widgets)
     }
 
     fn render_overlays(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let mut overlays = Vec::new();
+        if let Some(hint) = &self.action_hint
+            && cx
+                .try_global::<PresentationAssistant>()
+                .is_some_and(|p| p.0)
+        {
+            let status = cx.ij_tokens().status_bar();
+            let gap = ij_px(cx.ij_tokens().settings().label_gap(), cx);
+            overlays.push(
+                deferred(
+                    div()
+                        .id("presentation-assistant")
+                        .test_support()
+                        .absolute()
+                        .bottom(ij_px(status.height(status.text_height()), cx) + gap)
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            JbPopup::new()
+                                .max_w(relative(0.8))
+                                .child(div().p(gap).text_ellipsis().child(hint.text.clone())),
+                        ),
+                )
+                .into_any_element(),
+            );
+        }
         let toolbar = *cx.ij_tokens().main_toolbar();
         if let Some(search) = &self.search {
             overlays.push(
@@ -2024,6 +2165,55 @@ const SAVE_DELAY_MS: u64 = 500;
 /// The Search Everywhere stand-in's share of the window width.
 const SEARCH_POPUP_WIDTH: f32 = 0.5;
 
+struct PresentationAssistant(bool);
+
+impl Global for PresentationAssistant {}
+
+/// Show the name and current shortcut of commands dispatched through a project window.
+pub fn set_presentation_assistant(enabled: bool, cx: &mut App) {
+    cx.set_global(PresentationAssistant(enabled));
+}
+
+struct ActionHint {
+    text: SharedString,
+    _hide: Task<()>,
+}
+
+impl Workspace {
+    fn show_action_hint(
+        &mut self,
+        action: &RunAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Capture runs before the focused view handles the command. Do not
+        // interrupt dispatch or display an unavailable keymap alternative.
+        if !cx
+            .try_global::<PresentationAssistant>()
+            .is_some_and(|p| p.0)
+            || !actions::is_action_enabled(action.id(), window, cx)
+        {
+            return;
+        }
+        let Some(spec) = ActionRegistry::global(cx).spec(action.id()) else {
+            return;
+        };
+        let text = match ij_ui::shortcut_text(action.id(), cx) {
+            Some(shortcut) => format!("{}   {shortcut}", spec.text()).into(),
+            None => spec.text().clone(),
+        };
+        let hide = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.action_hint = None;
+                cx.notify();
+            });
+        });
+        self.action_hint = Some(ActionHint { text, _hide: hide });
+        cx.notify();
+    }
+}
+
 impl Focusable for Workspace {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -2032,7 +2222,7 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = cx.ij_tokens();
+        let tokens = *cx.ij_tokens();
         let gradient_center = self.gradient_center(cx);
         // The line around a client-side decorated frame on Linux
         // (`Window.undecorated.border`); a maximized or full-screen window
@@ -2091,6 +2281,7 @@ impl Render for Workspace {
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
                 this.focus_before_click = window.focused(cx);
             }))
+            .capture_action(cx.listener(Self::show_action_hint))
             .on_action(actions::handle_run_action)
             .on_action(cx.listener(Self::on_focus_editor))
             .on_action(cx.listener(Self::close_overlay))
@@ -2101,6 +2292,17 @@ impl Render for Workspace {
                 |this| this.child(frame_gradient(gradient_center, self.color_index, cx)),
             )
             .child(self.render_header(window, cx))
+            .when(
+                ij_ui::AppearanceOptions::get(cx).enabled(ij_ui::AppearanceOption::MainMenuBar),
+                |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .h(ij_px(tokens.menu().item_height(), cx))
+                            .child(self.render_main_menu_bar(cx)),
+                    )
+                },
+            )
             .child(
                 div()
                     .flex()
@@ -2108,11 +2310,17 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(self.render_left_stripe(window, cx))
+                    .when(self.zen.is_none(), |this| {
+                        this.child(self.render_left_stripe(window, cx))
+                    })
                     .child(pane)
-                    .children(self.render_right_stripe(window, cx)),
+                    .when(self.zen.is_none(), |this| {
+                        this.children(self.render_right_stripe(window, cx))
+                    }),
             )
-            .child(self.render_status_bar(cx))
+            .when(self.zen.is_none(), |this| {
+                this.child(self.render_status_bar(cx))
+            })
             .children(overlays)
     }
 }

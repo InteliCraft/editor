@@ -135,6 +135,16 @@ impl ActionRegistry {
         self.handlers.contains_key(id)
     }
 
+    /// Whether a global handler or at least one view implements the command.
+    /// A command picker can offer it even when its view lacks focus.
+    pub fn has_implementation(&self, id: &str) -> bool {
+        self.has_handler(id)
+            || self
+                .view_actions
+                .values()
+                .any(|ids| ids.iter().any(|action| action.as_str() == id))
+    }
+
     /// Declares that a view whose element has the key context `context`
     /// handles `ids` in its own [`RunAction`] listener, so they are enabled
     /// while focus is in that view (see [`is_enabled`](Self::is_enabled)).

@@ -36,6 +36,7 @@ fn project_name(root: &Path) -> String {
 /// (Project tool window, status bar, language servers), and the plugins'
 /// contributions. Call it from a window's build closure.
 pub fn project_workspace(root: &Path, window: &mut Window, cx: &mut App) -> Entity<Workspace> {
+    settings::observe_appearance(window);
     let handle = window.window_handle();
     let name = project_name(root);
     // Restored tabs are built while the workspace is; they ask for this.
@@ -148,6 +149,7 @@ fn pick_project_folder(
 pub fn open_welcome(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<WelcomeView>)>> {
     let options = workspace::window_options(cx);
     gpui_kit::open_window(options, cx, |window, cx| {
+        settings::observe_appearance(window);
         window.set_window_title(welcome::HOME_NAME);
         let handle = window.window_handle();
         let view = cx.new(|cx| WelcomeView::new(window, cx));

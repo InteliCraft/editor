@@ -30,11 +30,7 @@ impl SettingsDialog {
         self.text_input(NEW_SCOPE, "", window, cx, |_, _| {});
         if let Some(input) = self.input(NEW_SCOPE) {
             input.update(cx, |input, cx| {
-                input.set_placeholder(
-                    "Tests, Non-Project Files, or a pattern such as docs/**",
-                    window,
-                    cx,
-                )
+                input.set_placeholder("Scope name or project pattern such as docs/**", window, cx)
             });
         }
         self.rebuild_file_color_choices(window, cx);
@@ -231,8 +227,8 @@ impl SettingsDialog {
             )
             .child(comment(
                 &[
-                    "Scopes: Tests, Non-Project Files, or a pattern over the project path",
-                    "(* within a name, ** across folders). The first matching scope wins.",
+                    "Use a name from Scopes, Tests, Non-Project Files, or a path pattern.",
+                    "The first matching scope wins.",
                 ],
                 cx,
             ))

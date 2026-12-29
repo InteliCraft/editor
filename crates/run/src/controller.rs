@@ -595,21 +595,30 @@ impl RunController {
     }
 
     /// The configuration Build › Build Project runs: `cargo build` for a
-    /// Cargo project, none for other projects.
+    /// Cargo project or the configured build task for another project.
     pub fn build_configuration(&self) -> Option<RunConfiguration> {
-        self.root.join("Cargo.toml").is_file().then(|| {
-            RunConfiguration::cargo(
-                BUILD_PROJECT,
-                crate::CargoSettings::new(crate::CargoCommand::Build),
-            )
-        })
+        self.root
+            .join("Cargo.toml")
+            .is_file()
+            .then(|| {
+                RunConfiguration::cargo(
+                    BUILD_PROJECT,
+                    crate::CargoSettings::new(crate::CargoCommand::Build),
+                )
+            })
+            .or_else(|| self.configurations.get("build").cloned())
     }
 
     /// Build › Build Project (`CompileDirty`): builds the project in a Run
     /// tab, through the same executor as any run. Returns `None` when the
     /// project has no build this can run.
     pub fn build_project(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<RunId> {
-        let config = self.build_configuration()?;
+        let mut config = self.build_configuration()?;
+        if let crate::ConfigurationKind::Cargo(settings) = &mut config.kind {
+            settings
+                .args
+                .extend(crate::build_flags(cx).iter().map(|flag| (*flag).to_owned()));
+        }
         Some(self.run(config, window, cx))
     }
 
@@ -1077,6 +1086,41 @@ impl RunController {
         popup::open_ij_menu(position, Some(min_width), window, cx, move |menu, _, cx| {
             configurations_menu(menu, &configs, controller, cx)
         });
+    }
+
+    /// A one-click debug selector listing only supported configurations.
+    pub(crate) fn choose_debug_configuration(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let controller = cx.weak_entity();
+        popup::open_ij_menu(
+            popup::default_position(window),
+            None,
+            window,
+            cx,
+            |mut menu, _, cx| {
+                for config in self
+                    .configurations
+                    .all()
+                    .filter(|config| self.is_debuggable(config))
+                {
+                    let controller = controller.clone();
+                    let name = config.name.clone();
+                    menu = menu.item(MenuItem::new(name.clone()).icon(config.icon()).on_click(
+                        move |_, cx| {
+                            let _ = controller
+                                .update(cx, |controller, cx| controller.debug_named(&name, cx));
+                        },
+                    ));
+                }
+                if menu.is_empty() {
+                    menu = menu.item(MenuItem::new("No debuggable configurations").disabled(true));
+                }
+                menu.separator().item(MenuItem::run_action(
+                    "editRunConfigurations",
+                    "Edit Configurations…",
+                    cx,
+                ))
+            },
+        );
     }
 
     // Editor context.

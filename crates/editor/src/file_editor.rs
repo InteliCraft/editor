@@ -51,12 +51,16 @@ use crate::syntax::{Breadcrumb, SyntaxTree};
 mod edit_actions;
 mod find_bar;
 mod format;
+mod history;
 mod insight;
 mod parameter_info;
 mod quick_definition;
 mod refactor_this;
 mod rename;
 mod split;
+mod templates;
+pub use history::{recently_changed, set_history_directory};
+pub use templates::init_templates;
 
 pub use edit_actions::{
     TextEdit, duplicate, join_lines, toggle_block_comment, toggle_line_comment,
@@ -70,6 +74,9 @@ pub const FILE_EDITOR_CONTEXT: &str = "FileEditor";
 /// enabled in menus while focus is in an editor.
 pub fn file_editor_actions() -> impl Iterator<Item = &'static str> {
     [
+        "LocalHistory.ShowHistory",
+        "InsertLiveTemplate",
+        "SaveFileAsTemplate",
         "CodeCompletion",
         "ShowIntentionActions",
         "GotoLine",
@@ -81,6 +88,10 @@ pub fn file_editor_actions() -> impl Iterator<Item = &'static str> {
         "FindUsages",
         "ShowUsages",
         "HighlightUsagesInFile",
+        "FindUsagesInFile",
+        "ShowSettingsAndFindUsages",
+        "GotoNextElementUnderCaretUsage",
+        "GotoPrevElementUnderCaretUsage",
     ]
     .into_iter()
     .chain(insight::ACTIONS.iter().copied())
@@ -1063,12 +1074,28 @@ impl FileEditor {
             return Task::ready(Err(anyhow!("the buffer has no file")));
         };
         let text = self.state.read(cx).text().clone();
+        let previous = (text != self.saved_text
+            && self.saved_text.len() <= history::MAX_SIZE
+            && crate::EditorOptions::get(cx).local_history)
+            .then(|| self.saved_text.clone());
+        let directory = history::directory(cx);
         let document = self.document.with_text(text.to_string());
         cx.spawn(async move |this, cx| {
             let to_write = document.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { to_write.write(&path) })
+                .spawn(async move {
+                    to_write.write(&path)?;
+                    if let Some((old, dir)) = previous.zip(directory)
+                        && let Err(error) = history::record(&dir, &path, &old.to_string())
+                    {
+                        log::warn!(
+                            "Could not save local history for {}: {error}",
+                            path.display()
+                        );
+                    }
+                    Ok(())
+                })
                 .await;
             this.update(cx, |this, cx| this.finish_save(text, document, result, cx))
                 .context("the editor closed during the save")?
@@ -1090,6 +1117,11 @@ impl FileEditor {
                         view.document = document.clone();
                         view.update_dirty(cx);
                     });
+                }
+                if text != self.saved_text
+                    && let Some(path) = &self.path
+                {
+                    history::changed(path, cx);
                 }
                 self.saved_text = text;
                 if let Some(lsp) = &self.lsp
@@ -1503,7 +1535,18 @@ impl FileEditor {
             "FindUsages" => self.run_usages_action(crate::UsagesMode::FindWindow, window, cx),
             "ShowUsages" => self.run_usages_action(crate::UsagesMode::Popup, window, cx),
             "HighlightUsagesInFile" => self.toggle_usages_in_file(window, cx),
+            "FindUsagesInFile" => {
+                self.run_usages_action(crate::UsagesMode::CurrentFile, window, cx)
+            }
+            "ShowSettingsAndFindUsages" => {
+                self.run_usages_action(crate::UsagesMode::ChooseScope, window, cx)
+            }
+            "GotoNextElementUnderCaretUsage" => self.jump_to_usage(true, cx),
+            "GotoPrevElementUnderCaretUsage" => self.jump_to_usage(false, cx),
             id if insight::handles(id) => self.run_insight_action(id, window, cx),
+            "LocalHistory.ShowHistory" => self.show_history(window, cx),
+            "InsertLiveTemplate" => self.choose_template(window, cx),
+            "SaveFileAsTemplate" => self.save_template(window, cx),
             id if edit_actions::handles(id) => self.run_edit_action(id, window, cx),
             _ => cx.propagate(),
         }
@@ -1648,6 +1691,10 @@ impl FileEditor {
     }
 
     fn on_indent_inline(&mut self, _: &IndentInline, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popups.read(cx).lookup().is_none() && self.expand_template(window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let state = self.state.clone();
         let confirmed = self.popups.update(cx, |popups, cx| {
             popups.lookup().is_some() && popups.confirm_lookup(None, true, state, window, cx)

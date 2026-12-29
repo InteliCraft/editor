@@ -1,0 +1,30 @@
+# A suggestion is shown once per session, only for a verified, attested
+# Marketplace package. First matching rule for this project wins.
+[[plugin]]
+id = "lang-deno"
+languages = ["typescript", "javascript", "tsx"]
+project_files = ["deno.json", "deno.jsonc"]
+
+[[plugin]]
+id = "lang-typescript"
+languages = ["typescript", "javascript", "tsx"]
+
+[[plugin]]
+id = "lang-rust"
+languages = ["rust"]
+
+[[plugin]]
+id = "lang-python"
+languages = ["python"]
+
+[[plugin]]
+id = "lang-go"
+languages = ["go"]
+
+[[plugin]]
+id = "lang-cpp"
+languages = ["c", "cpp"]
+
+[[plugin]]
+id = "lang-xml"
+languages = ["xml"]

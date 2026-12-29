@@ -30,7 +30,10 @@ fn sync(cx: &mut App) {
     else {
         return;
     };
+    crate::external_tools::sync(&settings, cx);
     editor::set_editor_options(editor_options(&settings), cx);
+    let build = settings.build_tools;
+    run::set_build_options(build.release, build.workspace, build.offline, cx);
     vcs::set_commit_message_rules(commit_rules(&settings), cx);
     sync_debugger(&settings, cx);
     workspace::set_notification_display_types(
@@ -63,6 +66,7 @@ pub(crate) fn editor_options(settings: &UserSettings) -> editor::EditorOptions {
         soft_wraps: general.soft_wraps,
         soft_wrap_files: general.soft_wrap_files.clone(),
         smart_home: general.smart_home,
+        local_history: general.local_history,
         strip_trailing_spaces: match general.strip_trailing_spaces {
             settings::StripTrailingSpaces::None => editor::StripTrailingSpaces::None,
             settings::StripTrailingSpaces::Modified => editor::StripTrailingSpaces::Modified,
@@ -116,7 +120,13 @@ fn file_colors(settings: &UserSettings) -> project::FileColors {
                 let scope = match rule.scope.as_str() {
                     settings::TESTS_SCOPE => project::FileScope::Tests,
                     settings::NON_PROJECT_SCOPE => project::FileScope::NonProject,
-                    pattern => project::FileScope::Pattern(pattern.to_owned()),
+                    name => project::FileScope::Pattern(
+                        settings
+                            .scopes
+                            .get(name)
+                            .cloned()
+                            .unwrap_or_else(|| name.to_owned()),
+                    ),
                 };
                 let color = match rule.color {
                     FileColor::Yellow => project::FileColorName::Yellow,
@@ -163,6 +173,19 @@ fn publish_language_servers(cx: &mut App) {
     let Some(languages) = crate::Intelicraft::language_servers(cx) else {
         return;
     };
+    settings::set_language_server_monitor(
+        languages.read(cx).manager().clone(),
+        |window, cx| {
+            let session = crate::Intelicraft::session(window.window_handle(), cx)?;
+            Some(session.read(cx).root().to_path_buf())
+        },
+        |key, cx| {
+            if let Some(languages) = crate::Intelicraft::language_servers(cx) {
+                languages.update(cx, |languages, cx| languages.restart(key, cx));
+            }
+        },
+        cx,
+    );
     let publish = |languages: &gpui_kit::Entity<crate::LanguageServers>, cx: &mut App| {
         let servers = languages
             .read(cx)
@@ -216,4 +239,23 @@ fn trace_keystrokes(cx: &mut App) {
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn file_colors_resolve_named_scopes_against_each_project_root() {
+        let mut settings = UserSettings::default();
+        settings.scopes.insert("Manual".into(), "docs/**".into());
+        settings.file_colors.rules = vec![settings::FileColorRule::new("Manual", FileColor::Blue)];
+        let colors = file_colors(&settings);
+        let scope = &colors.rules[0].0;
+        let file = Path::new("/app/docs/intro.md");
+        assert!(scope.contains(file, Some(Path::new("/app"))));
+        assert!(!scope.contains(file, Some(Path::new("/other"))));
+        assert!(!scope.contains(Path::new("/app/src/main.rs"), Some(Path::new("/app"))));
+    }
 }

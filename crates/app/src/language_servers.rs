@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use editor::FileEditor;
 use gpui_kit::{
-    AppContext as _, Context, Entity, EntityId, EventEmitter, SharedString, Subscription, Task,
-    WeakEntity,
+    AppContext as _, Context, Entity, EntityId, EventEmitter, IntoElement, Render, SharedString,
+    Subscription, Task, WeakEntity, Window, div,
 };
 use indexmap::IndexMap;
 use lang_lsp::{
@@ -21,6 +21,66 @@ use toolchain::ToolDirs;
 /// as they activate, independently of the editor's syntax grammars.
 pub fn builtin_servers() -> Vec<LspServerConfig> {
     Vec::new()
+}
+
+/// One indicator per project. Surface failures before ongoing work so a
+/// healthy server cannot hide another language's problem.
+pub(crate) struct ServerStatusWidget {
+    manager: Entity<LspServerManager>,
+    root: PathBuf,
+    _subscription: Subscription,
+}
+
+impl ServerStatusWidget {
+    pub(crate) fn new(
+        manager: Entity<LspServerManager>,
+        root: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscription = cx.subscribe(&manager, |this, _, event, cx| {
+            if let LspManagerEvent::StatusChanged { key, .. } = event
+                && key.root() == this.root
+            {
+                cx.notify();
+            }
+        });
+        Self {
+            manager,
+            root,
+            _subscription: subscription,
+        }
+    }
+
+    fn label(&self, cx: &gpui_kit::App) -> Option<&'static str> {
+        self.manager
+            .read(cx)
+            .servers()
+            .filter(|(key, _)| key.root() == self.root)
+            .filter_map(|(_, status)| match status {
+                ServerStatus::Failed(_) => Some((0, "LSP failed")),
+                ServerStatus::Restarting => Some((1, "LSP restarting")),
+                ServerStatus::Starting => Some((2, "LSP starting")),
+                ServerStatus::Running => Some((3, "LSP running")),
+                ServerStatus::Stopped => None,
+            })
+            .min()
+            .map(|(_, label)| label)
+    }
+}
+
+impl Render for ServerStatusWidget {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(label) = self.label(cx) else {
+            return div().into_any_element();
+        };
+        ij_ui::StatusBarWidget::new("status-language-servers")
+            .text(label)
+            .tooltip("Open Language Servers")
+            .on_click(|_, window, cx| {
+                settings::open_settings(settings::SettingsPage::LanguageServers, window, cx)
+            })
+            .into_any_element()
+    }
 }
 
 struct Candidate {
@@ -37,7 +97,11 @@ enum Resolution {
 
 /// File checks and compiler discovery run off the UI thread, once a plugin
 /// has registered a server for the language.
-fn resolve(candidates: Vec<Candidate>, root: &Path) -> Option<Resolution> {
+fn resolve(
+    candidates: Vec<Candidate>,
+    root: &Path,
+    trusted_locations: Option<&[PathBuf]>,
+) -> Option<Resolution> {
     let has_file = |name: &String| root.join(name).is_file();
     let Candidate {
         config,
@@ -51,7 +115,13 @@ fn resolve(candidates: Vec<Candidate>, root: &Path) -> Option<Resolution> {
     let key = ServerKey::new(config.id().clone(), root);
     if !custom_command && let Some(tool) = options.tool() {
         return Some(
-            match toolchain::js::compiler(tool, config.command(), root, &ToolDirs::detect()) {
+            match toolchain::js::compiler_in_locations(
+                tool,
+                config.command(),
+                root,
+                &ToolDirs::detect(),
+                trusted_locations,
+            ) {
                 Ok(Some(compiler)) => {
                     let args = config.arg_list().to_vec();
                     Resolution::Use(Box::new(
@@ -150,11 +220,12 @@ struct EditorBinding {
 pub struct LanguageServers {
     manager: Entity<LspServerManager>,
     editors: HashMap<EntityId, EditorBinding>,
-    reported: HashSet<SharedString>,
+    reported: HashSet<ServerKey>,
     /// Registration order determines priority. The last provider of each id wins.
     configs: IndexMap<SharedString, Vec<Registration>>,
     /// Settings › Language Servers, by server id.
     overrides: HashMap<SharedString, ServerOverride>,
+    trusted_locations: Option<Vec<PathBuf>>,
     installing: HashSet<&'static str>,
     _subscription: Subscription,
 }
@@ -229,6 +300,22 @@ impl LanguageServers {
                 LspManagerEvent::ApplyEdit { request, .. } => {
                     apply_server_edit(request.clone(), cx)
                 }
+                LspManagerEvent::Refresh { key, method }
+                    if matches!(
+                        method.as_str(),
+                        "workspace/inlayHint/refresh" | "workspace/semanticTokens/refresh"
+                    ) =>
+                {
+                    for binding in this.editors.values() {
+                        if binding.resolved.as_ref() == Some(key.server_id())
+                            && binding.root == key.root()
+                            && let Some(editor) = binding.editor.upgrade()
+                        {
+                            let state = editor.read(cx).editor_state().clone();
+                            state.update(cx, |state, cx| state.refresh(cx));
+                        }
+                    }
+                }
                 _ => {}
             },
         );
@@ -238,6 +325,7 @@ impl LanguageServers {
             reported: HashSet::new(),
             configs: registered,
             overrides: HashMap::new(),
+            trusted_locations: None,
             installing: HashSet::new(),
             _subscription: subscription,
         }
@@ -246,6 +334,31 @@ impl LanguageServers {
     /// The server manager: statuses, progress and diagnostics.
     pub fn manager(&self) -> &Entity<LspServerManager> {
         &self.manager
+    }
+
+    /// Restart just this project's server. If executable discovery or the
+    /// initial launch failed, retry discovery for the waiting editors too.
+    pub(crate) fn restart(&mut self, key: &ServerKey, cx: &mut Context<Self>) {
+        if !self.is_enabled(key.server_id()) {
+            return;
+        }
+        self.reported.remove(key);
+        let waiting = self
+            .editors
+            .values()
+            .filter(|binding| {
+                binding.root == key.root() && binding.resolved.as_ref() == Some(key.server_id())
+            })
+            .filter_map(|binding| binding.editor.upgrade())
+            .filter(|editor| editor.read(cx).language_service().is_none())
+            .collect::<Vec<_>>();
+        if waiting.is_empty() || self.manager.read(cx).service(key).is_some() {
+            self.manager
+                .update(cx, |manager, cx| manager.restart_server(key, cx));
+        }
+        for editor in waiting {
+            self.attach(&editor, key.root(), cx);
+        }
     }
 
     /// Adds or replaces a server configuration. With a `language_id` the
@@ -324,7 +437,7 @@ impl LanguageServers {
             }
         }
         for id in changed {
-            self.reported.remove(id);
+            self.reported.retain(|key| key.server_id() != id);
             let config = self.config(id).map(|config| self.effective(config.clone()));
             self.manager.update(cx, |manager, cx| {
                 manager.unregister_config(id, cx);
@@ -361,10 +474,27 @@ impl LanguageServers {
         overrides: HashMap<SharedString, ServerOverride>,
         cx: &mut Context<Self>,
     ) {
+        let locations = cx
+            .try_global::<settings::SettingsStore>()
+            .map(|store| store.settings())
+            .filter(|user| user.restrict_local_compilers)
+            .map(|user| user.trusted_locations.clone());
+        let trust_changed = self.trusted_locations != locations;
+        self.trusted_locations = locations;
         let changed: Vec<_> = self
             .configs
             .keys()
-            .filter(|id| self.overrides.get(*id) != overrides.get(*id))
+            .filter(|id| {
+                self.overrides.get(*id) != overrides.get(*id)
+                    || (trust_changed
+                        && self
+                            .configs
+                            .get(*id)
+                            .and_then(|providers| providers.last())
+                            .is_some_and(|provider| {
+                                provider.options.tool() == Some(toolchain::js::TYPESCRIPT)
+                            }))
+            })
             .cloned()
             .collect();
         self.overrides = overrides;
@@ -496,19 +626,24 @@ impl LanguageServers {
         candidates: Vec<Candidate>,
         cx: &mut Context<Self>,
     ) -> Task<()> {
+        let trusted_locations = self.trusted_locations.clone();
         cx.spawn(async move |this, cx| {
             let lookup_root = root.clone();
             let resolution = cx
-                .background_spawn(async move { resolve(candidates, &lookup_root) })
+                .background_spawn(async move {
+                    resolve(candidates, &lookup_root, trusted_locations.as_deref())
+                })
                 .await;
             let Ok(Some((key, start))) = this.update(cx, |this, cx| {
                 let config = match resolution? {
                     Resolution::Use(config) => *config,
                     Resolution::Missing(key) => {
+                        this.editors.get_mut(&id)?.resolved = Some(key.server_id().clone());
                         this.report_missing(&key, cx);
                         return None;
                     }
                     Resolution::MissingTool(key, tool) => {
+                        this.editors.get_mut(&id)?.resolved = Some(key.server_id().clone());
                         this.editors.get_mut(&id)?.waiting_for = Some(tool.name);
                         this.report_missing_tool(&key, tool, cx);
                         return None;
@@ -621,7 +756,7 @@ impl LanguageServers {
                     .map(|entry| entry.config.id().clone())
                     .collect();
                 for id in affected {
-                    this.reported.remove(&id);
+                    this.reported.retain(|key| key.server_id() != &id);
                 }
                 cx.emit(LanguageServersEvent::ToolInstalled {
                     root,
@@ -665,8 +800,13 @@ impl LanguageServers {
         install: Option<SharedString>,
         cx: &mut Context<Self>,
     ) {
-        if !self.reported.insert(key.server_id().clone()) {
+        if !self.reported.insert(key.clone()) {
             return;
+        }
+        if self.manager.read(cx).status(key).is_none() {
+            self.manager.update(cx, |manager, cx| {
+                manager.unavailable(key.clone(), title.clone(), cx)
+            });
         }
         log::warn!(target: "lsp", "{title}: {message}");
         cx.emit(LanguageServersEvent::Unavailable {

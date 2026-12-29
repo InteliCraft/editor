@@ -41,6 +41,27 @@ pub use windows::{
 pub fn init(cx: &mut App) {
     editor::set_usages_host(cx, |query, mode, window, cx| match mode {
         UsagesMode::Popup => show_usages_popup(query, window, cx),
+        UsagesMode::CurrentFile => find_usages(query.with_scope(true, false), window, cx),
+        UsagesMode::ChooseScope => {
+            let position = query.anchor().unwrap_or_else(|| {
+                let size = window.viewport_size();
+                gpui_kit::point(size.width / 3., size.height / 5.)
+            });
+            ij_ui::open_context_menu(position, window, cx, |mut menu, _, _| {
+                for (title, file_only, include) in [
+                    ("Project Files", false, false),
+                    ("Project Files Including Declaration", false, true),
+                    ("Current File", true, false),
+                    ("Current File Including Declaration", true, true),
+                ] {
+                    let query = query.clone().with_scope(file_only, include);
+                    menu = menu.item(ij_ui::MenuItem::new(title).on_click(move |window, cx| {
+                        find_usages(query.clone(), window, cx);
+                    }));
+                }
+                menu
+            });
+        }
         _ => find_usages(query, window, cx),
     });
     cx.set_global(editor::RefactoringPreviewHost(std::rc::Rc::new(

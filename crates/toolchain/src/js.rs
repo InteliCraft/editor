@@ -151,10 +151,50 @@ pub fn compiler(
     root: &Path,
     dirs: &ToolDirs,
 ) -> Result<Option<Compiler>, &'static Tool> {
+    compiler_in_locations(tool, program, root, dirs, None)
+}
+
+/// Resolve the built-in TypeScript command with optional restrictions on
+/// local discovery. An empty allowlist always uses the pinned compiler.
+/// Project and compiler paths are resolved before checking containment,
+/// so a symlink outside a selected directory cannot expand the allowlist.
+pub fn compiler_in_locations(
+    tool: &str,
+    program: &Path,
+    root: &Path,
+    dirs: &ToolDirs,
+    trusted_locations: Option<&[PathBuf]>,
+) -> Result<Option<Compiler>, &'static Tool> {
     if tool != TYPESCRIPT || program != Path::new("tsc") {
         return Ok(None);
     }
-    typescript_compiler(root, dirs)
+    let compiler = match trusted_locations {
+        None => typescript_compiler(root, dirs),
+        Some(locations) => {
+            let trusted = |path: &Path| {
+                path.canonicalize().is_ok_and(|path| {
+                    locations
+                        .iter()
+                        .any(|folder| folder.is_absolute() && path.starts_with(folder))
+                })
+            };
+            let modules = root.join("node_modules");
+            let local = if trusted(root) && trusted(&modules.join("typescript/package.json")) {
+                compiler_in(&modules, CompilerOrigin::Project, dirs).filter(|compiler| {
+                    let executable = compiler
+                        .args
+                        .first()
+                        .map(Path::new)
+                        .unwrap_or(&compiler.command);
+                    trusted(executable)
+                })
+            } else {
+                None
+            };
+            local.or_else(|| pinned_compiler(dirs))
+        }
+    };
+    compiler
         .map(Some)
         .ok_or_else(|| crate::tool(TYPESCRIPT).expect("TypeScript is pinned"))
 }
@@ -164,6 +204,10 @@ pub fn typescript_compiler(root: &Path, dirs: &ToolDirs) -> Option<Compiler> {
     if let Some(compiler) = compiler_in(&root.join("node_modules"), CompilerOrigin::Project, dirs) {
         return Some(compiler);
     }
+    pinned_compiler(dirs)
+}
+
+fn pinned_compiler(dirs: &ToolDirs) -> Option<Compiler> {
     let tool = crate::tool(TYPESCRIPT)?;
     let installed = dirs.installed(tool)?;
     compiler_in(
@@ -269,6 +313,33 @@ mod tests {
         let compiler = typescript_compiler(&project, &dirs).unwrap();
         assert_eq!(compiler.origin(), CompilerOrigin::Project);
         assert!(compiler.command().starts_with(project.join("node_modules")));
+
+        let restricted = |folders: &[PathBuf]| {
+            compiler_in_locations(TYPESCRIPT, Path::new("tsc"), &project, &dirs, Some(folders))
+                .unwrap()
+                .unwrap()
+                .origin()
+        };
+        assert_eq!(restricted(&[]), CompilerOrigin::Pinned);
+        assert_eq!(
+            restricted(&[project.canonicalize().unwrap()]),
+            CompilerOrigin::Project
+        );
+        assert_eq!(
+            restricted(&[temp.path().join("proj")]),
+            CompilerOrigin::Pinned
+        );
+        #[cfg(unix)]
+        {
+            let modules = project.join("node_modules");
+            let outside = temp.path().join("outside");
+            std::fs::rename(&modules, &outside).unwrap();
+            std::os::unix::fs::symlink(&outside, &modules).unwrap();
+            assert_eq!(
+                restricted(&[project.canonicalize().unwrap()]),
+                CompilerOrigin::Pinned
+            );
+        }
     }
 
     #[test]

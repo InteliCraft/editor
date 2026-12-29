@@ -666,11 +666,21 @@ async fn the_app_menu_commands_are_enabled(cx: &mut TestAppContext) {
             "Git.Pull",
             "Git.Branches",
             "CompileDirty",
+            "CompileProject",
+            "ChooseDebugConfiguration",
+            "ToggleZenMode",
+            "ToggleFullScreen",
+            "ShowNavBar",
+            "ShowProjectStructureSettings",
+            "InvalidateCaches",
+            "HelpTopics",
+            "ShowTips",
+            "GotoTest",
+            "FileStructurePopup",
+            "InspectCode",
         ] {
             assert!(actions::is_action_enabled(id, window, cx), "{id}");
         }
-        // Still without a handler: disabled.
-        assert!(!actions::is_action_enabled("InvalidateCaches", window, cx));
     });
 }
 
@@ -881,4 +891,44 @@ async fn lifecycle_renaming_a_file_or_parent_tracks_unsaved_tab(cx: &mut TestApp
         std::fs::read_to_string(renamed).unwrap(),
         format!("keep{MAIN_RS}")
     );
+}
+
+#[gpui_kit::test]
+async fn go_to_test_round_trips_between_source_and_test(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let source = fixture.root.join("src/lib.rs");
+    let test = fixture.root.join("tests/lib.rs");
+    std::fs::create_dir_all(test.parent().unwrap()).unwrap();
+    std::fs::write(&test, "#[test] fn works() {}\n").unwrap();
+    start(cx, options(&fixture));
+    let (window, workspace) = open(cx, &fixture.root).await;
+    open_from_tree(cx, window, &source);
+    for expected in [test, source] {
+        win(cx, window, |window, cx| {
+            assert!(actions::run_action("GotoTest", window, cx));
+        });
+        cx.run_until_parked();
+        let tab = active_tab(cx, &workspace);
+        cx.read(|cx| assert_eq!(tab.read(cx).path(), expected));
+    }
+}
+
+#[gpui_kit::test]
+async fn view_menu_preferences_are_saved(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    start(cx, options(&fixture));
+    let (window, _) = open(cx, &fixture.root).await;
+    win(cx, window, |window, cx| {
+        assert_eq!(actions::toggle_state("ShowNavBar", cx), Some(true));
+        assert!(actions::run_action("ShowNavBar", window, cx));
+        assert!(actions::run_action("QuickChangeLookAndFeel", window, cx));
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(actions::toggle_state("ShowNavBar", cx), Some(false));
+        let store = settings::SettingsStore::global(cx);
+        let reloaded = settings::SettingsStore::load(store.path().map(Path::to_path_buf));
+        assert_eq!(store.settings().appearance, reloaded.settings().appearance);
+        assert!(!store.settings().appearance.sync_with_os);
+    });
 }

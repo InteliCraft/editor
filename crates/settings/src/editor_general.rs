@@ -27,6 +27,7 @@ const STRIP_MODES: [StripTrailingSpaces; 2] =
 /// "Classic Light".
 fn scheme_label(name: &str) -> String {
     match name {
+        "" => "Theme default".to_owned(),
         "Default" => "Classic Light".to_owned(),
         other => other.to_owned(),
     }
@@ -83,15 +84,13 @@ impl SettingsDialog {
         cx: &mut Context<Self>,
     ) {
         let names = ij_theme::editor_scheme_names(cx);
-        let current = match self.pending.color_scheme.scheme.as_str() {
-            "" => cx
-                .ij_theme()
-                .default_scheme_name()
-                .unwrap_or_default()
-                .to_owned(),
-            name => name.to_owned(),
-        };
-        let selected = names.iter().position(|name| *name == current);
+        // Keep the theme default distinct from an explicit override so
+        // users can opt back into following theme and system changes.
+        let mut names = names;
+        names.push(String::new());
+        let selected = names
+            .iter()
+            .position(|name| *name == self.pending.color_scheme.scheme);
         let labels = names
             .iter()
             .map(|name| SharedString::from(scheme_label(name)))
@@ -266,6 +265,13 @@ impl SettingsDialog {
                             general.remove_trailing_blank_lines,
                             cx,
                             |general, on| general.remove_trailing_blank_lines = on,
+                        )))
+                        .child(check_row(cx).child(self.general_box(
+                            "settings-local-history",
+                            "Keep the last 20 saved versions in Local History (plain text, up to 2 MiB each)",
+                            general.local_history,
+                            cx,
+                            |general, on| general.local_history = on,
                         )))
                         .child(check_row(cx).child(self.general_box(
                             "settings-ensure-line-feed",

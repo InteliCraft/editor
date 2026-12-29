@@ -77,6 +77,14 @@ pub struct MenuItem {
 }
 
 impl MenuItem {
+    fn toggle_id(&self) -> Option<&str> {
+        self.action
+            .as_ref()?
+            .as_any()
+            .downcast_ref::<RunAction>()
+            .map(|action| action.id().as_str())
+    }
+
     /// An item showing `text` that does nothing until given an action or a
     /// handler.
     pub fn new(text: impl Into<SharedString>) -> Self {
@@ -458,6 +466,17 @@ impl IjMenu {
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         match self.entries.get(ix) {
             Some(Entry::Item(item)) if !item.disabled => {
+                // Dispatch a registered toggle in place. Restoring focus here
+                // would blur the menu and dismiss the entire submenu chain.
+                if crate::AppearanceOptions::get(cx).enabled(crate::AppearanceOption::KeepPopups)
+                    && item.handler.is_none()
+                    && let Some(id) = item.toggle_id()
+                    && actions::toggle_state(id, cx).is_some()
+                    && actions::run_action(id, window, cx)
+                {
+                    cx.notify();
+                    return;
+                }
                 let handler = item.handler.clone();
                 let action = item.action.as_ref().map(|action| action.boxed_clone());
                 let context = self.resolved_action_context(cx);
@@ -573,7 +592,9 @@ impl IjMenu {
                 item.icon,
                 item.shortcut.clone(),
                 item.disabled,
-                item.checked,
+                item.toggle_id()
+                    .and_then(|id| actions::toggle_state(id, cx))
+                    .unwrap_or(item.checked),
                 false,
             ),
             Entry::Submenu {

@@ -86,10 +86,15 @@ impl UsageView {
         let (title, target, label, noun) = match &source {
             UsageSource::References(query) => {
                 let symbol = query.symbol().clone();
+                let scope = if query.file_only() {
+                    "Current File"
+                } else {
+                    "Project Files"
+                };
                 (
-                    SharedString::from(format!("{symbol} in Project Files")),
+                    SharedString::from(format!("{symbol} in {scope}")),
                     Some(symbol),
-                    SharedString::from("Usages in Project Files"),
+                    SharedString::from(format!("Usages in {scope}")),
                     "result",
                 )
             }
@@ -194,14 +199,19 @@ impl UsageView {
         self.cancel = Arc::new(AtomicBool::new(false));
         match self.source.clone() {
             UsageSource::References(query) => {
-                let request = query
-                    .service()
-                    .references(query.document(), query.position(), false);
+                let request = query.service().references(
+                    query.document(),
+                    query.position(),
+                    query.include_declaration(),
+                );
                 self.searching = true;
                 self._search = cx.spawn_in(window, async move |this, cx| {
                     let locations = request.await.unwrap_or_default();
                     let _ = this.update_in(cx, |this, window, cx| {
-                        let usages = usages_from_locations(locations, cx);
+                        let mut usages = usages_from_locations(locations, cx);
+                        if query.file_only() {
+                            usages.retain(|usage| usage.path() == query.path());
+                        }
                         this.searching = false;
                         this.set_usages(usages, window, cx);
                     });

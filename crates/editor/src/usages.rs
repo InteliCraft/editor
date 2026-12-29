@@ -43,6 +43,10 @@ pub enum UsagesMode {
     FindWindow,
     /// Show Usages: the usages popup at the caret.
     Popup,
+    /// Restrict results to references in the active file.
+    CurrentFile,
+    /// Ask for scope and whether to include declarations.
+    ChooseScope,
 }
 
 /// The symbol whose usages to find: the service and document to ask, the
@@ -56,6 +60,8 @@ pub struct UsageQuery {
     symbol: SharedString,
     editor: WeakEntity<FileEditor>,
     anchor: Option<Point<Pixels>>,
+    file_only: bool,
+    include_declaration: bool,
 }
 
 impl UsageQuery {
@@ -75,7 +81,26 @@ impl UsageQuery {
             symbol: symbol.into(),
             editor: WeakEntity::new_invalid(),
             anchor: None,
+            file_only: false,
+            include_declaration: false,
         }
+    }
+
+    /// Choose the search scope for this query and subsequent reruns.
+    pub fn with_scope(mut self, file_only: bool, include_declaration: bool) -> Self {
+        self.file_only = file_only;
+        self.include_declaration = include_declaration;
+        self
+    }
+
+    /// Whether to restrict results to this document.
+    pub fn file_only(&self) -> bool {
+        self.file_only
+    }
+
+    /// Whether to request declaration locations as well as references.
+    pub fn include_declaration(&self) -> bool {
+        self.include_declaration
     }
 
     /// The service that answers `references`.
@@ -207,13 +232,27 @@ impl FileEditor {
         cx: &mut Context<Self>,
     ) {
         let Some(mut query) = self.usage_query(cx) else {
-            cx.propagate();
+            self.show_error_hint("No language service can find references in this file", cx);
             return;
         };
         query.editor = cx.weak_entity();
         window.defer(cx, move |window, cx| {
             show_usages(query, mode, window, cx);
         });
+    }
+
+    pub(crate) fn jump_to_usage(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let ranges = if self.usages.persistent.is_empty() {
+            &self.usages.caret
+        } else {
+            &self.usages.persistent
+        };
+        let offset = self.state.read(cx).cursor();
+        if let Some(target) = adjacent_usage(ranges, offset, forward) {
+            self.navigate_to(target, cx);
+        } else {
+            self.show_error_hint("No highlighted usages in this file", cx);
+        }
     }
 
     /// The ranges the usage highlights cover now: under the caret, and the
@@ -228,6 +267,22 @@ impl FileEditor {
                 .collect(),
         )
     }
+}
+
+fn adjacent_usage(ranges: &[(Range<usize>, bool)], offset: usize, forward: bool) -> Option<usize> {
+    let next = if forward {
+        ranges
+            .iter()
+            .find(|(range, _)| range.start > offset)
+            .or_else(|| ranges.first())
+    } else {
+        ranges
+            .iter()
+            .rev()
+            .find(|(range, _)| range.end <= offset)
+            .or_else(|| ranges.last())
+    };
+    next.map(|(range, _)| range.start)
 }
 
 /// The usage highlights of one editor.
@@ -421,6 +476,16 @@ impl FileEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_navigation_skips_the_current_range_and_wraps() {
+        let ranges = [(1..4, false), (8..11, true), (15..18, false)];
+        assert_eq!(adjacent_usage(&ranges, 9, true), Some(15));
+        assert_eq!(adjacent_usage(&ranges, 9, false), Some(1));
+        assert_eq!(adjacent_usage(&ranges, 1, false), Some(15));
+        assert_eq!(adjacent_usage(&ranges, 15, true), Some(1));
+        assert_eq!(adjacent_usage(&[], 3, true), None);
+    }
 
     #[test]
     fn identifier_at_finds_the_word_around_the_offset() {

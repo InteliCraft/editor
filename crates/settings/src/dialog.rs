@@ -31,7 +31,7 @@ use crate::widgets::{PushButton, group_title, ui_font};
 /// The key context of the dialog.
 pub const KEY_CONTEXT: &str = "SettingsDialog";
 
-/// The UI font sizes the Appearance page offers ("Use custom font").
+/// The UI font sizes the Appearance page offers.
 pub(crate) const UI_FONT_SIZES: [u32; 12] = [10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28];
 
 pub(crate) type TextSelect = SelectState<Vec<SharedString>>;
@@ -66,10 +66,10 @@ pub struct SettingsDialog {
     page: SettingsPage,
     expanded: HashSet<SettingsPage>,
     pub(crate) pending: UserSettings,
+    pub(crate) backup_message: Option<SharedString>,
     pub(crate) theme_select: Entity<TextSelect>,
     pub(crate) ui_size_select: Entity<TextSelect>,
-    /// "Use custom font": the UI font size differs from the default.
-    pub(crate) custom_font: bool,
+    pub(crate) pinned: bool,
     back: Vec<SettingsPage>,
     forward: Vec<SettingsPage>,
     font_select: Entity<TextSelect>,
@@ -77,6 +77,7 @@ pub struct SettingsDialog {
     line_height: Entity<InputState>,
     keymap_panel: Entity<KeymapPanel>,
     plugins_page: Option<Entity<PluginsPage>>,
+    pub(crate) server_panel: Option<Entity<crate::language_servers::ProjectServers>>,
     /// Tools > <plugin name> pages.
     pub(crate) plugin_settings: PluginSettingsState,
     /// The text fields of the feature pages, by element id.
@@ -156,7 +157,6 @@ impl SettingsDialog {
             .min_by_key(|(_, size)| (**size as f32 - pending.appearance.ui_font_size).abs() as u32)
             .map(|(index, _)| IndexPath::new(index));
         let ui_size_select = cx.new(|cx| SelectState::new(sizes, size_index, window, cx));
-        let custom_font = (pending.appearance.ui_font_size - UI_FONT_SIZE as f32).abs() > 0.01;
 
         let mut fonts: Vec<SharedString> = vec![ij_assets::EDITOR_FONT_FAMILY.into()];
         let mut system = cx.text_system().all_font_names();
@@ -251,7 +251,7 @@ impl SettingsDialog {
             pending,
             theme_select,
             ui_size_select,
-            custom_font,
+            pinned: true,
             back: Vec::new(),
             forward: Vec::new(),
             font_select,
@@ -259,6 +259,8 @@ impl SettingsDialog {
             line_height,
             keymap_panel,
             plugins_page: None,
+            backup_message: None,
+            server_panel: crate::language_servers::ProjectServers::for_window(window, cx),
             plugin_settings: PluginSettingsState::default(),
             inputs: HashMap::new(),
             choices: HashMap::new(),
@@ -294,12 +296,16 @@ impl SettingsDialog {
 
     /// Creates the text fields and combo boxes of the feature pages.
     fn create_page_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_appearance_controls(window, cx);
         self.create_editor_general_controls(window, cx);
         self.create_color_scheme_controls(window, cx);
         self.create_commit_inputs(window, cx);
+        self.create_data_editor_controls(window, cx);
         self.create_debugger_inputs(window, cx);
         self.create_notification_choices(window, cx);
         self.create_file_color_controls(window, cx);
+        self.create_scope_inputs(window, cx);
+        self.create_quick_list_inputs(window, cx);
         self.create_language_server_inputs(window, cx);
         self.create_proxy_inputs(window, cx);
         self.create_advanced_controls(window, cx);
@@ -607,12 +613,23 @@ fn page_match(page: SettingsPage, query: &str) -> Option<Vec<Range<usize>>> {
                 SettingsPage::Appearance => &[
                     "theme",
                     "sync with os",
-                    "custom font",
+                    "ui font size",
+                    "light theme",
+                    "dark theme",
                     "compact mode",
                     "main menu",
-                    "background image",
                     "tree views",
                 ],
+                SettingsPage::Accessibility => &["blink the editor caret", "editor text"],
+                SettingsPage::MenusToolbars => {
+                    &["navigation bar", "main menu", "menu icons", "toggle items"]
+                }
+                SettingsPage::BuildTools => &["cargo", "offline", "release", "workspace"],
+                SettingsPage::Updates => &["plugin updates", "repository index"],
+                SettingsPage::Passwords => {
+                    &["remember password", "forget password", "proxy password"]
+                }
+                SettingsPage::TrustedLocations => &["project-local compiler", "typescript"],
                 SettingsPage::EditorFont => &["font size", "line height"],
                 SettingsPage::EditorGeneral => &[
                     "soft wraps",
@@ -868,8 +885,12 @@ impl SettingsDialog {
                     .child(
                         ActionButton::new("settings-pin", icons::general::PIN)
                             .tooltip("Keep the Dialog Open")
-                            .selected(true)
-                            .disabled(true),
+                            .selected(self.pinned)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.pinned = !this.pinned;
+                                window.refresh();
+                                cx.notify();
+                            })),
                     ),
             )
     }
@@ -971,6 +992,10 @@ impl SettingsDialog {
     fn render_page(&self, cx: &mut Context<Self>) -> AnyElement {
         match self.page {
             SettingsPage::Appearance => self.render_appearance(cx),
+            SettingsPage::Accessibility => self.render_accessibility(cx),
+            SettingsPage::MenusToolbars => self.render_menus_toolbars(cx),
+            SettingsPage::Updates => self.render_updates(cx),
+            SettingsPage::BuildTools => self.render_build_tools(cx),
             SettingsPage::EditorFont => self.render_font(cx),
             SettingsPage::Keymap => self.keymap_panel.clone().into_any_element(),
             SettingsPage::Plugins => match &self.plugins_page {
@@ -978,6 +1003,10 @@ impl SettingsDialog {
                 None => empty_state("No plugins installed", cx),
             },
             SettingsPage::NodeJs => self.render_nodejs(cx),
+            SettingsPage::PathVariables | SettingsPage::ExternalTools => {
+                self.render_external_tools(cx)
+            }
+            SettingsPage::DataEditor => self.render_data_editor(cx),
             SettingsPage::ActionsOnSave => self.render_actions_on_save(cx),
             SettingsPage::EditorGeneral => self.render_editor_general(cx),
             SettingsPage::ColorScheme => self.render_color_scheme(cx),
@@ -985,12 +1014,25 @@ impl SettingsDialog {
             SettingsPage::Debugger => self.render_debugger(cx),
             SettingsPage::Notifications => self.render_notifications(cx),
             SettingsPage::FileColors => self.render_file_colors(cx),
+            SettingsPage::Scopes => self.render_scopes(cx),
+            SettingsPage::QuickLists => self.render_quick_lists(cx),
+            SettingsPage::PresentationAssistant => self.render_presentation_assistant(cx),
+            SettingsPage::McpServer | SettingsPage::McpClients => self.render_mcp(cx),
+            SettingsPage::RequiredPlugins => self.render_required_plugins(cx),
+            SettingsPage::BackupSync => self.render_backups(cx),
             SettingsPage::LanguageServers => self.render_language_servers(cx),
+            SettingsPage::Passwords => self.render_passwords(cx),
+            SettingsPage::TrustedLocations => self.render_trusted_locations(cx),
             SettingsPage::HttpProxy => self.render_proxy(cx),
             SettingsPage::AdvancedSettings => self.render_advanced(cx),
             page @ SettingsPage::PluginSettings(_) => self.render_plugin_settings(page, cx),
-            page if !self.children_of(page).is_empty() => self.render_group_page(cx),
-            page => placeholder_page(page, cx),
+            SettingsPage::AppearanceBehavior
+            | SettingsPage::SystemSettings
+            | SettingsPage::Editor
+            | SettingsPage::VersionControl
+            | SettingsPage::BuildExecutionDeployment
+            | SettingsPage::LanguagesFrameworks
+            | SettingsPage::Tools => self.render_group_page(cx),
         }
     }
 
@@ -1092,23 +1134,6 @@ fn empty_state(message: &'static str, cx: &App) -> AnyElement {
         .pt(ij_px(cx.ij_tokens().settings().group_gap(), cx))
         .text_color(cx.ij_tokens().text().info_foreground())
         .child(message)
-        .into_any_element()
-}
-
-/// A page Intelicraft has no settings for yet: its title as a group and a
-/// comment, the way IntelliJ shows a configurable whose plugin is missing.
-fn placeholder_page(page: SettingsPage, cx: &App) -> AnyElement {
-    let tokens = *cx.ij_tokens().settings();
-    div()
-        .flex()
-        .flex_col()
-        .child(group_title(page.title(), cx))
-        .child(
-            div()
-                .pl(ij_px(tokens.check_box_indent(), cx))
-                .text_color(cx.ij_tokens().text().info_foreground())
-                .child("Intelicraft does not have these settings yet."),
-        )
         .into_any_element()
 }
 

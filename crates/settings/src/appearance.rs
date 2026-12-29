@@ -1,30 +1,27 @@
 //! Appearance & Behavior > Appearance (`AppearanceConfigurable`).
-//! Only effective preferences are interactive. Unavailable controls have
-//! no local state that would disappear when the dialog is closed.
 
 use gpui_kit::component::select::Select;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, IntoElement, SharedString, div};
 use ij_assets::icons;
-use ij_theme::tokens::UI_FONT_SIZE;
 use ij_theme::{ActiveIjTheme as _, ij_px, ij_radius};
 use ij_ui::{ActionButton, AppearanceOption};
 
 use crate::dialog::{SettingsDialog, TextSelect};
-use crate::widgets::{CheckBox, ComboField, PushButton, comment, group_title, ui_font};
+use crate::widgets::{CheckBox, comment, group_title, ui_font};
 
-/// A row, with its backing preference or a disabled placeholder.
+/// A row and its backing preference.
 struct OptionRow {
     id: &'static str,
     label: &'static str,
-    setting: Option<AppearanceOption>,
+    setting: AppearanceOption,
     comment: &'static [&'static str],
 }
 
 const fn option(
     id: &'static str,
     label: &'static str,
-    setting: Option<AppearanceOption>,
+    setting: AppearanceOption,
     comment: &'static [&'static str],
 ) -> OptionRow {
     OptionRow {
@@ -39,13 +36,13 @@ const UI_OPTIONS_LEFT: &[OptionRow] = &[
     option(
         "full-path",
         "Always show full path in window header",
-        Some(AppearanceOption::FullPath),
+        AppearanceOption::FullPath,
         &[],
     ),
     option(
         "project-colors",
         "Use project colors in main toolbar",
-        Some(AppearanceOption::ProjectColors),
+        AppearanceOption::ProjectColors,
         &[
             "Distinguish projects with different toolbar",
             "colors at a glance.",
@@ -54,25 +51,22 @@ const UI_OPTIONS_LEFT: &[OptionRow] = &[
     option(
         "keep-popups",
         "Keep popups open for toggle items",
-        None,
+        AppearanceOption::KeepPopups,
         &[],
     ),
 ];
 
 const UI_OPTIONS_RIGHT: &[OptionRow] = &[
-    option("alt-dnd", "Drag-and-drop with Alt pressed only", None, &[]),
-    option("smooth-scrolling", "Smooth scrolling", None, &[]),
     option(
-        "mnemonics-controls",
-        "Enable mnemonics in controls",
-        None,
+        "main-menu",
+        "Always show the main menu bar",
+        AppearanceOption::MainMenuBar,
         &[],
     ),
-    option("mnemonics-menu", "Enable mnemonics in menu", None, &[]),
     option(
         "menu-icons",
         "Display icons in menu items",
-        Some(AppearanceOption::MenuIcons),
+        AppearanceOption::MenuIcons,
         &[],
     ),
 ];
@@ -81,13 +75,13 @@ const TREE_VIEWS: [OptionRow; 2] = [
     option(
         "indent-guides",
         "Show indent guides",
-        Some(AppearanceOption::IndentGuides),
+        AppearanceOption::IndentGuides,
         &[],
     ),
     option(
         "smaller-indents",
         "Use smaller indents",
-        Some(AppearanceOption::SmallerIndents),
+        AppearanceOption::SmallerIndents,
         &[],
     ),
 ];
@@ -95,7 +89,7 @@ const TREE_VIEWS: [OptionRow; 2] = [
 const BACKGROUND: OptionRow = option(
     "tool-window-background",
     "Different tool window background",
-    Some(AppearanceOption::ToolWindowBackground),
+    AppearanceOption::ToolWindowBackground,
     &[],
 );
 
@@ -112,9 +106,7 @@ impl SettingsDialog {
     fn option_box(&self, option: &OptionRow, cx: &mut Context<Self>) -> CheckBox {
         let control = CheckBox::new(SharedString::from(format!("settings-{}", option.id)))
             .label(option.label);
-        let Some(setting) = option.setting else {
-            return control.disabled(true);
-        };
+        let setting = option.setting;
         control
             .checked(self.pending.appearance.options.enabled(setting))
             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
@@ -176,6 +168,49 @@ impl SettingsDialog {
             .into_any_element()
     }
 
+    pub(crate) fn create_appearance_controls(
+        &mut self,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        for (dark, id) in [
+            (false, "settings-light-theme"),
+            (true, "settings-dark-theme"),
+        ] {
+            let names: Vec<_> = ij_theme::themes(cx)
+                .iter()
+                .filter(|theme| theme.is_dark() == dark)
+                .map(|theme| SharedString::from(theme.id().to_owned()))
+                .collect();
+            let appearance = &self.pending.appearance;
+            let preference = if dark {
+                &appearance.dark_theme
+            } else {
+                &appearance.light_theme
+            };
+            let selected = names
+                .iter()
+                .position(|name| name.as_ref() == preference.as_str())
+                .or(Some(0));
+            self.choice(
+                id,
+                names.clone(),
+                selected,
+                window,
+                cx,
+                move |settings, index| {
+                    if let Some(name) = names.get(index) {
+                        if dark {
+                            settings.appearance.dark_theme = name.to_string();
+                        } else {
+                            settings.appearance.light_theme = name.to_string();
+                        }
+                    }
+                },
+            );
+        }
+    }
+
     pub(crate) fn render_appearance(&self, cx: &mut Context<Self>) -> AnyElement {
         let tokens = *cx.ij_tokens().settings();
         let row = ij_px(tokens.combo_row_height(), cx);
@@ -183,44 +218,52 @@ impl SettingsDialog {
         let small = ij_px(tokens.row_gap() + tokens.small_gap(), cx);
         let label_gap = ij_px(tokens.label_gap(), cx);
         let indent = ij_px(tokens.check_box_indent(), cx);
-        let after_columns = ij_px(tokens.after_columns_gap(), cx);
-        let default_gap = ij_px(tokens.group_indent(), cx);
-        let custom_font = self.custom_font;
         let compact = self.pending.appearance.compact;
-        let scheme = self.pending.appearance.theme_kind().id().to_owned();
-        let size = self.pending.appearance.ui_font_size;
-
-        let theme_row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .h(row)
-            .gap(label_gap)
-            .child("Theme:")
-            .child(self.combo(
+        let sync = self.pending.appearance.sync_with_os;
+        let theme = if sync {
+            self.combo_box(
+                "settings-light-theme",
+                ij_px(tokens.theme_combo_width(), cx),
+                cx,
+            )
+        } else {
+            self.combo(
                 &self.theme_select,
                 "settings-theme",
                 tokens.theme_combo_width(),
                 cx,
-            ))
+            )
+        };
+        let theme_row = div()
+            .flex()
+            .items_center()
+            .h(row)
+            .gap(label_gap)
+            .child(if sync { "Light theme:" } else { "Theme:" })
+            .child(theme)
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .ml(default_gap - label_gap)
-                    .gap(label_gap)
-                    .child(
-                        CheckBox::new("settings-sync-with-os")
-                            .label("Sync with OS")
-                            .disabled(true),
-                    )
-                    .child(
-                        ActionButton::new("settings-sync-preferences", icons::general::SETTINGS)
-                            .tooltip("Preferred themes")
-                            .disabled(true),
-                    ),
+                CheckBox::new("settings-sync-with-os")
+                    .label("Sync with OS")
+                    .checked(sync)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.pending.appearance.sync_with_os = *checked;
+                        cx.notify();
+                    })),
             );
+        let dark_row = sync.then(|| {
+            div()
+                .flex()
+                .items_center()
+                .h(row)
+                .mt(gap)
+                .gap(label_gap)
+                .child("Dark theme:")
+                .child(self.combo_box(
+                    "settings-dark-theme",
+                    ij_px(tokens.theme_combo_width(), cx),
+                    cx,
+                ))
+        });
 
         let scheme_row = div()
             .flex()
@@ -231,15 +274,11 @@ impl SettingsDialog {
             .pl(indent)
             .gap(label_gap)
             .child("Editor color scheme:")
-            .child(
-                ComboField::new(
-                    "settings-editor-scheme",
-                    scheme_name(&scheme),
-                    ij_px(tokens.scheme_combo_width(), cx),
-                )
-                .hint("Theme default")
-                .disabled(true),
-            )
+            .child(self.combo_box(
+                crate::editor_general::SCHEME,
+                ij_px(tokens.scheme_combo_width(), cx),
+                cx,
+            ))
             .child(
                 ActionButton::new("settings-scheme-preferences", icons::general::SETTINGS)
                     .tooltip("Color Scheme Settings")
@@ -268,61 +307,19 @@ impl SettingsDialog {
                 cx,
             ));
 
-        let size_control = if custom_font {
-            self.combo(
-                &self.ui_size_select,
-                "settings-ui-font-size",
-                tokens.size_combo_width(),
-                cx,
-            )
-        } else {
-            ComboField::new(
-                "settings-ui-font-size",
-                format_size(size),
-                ij_px(tokens.size_combo_width(), cx),
-            )
-            .editable(true)
-            .disabled(true)
-            .into_any_element()
-        };
         let font_row = div()
             .flex()
-            .flex_row()
             .items_center()
             .h(row)
             .mt(ij_px(tokens.group_gap() - tokens.comment_bottom_gap(), cx))
             .gap(label_gap)
-            .child(
-                CheckBox::new("settings-custom-font")
-                    .label("Use custom font:")
-                    .checked(custom_font)
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.custom_font = *checked;
-                        if !*checked {
-                            this.pending.appearance.ui_font_size = UI_FONT_SIZE as f32;
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(
-                ComboField::new(
-                    "settings-ui-font",
-                    ij_assets::UI_FONT_FAMILY,
-                    ij_px(tokens.font_combo_width(), cx),
-                )
-                .disabled(true),
-            )
-            .child(
-                div()
-                    .ml(default_gap - label_gap)
-                    .text_color(if custom_font {
-                        cx.ij_tokens().text().foreground()
-                    } else {
-                        cx.ij_tokens().text().disabled_foreground()
-                    })
-                    .child("Size:"),
-            )
-            .child(size_control);
+            .child("UI font size:")
+            .child(self.combo(
+                &self.ui_size_select,
+                "settings-ui-font-size",
+                tokens.size_combo_width(),
+                cx,
+            ));
 
         let compact_option = div()
             .flex()
@@ -357,42 +354,6 @@ impl SettingsDialog {
             )
             .child(self.column(UI_OPTIONS_RIGHT, cx));
 
-        let main_menu_row = div()
-            .flex()
-            .flex_row()
-            .items_start()
-            .mt(after_columns)
-            .pl(indent)
-            .gap(label_gap)
-            .child(div().flex().items_center().h(row).child("Main menu:"))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div().flex().items_center().h(row).child(
-                            ComboField::new(
-                                "settings-main-menu",
-                                "Hide under Hamburger Button",
-                                ij_px(tokens.main_menu_combo_width(), cx),
-                            )
-                            .disabled(true),
-                        ),
-                    )
-                    .child(comment(&["Main menu customization is unavailable"], cx)),
-            );
-
-        let background_row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .h(row)
-            .mt(after_columns)
-            .child(indent_spacer(cx))
-            .child(
-                PushButton::new("settings-background-image", "Background Image…").disabled(true),
-            );
-
         let tree_views = div()
             .flex()
             .flex_row()
@@ -406,6 +367,7 @@ impl SettingsDialog {
             .flex_col()
             .whitespace_nowrap()
             .child(theme_row)
+            .children(dark_row)
             .child(scheme_row)
             .child(tool_window_row)
             .child(font_row)
@@ -415,8 +377,6 @@ impl SettingsDialog {
                     .child(group_title("UI Options", cx)),
             )
             .child(ui_options)
-            .child(main_menu_row)
-            .child(background_row)
             .child(
                 div()
                     .mt(ij_px(tokens.group_gap() + tokens.row_gap(), cx))
@@ -453,15 +413,104 @@ fn indented(element: AnyElement, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The editor scheme each theme uses by default.
-fn scheme_name(theme: &str) -> &'static str {
-    if theme.contains("Light") {
-        "Light"
-    } else {
-        "Islands Dark"
+impl SettingsDialog {
+    pub(crate) fn render_accessibility(&self, cx: &mut Context<Self>) -> AnyElement {
+        let tokens = *cx.ij_tokens().settings();
+        div()
+            .flex()
+            .flex_col()
+            .gap(ij_px(tokens.row_gap(), cx))
+            .child(group_title("Interface", cx))
+            .child(crate::dialog::form_row(
+                "UI font size:",
+                self.combo(
+                    &self.ui_size_select,
+                    "settings-ui-font-size",
+                    tokens.size_combo_width(),
+                    cx,
+                ),
+                cx,
+            ))
+            .child(crate::widgets::line(
+                CheckBox::new("settings-caret-blinking")
+                    .label("Blink the editor caret")
+                    .checked(self.pending.editor_general.caret_blinking)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.pending.editor_general.caret_blinking = *checked;
+                        cx.notify();
+                    })),
+            ))
+            .child(self.option_row(&TREE_VIEWS[0], cx))
+            .child(group_title("Editor text", cx))
+            .child(self.render_font(cx))
+            .into_any_element()
     }
-}
 
-fn format_size(size: f32) -> SharedString {
-    SharedString::from(format!("{}", size.round() as i32))
+    pub(crate) fn render_menus_toolbars(&self, cx: &mut Context<Self>) -> AnyElement {
+        const NAVIGATION: OptionRow = option(
+            "navigation-bar",
+            "Show the navigation bar",
+            AppearanceOption::NavigationBar,
+            &[],
+        );
+        let gap = ij_px(cx.ij_tokens().settings().row_gap(), cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(gap)
+            .child(group_title("Main Menu", cx))
+            .child(self.column(UI_OPTIONS_RIGHT, cx))
+            .child(self.option_row(&UI_OPTIONS_LEFT[2], cx))
+            .child(group_title("Main Toolbar", cx))
+            .child(self.column(&UI_OPTIONS_LEFT[..2], cx))
+            .child(group_title("Status Bar", cx))
+            .child(self.option_row(&NAVIGATION, cx))
+            .into_any_element()
+    }
+
+    pub(crate) fn render_build_tools(&self, cx: &mut Context<Self>) -> AnyElement {
+        let build = self.pending.build_tools;
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .gap(ij_px(cx.ij_tokens().settings().row_gap(), cx))
+            .child(group_title("Cargo", cx))
+            .child(comment(
+                &["Applies to Build Project and Rebuild Project."],
+                cx,
+            ));
+        type Setter = fn(&mut crate::BuildToolSettings, bool);
+        let controls: [(&str, &str, bool, Setter); 3] = [
+            (
+                "settings-cargo-release",
+                "Build in release mode",
+                build.release,
+                |settings, value| settings.release = value,
+            ),
+            (
+                "settings-cargo-workspace",
+                "Build all workspace packages",
+                build.workspace,
+                |settings, value| settings.workspace = value,
+            ),
+            (
+                "settings-cargo-offline",
+                "Resolve dependencies offline",
+                build.offline,
+                |settings, value| settings.offline = value,
+            ),
+        ];
+        for (id, label, checked, set) in controls {
+            page = page.child(crate::widgets::line(
+                CheckBox::new(id)
+                    .label(label)
+                    .checked(checked)
+                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                        set(&mut this.pending.build_tools, *checked);
+                        cx.notify();
+                    })),
+            ));
+        }
+        page.into_any_element()
+    }
 }

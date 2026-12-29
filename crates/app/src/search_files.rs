@@ -23,6 +23,7 @@ use crate::{Intelicraft, ProjectSession};
 #[derive(Default)]
 struct FileIndex {
     by_root: HashMap<PathBuf, Arc<[FileEntry]>>,
+    revisions: HashMap<PathBuf, u64>,
     /// The root indexed most recently: the project Search falls back to
     /// when no window is active (while a popup takes focus, or headless).
     last_root: Option<PathBuf>,
@@ -96,7 +97,7 @@ impl FileProvider for ProjectFiles {
             .project()
             .read(cx)
             .recent_files()
-            .filter(|path| dirty.contains(path))
+            .filter(|path| dirty.contains(path) || editor::recently_changed(path, cx))
             .map(|path| entry_for(&root, path))
             .collect()
     }
@@ -150,13 +151,32 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
-fn reindex(root: PathBuf, cx: &mut App) {
+pub(crate) fn project_files(root: &Path, cx: &App) -> Arc<[FileEntry]> {
+    cx.try_global::<FileIndex>()
+        .and_then(|index| index.by_root.get(root))
+        .cloned()
+        .unwrap_or_default()
+}
+
+pub(crate) fn reindex(root: PathBuf, cx: &mut App) {
+    // An earlier scan can finish after a manual invalidation. Publish
+    // only the latest scan requested for this project.
+    let revision = cx
+        .default_global::<FileIndex>()
+        .revisions
+        .entry(root.clone())
+        .or_default();
+    *revision += 1;
+    let revision = *revision;
     let walk_root = root.clone();
     let task = cx.background_spawn(async move { walk(&walk_root) });
     cx.spawn(async move |cx| {
         let files = task.await;
         cx.update(|cx| {
             let index = cx.default_global::<FileIndex>();
+            if index.revisions.get(&root) != Some(&revision) {
+                return;
+            }
             index.last_root = Some(root.clone());
             index.by_root.insert(root, files);
         });

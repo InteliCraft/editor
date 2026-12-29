@@ -1,6 +1,8 @@
 //! The `intelicraft` binary: parses the command line and starts the
 //! application composed in the library.
 
+mod mcp;
+
 use std::path::PathBuf;
 
 use gpui_kit::TaskExt as _;
@@ -12,6 +14,7 @@ usage: intelicraft [OPTIONS] [PATH]
 Opens the folder PATH as a project. Without PATH, shows the Welcome screen.
 
 options:
+      --mcp                serve read-only IDE metadata over stdio when enabled
       --plugins-dev <DIR>  also load the plugin package in DIR (repeatable);
                            the INTELICRAFT_PLUGINS_DEV variable lists more
   -h, --help               print this help
@@ -27,6 +30,7 @@ struct Args {
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
+    Mcp,
     Run(Args),
     Help,
     Version,
@@ -37,6 +41,7 @@ fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Comm
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--mcp") => return Ok(Command::Mcp),
             Some("-h" | "--help") => return Ok(Command::Help),
             Some("-V" | "--version") => return Ok(Command::Version),
             Some("--plugins-dev") => {
@@ -58,6 +63,13 @@ fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Comm
 fn main() {
     let args = match parse_args(std::env::args_os().skip(1)) {
         Ok(Command::Run(args)) => args,
+        Ok(Command::Mcp) => {
+            if let Err(error) = mcp::run() {
+                eprintln!("intelicraft: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Ok(Command::Help) => {
             println!("{USAGE}");
             return;
