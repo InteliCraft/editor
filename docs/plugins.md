@@ -638,12 +638,16 @@ language the editor highlights with a built-in grammar.
 
 ## Publishing to the marketplace
 
-The marketplace is the registry repository
-[`InteliCraft/plugins`](https://github.com/InteliCraft/plugins); its README
-has the details.
+The marketplace is the server at
+[plugins.intelicraft.dev](https://plugins.intelicraft.dev)
+([`InteliCraft/marketplace`](https://github.com/InteliCraft/marketplace)),
+which serves the signed index, counts installs and keeps users' star
+ratings (given on [intelicraft.dev](https://intelicraft.dev/plugins)). The
+registry repository [`InteliCraft/plugins`](https://github.com/InteliCraft/plugins)
+says which plugins exist; its README has the details.
 
-1. **Keep the plugin in its own GitHub repository.** Its stars are its
-   rating and its issues are where users report problems.
+1. **Keep the plugin in its own GitHub repository.** Its issues are where
+   users report problems.
 2. **Release with the publish action.** Add
    `.github/workflows/release.yml`:
 
@@ -670,7 +674,8 @@ has the details.
    Publishing a GitHub release tagged with the manifest's version (`v1.0.0`)
    builds the component for `wasm32-wasip2` (when the plugin has one) and
    the grammars the manifest declares, packs `<id>-<version>.zip`,
-   attests its provenance and attaches it to the release. See
+   attests its provenance, attaches it to the release and lists it in the
+   marketplace with the job's OIDC token, within seconds. See
    [`InteliCraft/actions`](https://github.com/InteliCraft/actions) for every
    input. [`InteliCraft/hello-toolwindow`](https://github.com/InteliCraft/hello-toolwindow)
    is a complete example.
@@ -684,8 +689,8 @@ has the details.
    ```
 
    The registry's check validates the newest release the way Intelicraft
-   does; after the merge, later releases appear in the index within the
-   hour.
+   does. After the merge, re-run the newest release's job to list it; later
+   releases list themselves.
 
 The zip holds `plugin.toml` and the component (if the plugin has code) at
 its root, optionally `README.md` (the marketplace page) and `icon.svg`,

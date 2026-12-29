@@ -44,9 +44,9 @@ what it stands for.
 | Languages | 9 | 0 | 0 | 6 | 60% |
 | Settings | 11 | 0 | 4 | 2 | 65% |
 | Plugins | 19 | 0 | 0 | 0 | 100% |
-| Marketplace | 4 | 0 | 0 | 5 | 44% |
+| Marketplace | 11 | 0 | 0 | 1 | 92% |
 | Distribution | 2 | 0 | 0 | 6 | 25% |
-| **All** | 132 | 4 | 4 | 47 | 72% |
+| **All** | 139 | 4 | 4 | 43 | 74% |
 <!-- progress:end -->
 
 The map and table come from [`docs/progress.toml`](docs/progress.toml), a
@@ -58,13 +58,13 @@ cargo xtask progress
 
 CI runs `cargo xtask progress --check` and fails when the map is stale.
 
-**Latest:** milestone 5 made plugins richer: grammars built in CI from a
-repository and commit, themes, colour schemes, languages and keymaps as
-plugins without code, downloads made by the host (language servers),
-per-command process permissions, and an editable Settings › Keymap.
-
-**Next:** milestone 6 adds a marketplace server for ratings and download
-counts.
+**Latest:** milestone 6 put the marketplace on its own server,
+[plugins.intelicraft.dev](https://plugins.intelicraft.dev): a signed index
+the editor verifies, install counts, star ratings given on
+[intelicraft.dev](https://intelicraft.dev/plugins), and releases listed by
+their own CI the moment they are published, with no schedule. Milestone 5
+before it made plugins richer: grammars built in CI, plugins without code,
+host downloads, per-command permissions and an editable Settings › Keymap.
 
 ## Documentation
 

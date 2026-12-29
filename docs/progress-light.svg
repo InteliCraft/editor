@@ -1,24 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="438" viewBox="0 0 880 438" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
 <rect width="880" height="438" rx="6" fill="#ffffff"/>
-<text x="16" y="34" font-size="20" font-weight="600" fill="#1f2328">Intelicraft: 71.7% done</text>
-<text x="864" y="33" font-size="13" fill="#59636e" text-anchor="end">136 of 187 work units done or partial · 47 planned</text>
+<text x="16" y="34" font-size="20" font-weight="600" fill="#1f2328">Intelicraft: 74.2% done</text>
+<text x="864" y="33" font-size="13" fill="#59636e" text-anchor="end">143 of 190 work units done or partial · 43 planned</text>
 <g><title>All work, by status</title>
-<rect x="16.00" y="48" width="598.59" height="10" fill="#1a7f37"/>
-<rect x="614.59" y="48" width="18.14" height="10" fill="#bf8700"/>
-<rect x="632.73" y="48" width="18.14" height="10" fill="#bc4c00"/>
-<rect x="650.87" y="48" width="22.67" height="10" fill="#8250df" fill-opacity="0.45"/>
-<rect x="673.54" y="48" width="190.46" height="10" fill="#818b98" fill-opacity="0.45"/>
+<rect x="16.00" y="48" width="620.38" height="10" fill="#1a7f37"/>
+<rect x="636.38" y="48" width="17.85" height="10" fill="#bf8700"/>
+<rect x="654.23" y="48" width="17.85" height="10" fill="#bc4c00"/>
+<rect x="672.08" y="48" width="191.92" height="10" fill="#818b98" fill-opacity="0.45"/>
 </g>
 <rect x="16" y="72" width="14" height="14" rx="2" fill="#1a7f37"/>
-<text x="35" y="83" font-size="12" fill="#59636e">Done (132)</text>
+<text x="35" y="83" font-size="12" fill="#59636e">Done (139)</text>
 <rect x="114" y="72" width="14" height="14" rx="2" fill="#bf8700"/>
 <text x="133" y="83" font-size="12" fill="#59636e">Partial (4)</text>
 <rect x="218" y="72" width="14" height="14" rx="2" fill="#bc4c00"/>
 <text x="237" y="83" font-size="12" fill="#59636e">Stub (4)</text>
-<rect x="303.5" y="72.5" width="13" height="13" rx="2" fill="#8250df" fill-opacity="0.18" stroke="#8250df" stroke-width="1"/>
-<text x="322" y="83" font-size="12" fill="#59636e">Planned: milestone 6 (5)</text>
-<rect x="489.5" y="72.5" width="13" height="13" rx="2" fill="#818b98" fill-opacity="0.18" stroke="#818b98" stroke-width="1"/>
-<text x="508" y="83" font-size="12" fill="#59636e">Planned: later (42)</text>
+<rect x="303.5" y="72.5" width="13" height="13" rx="2" fill="#818b98" fill-opacity="0.18" stroke="#818b98" stroke-width="1"/>
+<text x="322" y="83" font-size="12" fill="#59636e">Planned: later (43)</text>
 <text x="16" y="115" font-size="13" fill="#1f2328">Look and shell</text>
 <text x="214" y="115" font-size="12" fill="#59636e" text-anchor="end">82%</text>
 <g><title>Islands Dark and Light, imported from IntelliJ data: done</title>
@@ -388,8 +385,8 @@
 <rect x="532" y="344" width="14" height="14" rx="2" fill="#1a7f37"/>
 </g>
 <text x="16" y="379" font-size="13" fill="#1f2328">Marketplace</text>
-<text x="214" y="379" font-size="12" fill="#59636e" text-anchor="end">44%</text>
-<g><title>GitHub registry, Pages index, validation CI: done</title>
+<text x="214" y="379" font-size="12" fill="#59636e" text-anchor="end">92%</text>
+<g><title>GitHub registry and validation CI: done</title>
 <rect x="226" y="368" width="14" height="14" rx="2" fill="#1a7f37"/>
 <rect x="243" y="368" width="14" height="14" rx="2" fill="#1a7f37"/>
 </g>
@@ -397,14 +394,21 @@
 <rect x="260" y="368" width="14" height="14" rx="2" fill="#1a7f37"/>
 <rect x="277" y="368" width="14" height="14" rx="2" fill="#1a7f37"/>
 </g>
-<g><title>Server: ratings and download counts: planned, M6</title>
-<rect x="294.5" y="368.5" width="13" height="13" rx="2" fill="#8250df" fill-opacity="0.18" stroke="#8250df" stroke-width="1"/>
-<rect x="311.5" y="368.5" width="13" height="13" rx="2" fill="#8250df" fill-opacity="0.18" stroke="#8250df" stroke-width="1"/>
-<rect x="328.5" y="368.5" width="13" height="13" rx="2" fill="#8250df" fill-opacity="0.18" stroke="#8250df" stroke-width="1"/>
+<g><title>Server: signed index, ratings and install counts: done</title>
+<rect x="294" y="368" width="14" height="14" rx="2" fill="#1a7f37"/>
+<rect x="311" y="368" width="14" height="14" rx="2" fill="#1a7f37"/>
+<rect x="328" y="368" width="14" height="14" rx="2" fill="#1a7f37"/>
 </g>
-<g><title>Attestation service for plugin CI (OIDC): planned, M6</title>
-<rect x="345.5" y="368.5" width="13" height="13" rx="2" fill="#8250df" fill-opacity="0.18" stroke="#8250df" stroke-width="1"/>
-<rect x="362.5" y="368.5" width="13" height="13" rx="2" fill="#8250df" fill-opacity="0.18" stroke="#8250df" stroke-width="1"/>
+<g><title>Publishing from plugin CI with OIDC: done</title>
+<rect x="345" y="368" width="14" height="14" rx="2" fill="#1a7f37"/>
+<rect x="362" y="368" width="14" height="14" rx="2" fill="#1a7f37"/>
+</g>
+<g><title>Website: plugin pages, GitHub sign-in, rating: done</title>
+<rect x="379" y="368" width="14" height="14" rx="2" fill="#1a7f37"/>
+<rect x="396" y="368" width="14" height="14" rx="2" fill="#1a7f37"/>
+</g>
+<g><title>Rating from the editor (sign-in): planned, later</title>
+<rect x="413.5" y="368.5" width="13" height="13" rx="2" fill="#818b98" fill-opacity="0.18" stroke="#818b98" stroke-width="1"/>
 </g>
 <text x="16" y="403" font-size="13" fill="#1f2328">Distribution</text>
 <text x="214" y="403" font-size="12" fill="#59636e" text-anchor="end">25%</text>
