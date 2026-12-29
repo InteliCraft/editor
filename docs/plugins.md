@@ -145,6 +145,11 @@ cargo xtask install-plugins       # builds and installs hello-toolwindow, lang-r
 `test-probe`, `queries-probe`, `compat-v01` and `compat-v02` are fixtures of the
 plugin-host tests.
 
+`lang-rust`, `lang-xml` and `theme-dusk` are released to the marketplace from
+[InteliCraft/official-plugins](https://github.com/InteliCraft/official-plugins),
+where they have grown since. The copies here stay as they are, because the
+tests load them.
+
 `--dest DIR` installs somewhere else; naming packages
 (`cargo xtask install-plugins hello-toolwindow`) installs only those.
 

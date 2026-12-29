@@ -90,6 +90,7 @@ host downloads, per-command permissions and an editable Settings › Keymap.
 | [marketplace](https://github.com/InteliCraft/marketplace) | [plugins.intelicraft.dev](https://plugins.intelicraft.dev): the signed index, counted downloads, publishing from CI and ratings |
 | [plugins](https://github.com/InteliCraft/plugins) | The registry of which plugins exist |
 | [actions](https://github.com/InteliCraft/actions) | `InteliCraft/actions/publish`, which builds, attests and lists a plugin release |
+| [official-plugins](https://github.com/InteliCraft/official-plugins) | The Rust, XML and Dusk plugins, released to the marketplace |
 | [hello-toolwindow](https://github.com/InteliCraft/hello-toolwindow) | A sample plugin |
 
 ## Building

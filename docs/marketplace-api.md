@@ -158,7 +158,7 @@ from `repository` and `run_id`.
 | 200 | | This exact asset (same SHA-256) was already published; body is its `IndexVersion`. |
 | 400 | `bad_request` | Bad body, a tag that names no version, no such release or asset, a draft release, an asset over the size cap, or an invalid package or manifest (`message` says why). |
 | 401 | `invalid_token` | Missing, invalid or expired token, or the wrong audience or issuer. |
-| 403 | `not_registered` | The token's `repository_id` is not the pinned repository of a registered plugin. |
+| 403 | `not_registered` | The token's `repository_id` is not the pinned repository of a registered plugin, or the asset is named for a plugin of that repository that is not registered. |
 | 403 | `wrong_ref` | The token's `ref` is not `refs/tags/<tag>`. |
 | 409 | `version_exists` | The version exists with different content; releases are immutable. |
 | 422 | `not_attested` | No matching build-provenance attestation. |
