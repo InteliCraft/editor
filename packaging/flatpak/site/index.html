@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Intelicraft Flatpak repository</title>
+<link rel="icon" href="icon.svg">
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 3rem auto; padding: 0 1rem; color: #1f2329; }
+  pre { background: #f2f4f7; padding: .8rem 1rem; border-radius: 8px; overflow-x: auto; }
+  @media (prefers-color-scheme: dark) { body { background: #191a1c; color: #dfe1e5; } pre { background: #26282b; } a { color: #6fa8ff; } }
+</style>
+</head>
+<body>
+<h1><img src="icon.svg" alt="" width="36" height="36" style="vertical-align:-8px"> Intelicraft Flatpak repository</h1>
+<p>Signed Flatpak builds of <a href="https://intelicraft.dev">Intelicraft</a>. Install it, and get updates with <code>flatpak update</code>:</p>
+<pre>flatpak install --user https://flatpak.intelicraft.dev/dev.intelicraft.Intelicraft.flatpakref</pre>
+<p>Or add the repository and install from it:</p>
+<pre>flatpak remote-add --user --if-not-exists intelicraft https://flatpak.intelicraft.dev/intelicraft.flatpakrepo
+flatpak install --user intelicraft dev.intelicraft.Intelicraft</pre>
+<p>Release candidates are on the <code>beta</code> branch:</p>
+<pre>flatpak install --user https://flatpak.intelicraft.dev/dev.intelicraft.Intelicraft-beta.flatpakref</pre>
+<p>The IDE runs your shell, toolchains, language servers and git on the host, so it has access to your files and can start host commands. An AppImage is on the <a href="https://github.com/InteliCraft/editor/releases/latest">releases page</a>.</p>
+</body>
+</html>

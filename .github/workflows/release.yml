@@ -1,0 +1,182 @@
+# Packages Intelicraft for Linux. A tag v<version> (the workspace version,
+# optionally with -rc.N) builds the AppImage and the Flatpak, attests them,
+# creates the GitHub release, and publishes the Flatpak to the repository on
+# GitHub Pages (flatpak.intelicraft.dev): a final tag to the `stable`
+# branch, a release candidate to `beta`. Running the workflow by hand only
+# builds, so the packages can be tried from the run's artifacts.
+# docs/packaging.md describes it all.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # The oldest supported runner, so the AppImage needs only glibc 2.35.
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      channel: ${{ steps.version.outputs.channel }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version and channel
+        id: version
+        run: |
+          crate=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=${GITHUB_REF_NAME#v}
+            case "${version%%-*}" in
+              "$crate") ;;
+              *) echo "::error::tag $GITHUB_REF_NAME is not version $crate"; exit 1 ;;
+            esac
+          else
+            version="$crate-dev.$(git rev-parse --short HEAD)"
+          fi
+          case "$version" in *-*) channel=beta ;; *) channel=stable ;; esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "Intelicraft $version on $channel"
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libssl-dev patchelf
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: dist
+      - uses: actions/cache@v4
+        with:
+          path: .cache/zig
+          key: zig-${{ runner.os }}-${{ hashFiles('xtask/src/setup_zig.rs') }}
+      - uses: actions/cache@v4
+        with:
+          path: .cache/appimage
+          key: appimage-${{ hashFiles('xtask/src/appimage.rs') }}
+      - run: cargo xtask setup-zig
+      - run: cargo build --profile dist -p intelicraft
+      - run: cargo xtask appimage --binary target/dist/intelicraft --out dist --version "${{ steps.version.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary
+          path: target/dist/intelicraft
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage
+          path: |
+            dist/*.AppImage
+            dist/*.AppImage.zsync
+          if-no-files-found: error
+
+  flatpak:
+    needs: build
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: binary
+          path: target/dist
+      - run: chmod +x target/dist/intelicraft
+      - uses: flathub-infra/flatpak-github-actions/flatpak-builder@933e9e8ca36e85046ebca8e211f0785c6becac40
+        with:
+          manifest-path: packaging/flatpak/dev.intelicraft.Intelicraft.yml
+          bundle: Intelicraft-${{ needs.build.outputs.version }}-x86_64.flatpak
+          branch: ${{ needs.build.outputs.channel }}
+          cache-key: flatpak-builder-${{ github.sha }}
+          upload-artifact: false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak
+          path: Intelicraft-${{ needs.build.outputs.version }}-x86_64.flatpak
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [build, flatpak]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: rm -f dist/intelicraft && ls -la dist
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*.AppImage
+            dist/*.flatpak
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          CHANNEL: ${{ needs.build.outputs.channel }}
+        run: |
+          flags=""
+          [ "$CHANNEL" = beta ] && flags="--prerelease"
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --title "Intelicraft $VERSION" --generate-notes $flags
+
+  flatpak-repo:
+    if: github.ref_type == 'tag'
+    needs: [build, flatpak, publish]
+    runs-on: ubuntu-latest
+    environment: flatpak-pages
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: flatpak
+      - name: Tools
+        run: |
+          command -v ostree gpg curl || dnf -y install ostree gnupg2 curl
+      - name: Import the signing key
+        env:
+          FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 -p "$GNUPGHOME"
+          printf '%s\n' "$FLATPAK_GPG_PRIVATE_KEY" | gpg --batch --quiet --import
+          id=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')
+          [ -n "$id" ] || { echo "::error::FLATPAK_GPG_PRIVATE_KEY holds no secret key"; exit 1; }
+          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
+          echo "GPG_KEY_ID=$id" >> "$GITHUB_ENV"
+      - name: Update the repository
+        run: packaging/flatpak/update-repo.sh "Intelicraft-${{ needs.build.outputs.version }}-x86_64.flatpak" site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  pages:
+    if: github.ref_type == 'tag'
+    needs: flatpak-repo
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,51 @@
+# The Intelicraft Flatpak, from the prebuilt dist binary:
+#
+#   cargo build --profile dist -p intelicraft
+#   flatpak-builder --user --install --force-clean build-dir \
+#     packaging/flatpak/dev.intelicraft.Intelicraft.yml
+#
+# Tools run on the host (see crates/process/src/host.rs): flatpak-spawn
+# --host for piped children, the bundled host-spawn for the terminal. That
+# is what --talk-name=org.freedesktop.Flatpak is for, and why the whole
+# host filesystem is shared: projects, toolchains and language servers are
+# the user's own. docs/packaging.md explains it.
+id: dev.intelicraft.Intelicraft
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+command: intelicraft
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --filesystem=host
+  - --talk-name=org.freedesktop.Flatpak
+modules:
+  - name: host-spawn
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 host-spawn-x86_64 /app/bin/host-spawn
+    sources:
+      # MIT-0, https://github.com/1player/host-spawn
+      - type: file
+        url: https://github.com/1player/host-spawn/releases/download/v1.6.2/host-spawn-x86_64
+        sha256: 077bc09a087292447ba17cfe2156a93f71bf56c4c6be8e38d3abe65c1240f34c
+  - name: intelicraft
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 intelicraft /app/bin/intelicraft
+      - install -Dm644 dev.intelicraft.Intelicraft.desktop /app/share/applications/dev.intelicraft.Intelicraft.desktop
+      - install -Dm644 dev.intelicraft.Intelicraft.metainfo.xml /app/share/metainfo/dev.intelicraft.Intelicraft.metainfo.xml
+      - install -Dm644 icons/dev.intelicraft.Intelicraft.svg /app/share/icons/hicolor/scalable/apps/dev.intelicraft.Intelicraft.svg
+      - |
+        for size in 128 256 512; do
+          install -Dm644 icons/dev.intelicraft.Intelicraft-$size.png \
+            /app/share/icons/hicolor/${size}x${size}/apps/dev.intelicraft.Intelicraft.png
+        done
+    sources:
+      - type: file
+        path: ../../target/dist/intelicraft
+      - type: dir
+        path: ../linux

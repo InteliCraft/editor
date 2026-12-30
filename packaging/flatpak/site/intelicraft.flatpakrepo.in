@@ -1,0 +1,8 @@
+[Flatpak Repo]
+Title=Intelicraft
+Url=https://flatpak.intelicraft.dev/repo/
+Homepage=https://intelicraft.dev
+Comment=The Intelicraft IDE
+Description=Signed releases of the Intelicraft IDE.
+Icon=https://flatpak.intelicraft.dev/icon.svg
+GPGKey=@GPGKEY@

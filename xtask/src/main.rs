@@ -12,6 +12,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 
+mod appimage;
 mod install_plugins;
 mod plugin_pack;
 mod progress;
@@ -89,6 +90,7 @@ fn main() -> Result<()> {
     match command.as_str() {
         "import-ij" => import_ij(),
         "setup-zig" => setup_zig::run(&workspace_root()),
+        "appimage" => appimage::run(&workspace_root(), env::args().skip(2).collect()),
         "setup-tools" => {
             setup_tools::run(&workspace_root(), &env::args().skip(2).collect::<Vec<_>>())
         }
@@ -97,7 +99,7 @@ fn main() -> Result<()> {
         "visual-diff" => visual_diff::run(&workspace_root(), env::args().skip(2).collect()),
         "progress" => progress::run(&workspace_root(), env::args().skip(2).collect()),
         _ => bail!(
-            "usage: cargo xtask <import-ij | setup-zig | setup-tools [NAME...] | install-plugins [--dest DIR] [NAME...] | plugin-pack <plugin-dir> [--out DIR] [--include PATH]... | visual-diff [--scene NAME] [--update] | progress [--check]>"
+            "usage: cargo xtask <import-ij | setup-zig | appimage [--binary PATH] [--out DIR] [--version V] | setup-tools [NAME...] | install-plugins [--dest DIR] [NAME...] | plugin-pack <plugin-dir> [--out DIR] [--include PATH]... | visual-diff [--scene NAME] [--update] | progress [--check]>"
         ),
     }
 }

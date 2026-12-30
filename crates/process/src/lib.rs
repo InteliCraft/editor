@@ -107,7 +107,13 @@ impl Spec {
     }
 
     fn invocation(&self, kind: host::Kind) -> host::Invocation {
-        host::invocation(self, kind, sandbox(), host_env())
+        let in_appimage = std::env::var_os("APPIMAGE").is_some();
+        let strip: &[&str] = if in_appimage {
+            &host::APPIMAGE_VARS
+        } else {
+            &[]
+        };
+        host::invocation(self, kind, sandbox(), host_env(), strip)
     }
 
     fn command(&self) -> smol::process::Command {

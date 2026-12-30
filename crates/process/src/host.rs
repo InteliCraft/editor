@@ -51,13 +51,20 @@ pub(crate) struct Invocation {
     pub cwd: Option<PathBuf>,
 }
 
+/// What the AppImage runtime sets for the app itself. Children must not
+/// inherit them: another AppImage started from the IDE's terminal would
+/// take the IDE's for its own.
+pub(crate) const APPIMAGE_VARS: [&str; 4] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD"];
+
 /// How to start `spec` in `sandbox`, adding `host_env` (the login shell's
-/// variables) under the spec's own.
+/// variables) under the spec's own and removing `strip` from what the
+/// child inherits.
 pub(crate) fn invocation(
     spec: &Spec,
     kind: Kind,
     sandbox: Sandbox,
     host_env: &[(OsString, OsString)],
+    strip: &[&str],
 ) -> Invocation {
     let env: Vec<(OsString, OsString)> = host_env
         .iter()
@@ -71,8 +78,18 @@ pub(crate) fn invocation(
         (Sandbox::None, _) => Invocation {
             program: spec.program.clone(),
             args: spec.args.clone(),
+            env_remove: spec
+                .env_remove
+                .iter()
+                .cloned()
+                .chain(
+                    strip
+                        .iter()
+                        .map(OsString::from)
+                        .filter(|key| !env.iter().any(|(set, _)| set == key)),
+                )
+                .collect(),
             env,
-            env_remove: spec.env_remove.clone(),
             cwd: spec.cwd.clone(),
         },
         (Sandbox::Flatpak, Kind::Piped) => {
@@ -178,7 +195,7 @@ mod tests {
 
     #[test]
     fn natively_the_login_variables_go_under_the_specs() {
-        let run = invocation(&spec(), Kind::Piped, Sandbox::None, &host_env());
+        let run = invocation(&spec(), Kind::Piped, Sandbox::None, &host_env(), &[]);
         assert_eq!(run.program, PathBuf::from("cargo"));
         assert_eq!(run.args, [os("build"), os("--release")]);
         // The spec's TERM wins and its removed RUSTFLAGS stays removed.
@@ -194,8 +211,16 @@ mod tests {
     }
 
     #[test]
+    fn appimage_variables_are_not_inherited() {
+        let spec = Spec::new("sh").env("OWD", "/kept/because/asked");
+        let run = invocation(&spec, Kind::Pty, Sandbox::None, &[], &APPIMAGE_VARS);
+        assert_eq!(run.env_remove, [os("APPDIR"), os("APPIMAGE"), os("ARGV0")]);
+        assert_eq!(run.env, [(os("OWD"), os("/kept/because/asked"))]);
+    }
+
+    #[test]
     fn in_flatpak_piped_children_run_through_flatpak_spawn() {
-        let run = invocation(&spec(), Kind::Piped, Sandbox::Flatpak, &host_env());
+        let run = invocation(&spec(), Kind::Piped, Sandbox::Flatpak, &host_env(), &[]);
         assert_eq!(run.program, PathBuf::from("flatpak-spawn"));
         assert_eq!(
             run.args,
@@ -218,7 +243,7 @@ mod tests {
 
     #[test]
     fn in_flatpak_pty_children_run_through_host_spawn() {
-        let run = invocation(&spec(), Kind::Pty, Sandbox::Flatpak, &host_env());
+        let run = invocation(&spec(), Kind::Pty, Sandbox::Flatpak, &host_env(), &[]);
         assert_eq!(run.program, PathBuf::from("host-spawn"));
         assert_eq!(
             run.args,

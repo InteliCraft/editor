@@ -48,6 +48,15 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
+  packaging:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y appstream desktop-file-utils shellcheck
+      - run: appstreamcli validate --no-net packaging/linux/dev.intelicraft.Intelicraft.metainfo.xml
+      - run: desktop-file-validate packaging/linux/dev.intelicraft.Intelicraft.desktop
+      - run: shellcheck packaging/flatpak/update-repo.sh
+
   licenses:
     runs-on: ubuntu-latest
     steps:

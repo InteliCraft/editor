@@ -1,0 +1,11 @@
+[Flatpak Ref]
+Name=dev.intelicraft.Intelicraft
+Branch=beta
+Title=Intelicraft (beta)
+Url=https://flatpak.intelicraft.dev/repo/
+SuggestRemoteName=intelicraft
+RuntimeRepo=https://dl.flathub.org/repo/flathub.flatpakrepo
+IsRuntime=false
+Homepage=https://intelicraft.dev
+Icon=https://flatpak.intelicraft.dev/icon.svg
+GPGKey=@GPGKEY@
