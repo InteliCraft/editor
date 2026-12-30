@@ -11,3 +11,6 @@ Keywords=IDE;editor;code;programming;rust;
 MimeType=text/plain;
 StartupNotify=true
 StartupWMClass=dev.intelicraft.Intelicraft
+# Read by AppImageLauncher: do not offer to integrate the AppImage. It moves
+# itself to ~/Applications, writes its own menu entry and updates itself.
+X-AppImage-Integrate=false

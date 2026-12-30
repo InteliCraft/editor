@@ -54,6 +54,8 @@ pub use notifications::{
 pub mod notification_group_ids {
     /// "Plugin Updates": the marketplace found updates.
     pub const PLUGIN_UPDATES: &str = "Plugin Updates";
+    /// "IDE Updates": a new version of the application is ready.
+    pub const IDE_UPDATES: &str = "IDE Updates";
     /// "Plugin Notifications": what plugins show.
     pub const PLUGINS: &str = "Plugin Notifications";
     /// "Language Servers": a server is missing or a tool was installed.

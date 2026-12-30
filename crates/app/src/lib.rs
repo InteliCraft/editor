@@ -13,6 +13,7 @@
 //! | [`open_welcome`] | The Welcome window, which opens project windows. |
 //! | [`FileTab`] | A [`editor::FileEditor`] as an editor tab. |
 //! | [`LanguageServers`] | The LSP servers and how editors attach to them. |
+//! | [`install_update_on_exit`] | An AppImage puts its downloaded update in place. |
 //!
 //! # Ownership
 //!
@@ -21,6 +22,7 @@
 //! manager and its UI bridge, and one [`ProjectSession`] per project window,
 //! dropped when the window's workspace is released.
 
+mod app_update;
 mod data_preview;
 mod external_tools;
 mod file_tab;
@@ -50,6 +52,7 @@ use plugin_host::marketplace::MarketplaceConfig;
 use project::RecentProjects;
 use workspace::Workspace;
 
+pub use app_update::{RESTART_TO_UPDATE, install_update_on_exit};
 pub use file_tab::{FILE_KIND, FileTab, TabProject};
 pub use keymap::default_keymap_name;
 pub use language_servers::{
@@ -279,6 +282,10 @@ pub fn init(options: AppOptions, cx: &mut App) {
     menu_actions::register(cx);
     js_debug::register(cx);
     init_search_and_settings(cx);
+    // An AppImage updates itself, unless it runs for a test or a preview.
+    if matches!(Intelicraft::storage(cx), Storage::User) {
+        app_update::start(cx);
+    }
 }
 
 /// Installs Search Everywhere (with the project file index) and the
@@ -315,6 +322,11 @@ fn register_notification_groups(cx: &mut App) {
             groups::PLUGIN_UPDATES,
             "Plugin Updates",
             NotificationDisplayType::Balloon,
+        ),
+        (
+            groups::IDE_UPDATES,
+            "IDE Updates",
+            NotificationDisplayType::StickyBalloon,
         ),
         (
             groups::PLUGINS,

@@ -1,5 +1,5 @@
 //! `cargo xtask appimage [--binary PATH] [--out DIR] [--version V]`: packs
-//! `Intelicraft-<version>-x86_64.AppImage` and its `.zsync`.
+//! `Intelicraft-<version>-x86_64.AppImage`.
 //!
 //! The binary (default `target/dist/intelicraft`, built with
 //! `cargo build --profile dist -p intelicraft` when missing) links only
@@ -16,6 +16,10 @@
 //! pinned and checked against their sha256 in `.cache/appimage/`. Build on
 //! an old distribution (CI uses Ubuntu 22.04) so the glibc requirement
 //! stays low.
+//!
+//! The AppImage carries no update information: it updates itself from the
+//! signed `latest.json` of the newest release (the `self-update` crate),
+//! and its desktop file asks AppImageLauncher to leave it alone.
 
 use std::{
     env, fs,
@@ -45,9 +49,6 @@ const BUNDLED: &[&str] = &[
     "libxkbcommon-x11.so.0",
     "libxcb-xkb.so.1",
 ];
-/// AppImageUpdate looks for the newest release's `.zsync` here.
-const UPDATE_INFO: &str =
-    "gh-releases-zsync|InteliCraft|editor|latest|Intelicraft-*-x86_64.AppImage.zsync";
 
 struct Pinned {
     url: &'static str,
@@ -96,26 +97,22 @@ pub fn run(root: &Path, args: Vec<String>) -> Result<()> {
     let name = format!("Intelicraft-{version}-x86_64.AppImage");
     let image = out.join(&name);
     fs::remove_file(&image).ok();
-    fs::remove_file(out.join(format!("{name}.zsync"))).ok();
     run_command(
         Command::new(&tool)
             .arg("--runtime-file")
             .arg(&runtime)
-            .args(["--updateinformation", UPDATE_INFO])
             .arg(&appdir)
             .arg(&image)
             .current_dir(&out)
             .env("ARCH", "x86_64")
             // No FUSE needed to run appimagetool itself (CI containers).
-            .env("APPIMAGE_EXTRACT_AND_RUN", "1"),
+            .env("APPIMAGE_EXTRACT_AND_RUN", "1")
+            // appimagetool is an AppImage too. Where AppImageLauncher is
+            // installed it starts every AppImage, and fails to under
+            // `cargo run`; this makes it step aside.
+            .env("APPIMAGELAUNCHER_DISABLE", "1"),
     )?;
     println!("packed {}", image.display());
-    let zsync = out.join(format!("{name}.zsync"));
-    if zsync.is_file() {
-        println!("packed {}", zsync.display());
-    } else {
-        bail!("appimagetool wrote no {}", zsync.display());
-    }
     Ok(())
 }
 

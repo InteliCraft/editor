@@ -118,6 +118,17 @@ impl SettingsDialog {
     }
 
     pub(crate) fn render_updates(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(ij_px(cx.ij_tokens().settings().group_gap(), cx))
+            .child(self.render_app_updates(cx))
+            .child(self.plugin_updates(cx))
+            .into_any_element()
+    }
+
+    /// The "Plugins" group of the Updates page.
+    fn plugin_updates(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut page = self.advanced_list("", true, cx);
         if let Some(marketplace) = crate::plugins::slot(cx).and_then(|slot| slot.marketplace) {
             let model = marketplace.read(cx);

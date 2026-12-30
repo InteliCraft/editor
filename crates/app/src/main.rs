@@ -18,7 +18,11 @@ options:
       --plugins-dev <DIR>  also load the plugin package in DIR (repeatable);
                            the INTELICRAFT_PLUGINS_DEV variable lists more
   -h, --help               print this help
-  -V, --version            print the version";
+  -V, --version            print the version
+
+environment (AppImage only):
+  INTELICRAFT_NO_SETTLE=1   do not move the AppImage to ~/Applications
+  INTELICRAFT_NO_UPDATES=1  do not look for updates";
 
 /// The command line.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -84,6 +88,14 @@ fn main() {
         }
     };
 
+    // A freshly downloaded AppImage moves to ~/Applications and goes on as
+    // that copy; this only returns when there was nothing to do, or when
+    // it could not be done.
+    if let Err(error) = self_update::settle(env!("CARGO_PKG_VERSION"), std::env::args_os().skip(1))
+    {
+        eprintln!("intelicraft: staying where it was started: {error:#}");
+    }
+
     // Started from the desktop menu (or in a Flatpak), the shell rc files'
     // PATH is missing: read it from the login shell while the window opens.
     if process::login_env_wanted(std::io::IsTerminal::is_terminal(&std::io::stdin())) {
@@ -124,6 +136,9 @@ fn main() {
                 None => intelicraft::open_welcome(cx).detach_and_log_err(cx),
             }
         });
+    // The windows are closed: an AppImage's downloaded update takes its
+    // place for the next launch.
+    intelicraft::install_update_on_exit();
 }
 
 #[cfg(test)]

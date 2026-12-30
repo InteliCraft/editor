@@ -51,6 +51,7 @@ mod plugins_page;
 mod proxy;
 mod sections;
 mod store;
+mod updates;
 mod widgets;
 
 use std::cell::Cell;
@@ -96,6 +97,7 @@ pub use store::{
     ActionsOnSaveSettings, AppearanceSettings, BuildToolSettings, EditorFontSettings,
     EditorSettings, SettingsStore, UserSettings, apply_settings, observe_appearance,
 };
+pub use updates::{app_updater, check_for_app_update, restart_to_update, set_app_updater};
 
 /// The action id that opens the dialog (`Ctrl+Alt+S` in the keymap).
 pub const SHOW_SETTINGS: &str = "ShowSettings";

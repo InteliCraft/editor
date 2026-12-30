@@ -17,6 +17,7 @@ desktop shows the right icon and name for the window.
 | --- | --- |
 | `build` | `cargo build --profile dist -p intelicraft`, `cargo xtask appimage` |
 | `flatpak` | `flatpak-builder` with `packaging/flatpak/dev.intelicraft.Intelicraft.yml`, a bundle on branch `stable` (`beta` for an rc) |
+| `update-manifest` | writes `latest.json` for the AppImage's updater and signs it (environment `appimage-updates`) |
 | `publish` | attests the AppImage and the bundle, creates the GitHub release (a pre-release for an rc) |
 | `flatpak-repo`, `pages` | adds the bundle to the Flatpak repository and deploys it to GitHub Pages |
 
@@ -26,8 +27,7 @@ the run's artifacts.
 ## AppImage
 
 `cargo xtask appimage [--binary PATH] [--out DIR] [--version V]` packs
-`Intelicraft-<version>-x86_64.AppImage` and its `.zsync`
-(`xtask/src/appimage.rs`).
+`Intelicraft-<version>-x86_64.AppImage` (`xtask/src/appimage.rs`).
 
 - **Libraries:** the binary links only glibc, libxkbcommon and libxcb.
   Vulkan, Wayland and fonts are loaded at run time. The AppImage carries
@@ -39,9 +39,40 @@ the run's artifacts.
   shell, build and language server the IDE starts.
 - **Runtime:** the static type-2 runtime, so systems without libfuse2 run it.
   `appimagetool` 1.9.1 and the runtime are pinned by sha256.
-- **Updates:** the update information
-  `gh-releases-zsync|InteliCraft|editor|latest|…` lets AppImageUpdate,
-  Gear Lever or AppImageLauncher fetch the newest release as a zsync delta.
+
+### Its place and its updates
+
+The AppImage looks after itself, so a downloaded file is all a user needs:
+
+- **Settling:** the first start copies the file to
+  `~/Applications/Intelicraft.AppImage` and continues from there, so the
+  download can be deleted. A newer download replaces that copy; an older one
+  opens it. A file already anywhere in `~/Applications` stays where it is.
+- **Menu entry:** it writes its own desktop entry and icon to
+  `~/.local/share`, pointing at the file, and never touches an entry it did
+  not write. The packaged desktop file says `X-AppImage-Integrate=false`, so
+  AppImageLauncher does not offer to integrate it too.
+- **Updates:** it checks the newest release's `latest.json` at start and
+  daily. The file is signed in CI with the ed25519 key whose public half is
+  `packaging/appimage/update-key.pub`; the private half exists only as the
+  `APPIMAGE_UPDATE_KEY` secret of the `appimage-updates` environment. A new
+  version is downloaded, checked against the listed sha256 and size, started
+  once with `--version`, and swapped in when the IDE exits, or right away
+  with "Restart to Update". The previous version is kept, for "Go Back".
+  The controls are in Settings › System Settings › Updates.
+
+Because it replaces itself in place, the path in the menu entry stays right
+across updates, which AppImageUpdate's new-file-per-version scheme would
+break. Settling is skipped with `INTELICRAFT_NO_SETTLE=1`, update checks
+with `INTELICRAFT_NO_UPDATES=1`.
+
+**Trying an update locally:** `INTELICRAFT_UPDATES=<url of a latest.json>`
+points the updater elsewhere; the manifest must still be signed, and only a
+loopback URL (`http://127.0.0.1:…`) may also serve the download. To sign
+with a throwaway key, build with the cargo feature
+`intelicraft/update-test-key` and set `INTELICRAFT_UPDATE_KEY` to the base64
+of its 32-byte public key. Release builds leave the feature off, so they
+accept the release key only. The code is in `crates/self-update`.
 
 ## Flatpak
 

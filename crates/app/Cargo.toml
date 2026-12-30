@@ -17,6 +17,9 @@ path = "src/main.rs"
 
 [features]
 driver = ["gpui-kit/driver"]
+# Lets INTELICRAFT_UPDATE_KEY name the key of a local test release; see
+# docs/packaging.md. Never in a release.
+update-test-key = ["self-update/test-key"]
 
 [dependencies]
 gpui-kit.workspace = true
@@ -41,11 +44,13 @@ run = { path = "../run" }
 search = { path = "../search" }
 settings = { path = "../settings" }
 process = { path = "../process" }
+self-update = { path = "../self-update" }
 terminal = { path = "../terminal" }
 toolchain = { path = "../toolchain", features = ["dap"] }
 vcs = { path = "../vcs" }
 welcome = { path = "../welcome" }
 workspace = { path = "../workspace" }
+async-channel = "2"
 dirs = "6"
 ignore = "0.4"
 indexmap = "2"

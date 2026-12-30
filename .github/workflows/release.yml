@@ -73,9 +73,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: appimage
-          path: |
-            dist/*.AppImage
-            dist/*.AppImage.zsync
+          path: dist/*.AppImage
           if-no-files-found: error
 
   flatpak:
@@ -104,9 +102,52 @@ jobs:
           path: Intelicraft-${{ needs.build.outputs.version }}-x86_64.flatpak
           if-no-files-found: error
 
+  # The AppImage updates itself from the newest release's latest.json,
+  # signed here with the key only v* tags can use (environment
+  # appimage-updates); the app checks it against packaging/appimage/update-key.pub.
+  update-manifest:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    environment: appimage-updates
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: appimage
+          path: dist
+      - name: Write and sign latest.json
+        env:
+          APPIMAGE_UPDATE_KEY: ${{ secrets.APPIMAGE_UPDATE_KEY }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          file="Intelicraft-$VERSION-x86_64.AppImage"
+          sha=$(sha256sum "dist/$file" | cut -d' ' -f1)
+          size=$(stat -c %s "dist/$file")
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$file"
+          mkdir -p update
+          printf '{"version":"%s","files":{"x86_64":{"url":"%s","sha256":"%s","size":%s}}}\n' \
+            "$VERSION" "$url" "$sha" "$size" > update/latest.json
+          key="$RUNNER_TEMP/update-key.pem"
+          printf '%s\n' "$APPIMAGE_UPDATE_KEY" > "$key"
+          openssl pkeyutl -sign -inkey "$key" -rawin -in update/latest.json -out "$RUNNER_TEMP/latest.sig"
+          rm -f "$key"
+          base64 -w0 "$RUNNER_TEMP/latest.sig" > update/latest.json.sig
+          # The signature must verify with the key the app embeds.
+          { printf '\060\052\060\005\006\003\053\145\160\003\041\000'; cat packaging/appimage/update-key.pub; } \
+            | openssl pkey -pubin -inform DER -out "$RUNNER_TEMP/update-key.pub.pem"
+          openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/update-key.pub.pem" -rawin \
+            -in update/latest.json -sigfile "$RUNNER_TEMP/latest.sig"
+          cat update/latest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: update
+          path: update/
+          if-no-files-found: error
+
   publish:
     if: github.ref_type == 'tag'
-    needs: [build, flatpak]
+    needs: [build, flatpak, update-manifest]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -17,8 +17,11 @@ ij-theme = { path = "../ij-theme" }
 ij-ui = { path = "../ij-ui" }
 lang-lsp = { path = "../lang-lsp" }
 plugin-host = { path = "../plugin-host" }
+process = { path = "../process" }
+self-update = { path = "../self-update" }
 toolchain = { path = "../toolchain" }
 workspace = { path = "../workspace" }
+async-channel = "2"
 dirs = "6"
 toml = "1"
 log = "0.4"

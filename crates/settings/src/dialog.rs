@@ -87,6 +87,10 @@ pub struct SettingsDialog {
     /// Advanced Settings: the plugin repository's index URL, applied to the
     /// marketplace (which keeps it with the plugins).
     pub(crate) index_url: Option<String>,
+    /// Updates: the AppImage's two check boxes, applied to its updater
+    /// (which keeps them with its state). `None` when Intelicraft does not
+    /// update itself.
+    pub(crate) pending_updates: Option<crate::updates::PendingUpdates>,
     /// Advanced Settings' search field.
     pub(crate) advanced_search: Option<Entity<InputState>>,
     dialog: Option<DialogId>,
@@ -265,6 +269,7 @@ impl SettingsDialog {
             inputs: HashMap::new(),
             choices: HashMap::new(),
             index_url: None,
+            pending_updates: crate::updates::PendingUpdates::current(cx),
             advanced_search: None,
             dialog: None,
             _subscriptions: subscriptions,
@@ -481,6 +486,7 @@ impl SettingsDialog {
                 .as_ref()
                 .is_some_and(|page| page.read(cx).is_modified())
             || self.index_url_modified(cx)
+            || self.updates_modified(cx)
             || self.keymap_panel.read(cx).is_modified(cx)
             || cx
                 .try_global::<SettingsStore>()
@@ -513,6 +519,7 @@ impl SettingsDialog {
             page.update(cx, |page, cx| page.apply_permissions(cx));
         }
         self.apply_index_url(cx);
+        self.apply_updates(cx);
         self.keymap_panel.update(cx, |panel, cx| panel.apply(cx));
         cx.notify();
     }
@@ -625,7 +632,13 @@ fn page_match(page: SettingsPage, query: &str) -> Option<Vec<Range<usize>>> {
                     &["navigation bar", "main menu", "menu icons", "toggle items"]
                 }
                 SettingsPage::BuildTools => &["cargo", "offline", "release", "workspace"],
-                SettingsPage::Updates => &["plugin updates", "repository index"],
+                SettingsPage::Updates => &[
+                    "plugin updates",
+                    "repository index",
+                    "check for updates automatically",
+                    "show in the app menu",
+                    "current version",
+                ],
                 SettingsPage::Passwords => {
                     &["remember password", "forget password", "proxy password"]
                 }
