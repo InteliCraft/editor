@@ -14,10 +14,10 @@ log = "0.4"
 sha2 = "0.10"
 # The JavaScript debug adapter descriptors (feature `dap`).
 dap = { path = "../dap", optional = true }
-process = { path = "../process", optional = true }
+process = { path = "../process" }
 
 [features]
-dap = ["dep:dap", "dep:process"]
+dap = ["dep:dap"]
 
 [dev-dependencies]
 futures = "0.3"

@@ -6,7 +6,6 @@ use std::{
     fs,
     io::Read as _,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use anyhow::{Context as _, Result, bail};
@@ -65,7 +64,7 @@ pub fn install(tool: &Tool, root: &Path) -> Result<PathBuf> {
             fs::write(dest.join("package-lock.json"), package_lock)?;
             let npm = crate::find_on_path(if cfg!(windows) { "npm.cmd" } else { "npm" })
                 .context("npm is not installed: install Node.js")?;
-            let status = Command::new(npm)
+            let status = process::Spec::new(npm)
                 .args([
                     "ci",
                     "--ignore-scripts",
@@ -73,7 +72,8 @@ pub fn install(tool: &Tool, root: &Path) -> Result<PathBuf> {
                     "--no-fund",
                     "--loglevel=error",
                 ])
-                .current_dir(&dest)
+                .cwd(&dest)
+                .std_command()
                 .status()
                 .context("running npm ci")?;
             if !status.success() {
@@ -141,12 +141,13 @@ pub fn curl_proxy_args() -> Vec<String> {
 }
 
 fn fetch(url: &str, to: &Path) -> Result<()> {
-    let status = Command::new("curl")
+    let status = process::Spec::new("curl")
         .args(["--fail", "--location", "--silent", "--show-error"])
         .args(curl_proxy_args())
         .arg("--output")
         .arg(to)
         .arg(url)
+        .std_command()
         .status()
         .context("running curl")?;
     if !status.success() {
@@ -157,18 +158,20 @@ fn fetch(url: &str, to: &Path) -> Result<()> {
 
 fn unpack(format: Archive, archive: &Path, dest: &Path) -> Result<()> {
     let status = match format {
-        Archive::Zip => Command::new("unzip")
+        Archive::Zip => process::Spec::new("unzip")
             .arg("-q")
             .arg(archive)
             .arg("-d")
             .arg(dest)
+            .std_command()
             .status()
             .context("running unzip")?,
-        Archive::TarGz => Command::new("tar")
+        Archive::TarGz => process::Spec::new("tar")
             .arg("-xzf")
             .arg(archive)
             .arg("-C")
             .arg(dest)
+            .std_command()
             .status()
             .context("running tar")?,
     };

@@ -121,7 +121,9 @@ pub fn window_options(cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, initial, cx)),
         window_decorations: Some(WindowDecorations::Client),
-        app_id: Some("intelicraft".into()),
+        // The Wayland app id and X11 class: the desktop file's name, so the
+        // shell shows its icon and name for the window.
+        app_id: Some("dev.intelicraft.Intelicraft".into()),
         ..TitleBar::window_options()
     }
 }

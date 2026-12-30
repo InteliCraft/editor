@@ -9,8 +9,17 @@
 //! - [`Pty`] starts it on a pseudo-terminal, for the terminal.
 //! - [`LineLog`] keeps the last lines of a stream, and [`wait_or_kill`]
 //!   reaps a child that should be exiting.
+//! - [`Spec::std_command`] builds a blocking `std::process::Command` for
+//!   short helpers (`curl`, `gsettings`, a plugin's process).
+//!
+//! Every child gets the login shell's toolchain variables ([`host_env`],
+//! after [`start_login_env_capture`]); inside a Flatpak it runs on the host
+//! (see [`sandbox`]).
 
+mod host;
 mod pty;
+#[cfg(unix)]
+mod shell_env;
 
 use std::{
     collections::VecDeque,
@@ -26,6 +35,7 @@ use anyhow::{Context as _, Result};
 use futures::{
     AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, StreamExt as _, future::BoxFuture,
 };
+pub use host::{Sandbox, sandbox};
 pub use pty::{Pty, PtyEvent, PtySize};
 pub use smol::channel::{Receiver, Sender};
 
@@ -96,18 +106,69 @@ impl Spec {
             .join(" ")
     }
 
+    fn invocation(&self, kind: host::Kind) -> host::Invocation {
+        host::invocation(self, kind, sandbox(), host_env())
+    }
+
     fn command(&self) -> smol::process::Command {
-        let mut command = smol::process::Command::new(&self.program);
-        command.args(&self.args);
-        for key in &self.env_remove {
+        let run = self.invocation(host::Kind::Piped);
+        let mut command = smol::process::Command::new(&run.program);
+        command.args(&run.args);
+        for key in &run.env_remove {
             command.env_remove(key);
         }
-        command.envs(self.env.iter().map(|(k, v)| (k, v)));
-        if let Some(cwd) = &self.cwd {
+        command.envs(run.env.iter().map(|(k, v)| (k, v)));
+        if let Some(cwd) = &run.cwd {
             command.current_dir(cwd);
         }
         command
     }
+
+    /// A blocking command for `self`, started the same way as the others
+    /// (login variables added, on the host inside a Flatpak). Stdio is the
+    /// caller's to set.
+    pub fn std_command(&self) -> std::process::Command {
+        let run = self.invocation(host::Kind::Piped);
+        let mut command = std::process::Command::new(&run.program);
+        command.args(&run.args);
+        for key in &run.env_remove {
+            command.env_remove(key);
+        }
+        command.envs(run.env.iter().map(|(k, v)| (k, v)));
+        if let Some(cwd) = &run.cwd {
+            command.current_dir(cwd);
+        }
+        command
+    }
+}
+
+/// Whether to read the login shell's environment at startup: always inside
+/// a Flatpak, and natively unless started from a terminal.
+pub fn login_env_wanted(started_from_terminal: bool) -> bool {
+    #[cfg(unix)]
+    return shell_env::wanted(started_from_terminal);
+    #[cfg(not(unix))]
+    return {
+        let _ = started_from_terminal;
+        false
+    };
+}
+
+/// Starts reading the login shell's environment in the background; see
+/// [`host_env`].
+pub fn start_login_env_capture() {
+    #[cfg(unix)]
+    shell_env::start_capture();
+}
+
+/// The login shell's toolchain variables (PATH, CARGO_HOME, ...) that
+/// children get. Waits for the capture when one was started; empty when
+/// none was.
+pub fn host_env() -> &'static [(OsString, OsString)] {
+    #[cfg(unix)]
+    return shell_env::host_env();
+    #[cfg(not(unix))]
+    return &[];
 }
 
 /// A child with piped stdio. Dropping it kills the process.
@@ -348,13 +409,71 @@ async fn pump(mut reader: impl AsyncRead + Unpin, tx: Sender<Output>, wrap: fn(V
     }
 }
 
-/// `program` resolved through `PATH`, like a shell would.
+/// `program` resolved through `PATH`, like a shell would: the login
+/// shell's `PATH` when it was read, and inside a Flatpak the host's
+/// files. The result is the path to start it by.
 pub fn which(program: impl AsRef<Path>) -> Option<PathBuf> {
-    let program = program.as_ref();
+    which_in(program.as_ref(), search_path().as_deref(), sandbox())
+}
+
+/// The `PATH` children search: the login shell's when it was read, else
+/// this process's.
+pub fn search_path() -> Option<OsString> {
+    host_env()
+        .iter()
+        .find(|(key, _)| key == "PATH")
+        .map(|(_, value)| value.clone())
+        .or_else(|| std::env::var_os("PATH"))
+}
+
+/// Whether `path`, a path on the machine children run on, is a file. Inside
+/// a Flatpak, host system directories are looked up under `/run/host`.
+pub fn is_host_file(path: &Path) -> bool {
+    host::visible_path(path, sandbox()).is_file()
+}
+
+fn which_in(program: &Path, path: Option<&OsStr>, sandbox: Sandbox) -> Option<PathBuf> {
+    let exists = |candidate: &Path| host::visible_path(candidate, sandbox).is_file();
     if program.components().count() > 1 {
-        return program.is_file().then(|| program.to_owned());
+        return exists(program).then(|| program.to_owned());
     }
-    std::env::split_paths(&std::env::var_os("PATH")?)
+    std::env::split_paths(path?)
         .map(|dir| dir.join(program))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| exists(candidate))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn which_searches_the_given_path() {
+        let dir = std::env::temp_dir().join(format!("process-which-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("tool"), "").unwrap();
+        let path = std::env::join_paths(["/nonexistent", dir.to_str().unwrap()]).unwrap();
+        assert_eq!(
+            which_in(Path::new("tool"), Some(&path), Sandbox::None),
+            Some(dir.join("tool"))
+        );
+        assert_eq!(
+            which_in(Path::new("missing"), Some(&path), Sandbox::None),
+            None
+        );
+        assert_eq!(
+            which_in(&dir.join("tool"), None, Sandbox::None),
+            Some(dir.join("tool"))
+        );
+        // In a Flatpak a host /usr path is looked up under /run/host, which
+        // does not exist here; a home path is shared.
+        assert_eq!(
+            which_in(Path::new("/usr/bin/env"), None, Sandbox::Flatpak),
+            None
+        );
+        assert_eq!(
+            which_in(&dir.join("tool"), None, Sandbox::Flatpak),
+            Some(dir.join("tool"))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

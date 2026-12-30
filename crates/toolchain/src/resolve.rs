@@ -56,7 +56,7 @@ impl ToolDirs {
             .then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.cache/tools"))
             .and_then(|dir| dir.canonicalize().ok());
         let user = dirs::data_dir().map(|dir| dir.join("intelicraft").join("tools"));
-        Self::new(dev, user, std::env::var_os("PATH"))
+        Self::new(dev, user, process::search_path())
     }
 
     /// The development tools root, when there is one.
@@ -99,15 +99,16 @@ impl ToolDirs {
     }
 }
 
-/// `name` on the process's `PATH`. Blocking.
+/// `name` on the `PATH` children search (the login shell's when read).
+/// Blocking.
 pub fn find_on_path(name: &str) -> Option<PathBuf> {
-    find_in(&std::env::var_os("PATH")?, name)
+    find_in(&process::search_path()?, name)
 }
 
 fn find_in(path: &OsString, name: &str) -> Option<PathBuf> {
     std::env::split_paths(path).find_map(|dir| {
         let candidate = dir.join(name);
-        if candidate.is_file() {
+        if process::is_host_file(&candidate) {
             return Some(candidate);
         }
         let exe = candidate.with_extension("exe");

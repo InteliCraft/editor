@@ -837,10 +837,11 @@ pub fn executable_exists(command: &Path, root: &Path) -> bool {
     if command.components().count() > 1 {
         return root.join(command).is_file();
     }
-    std::env::var_os("PATH").is_some_and(|path| {
+    process::search_path().is_some_and(|path| {
         std::env::split_paths(&path).any(|dir| {
             let candidate = dir.join(command);
-            candidate.is_file() || (cfg!(windows) && candidate.with_extension("exe").is_file())
+            process::is_host_file(&candidate)
+                || (cfg!(windows) && candidate.with_extension("exe").is_file())
         })
     })
 }

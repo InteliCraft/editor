@@ -1,9 +1,6 @@
 //! JavaScript runtimes and discovery of project-local or pinned compilers.
 
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::path::{Path, PathBuf};
 
 use crate::{pinned::Tool, resolve::ToolDirs};
 
@@ -75,8 +72,9 @@ pub fn interpreters(dirs: &ToolDirs) -> Vec<Interpreter> {
         .into_iter()
         .filter_map(|runtime| {
             let path = runtime.find(dirs)?;
-            let version = Command::new(&path)
+            let version = process::Spec::new(&path)
                 .arg("--version")
+                .std_command()
                 .output()
                 .ok()
                 .filter(|out| out.status.success())

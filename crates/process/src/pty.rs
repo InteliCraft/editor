@@ -75,15 +75,16 @@ impl Pty {
         let pair = native_pty_system()
             .openpty(size.raw())
             .context("failed to open a pty")?;
-        let mut command = CommandBuilder::new(&spec.program);
-        command.args(&spec.args);
-        for key in &spec.env_remove {
+        let run = spec.invocation(crate::host::Kind::Pty);
+        let mut command = CommandBuilder::new(&run.program);
+        command.args(&run.args);
+        for key in &run.env_remove {
             command.env_remove(key);
         }
-        for (key, value) in &spec.env {
+        for (key, value) in &run.env {
             command.env(key, value);
         }
-        if let Some(cwd) = &spec.cwd {
+        if let Some(cwd) = &run.cwd {
             command.cwd(cwd);
         }
         let mut child = pair

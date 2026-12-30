@@ -40,6 +40,7 @@ project = { path = "../project" }
 run = { path = "../run" }
 search = { path = "../search" }
 settings = { path = "../settings" }
+process = { path = "../process" }
 terminal = { path = "../terminal" }
 toolchain = { path = "../toolchain", features = ["dap"] }
 vcs = { path = "../vcs" }

@@ -26,3 +26,10 @@ incremental = false
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
+
+# Release packages (AppImage, Flatpak): `cargo build --profile dist`.
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = true

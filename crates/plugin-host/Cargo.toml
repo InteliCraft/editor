@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 actions = { path = "../actions" }
+process = { path = "../process" }
 plugin-manifest = { path = "../plugin-manifest" }
 gpui-kit.workspace = true
 anyhow.workspace = true

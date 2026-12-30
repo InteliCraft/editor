@@ -71,8 +71,10 @@ impl DesktopShortcuts {
                 let read = GNOME_SCHEMAS
                     .iter()
                     .filter_map(|schema| {
-                        std::process::Command::new("gsettings")
+                        // The host's settings, also from inside a Flatpak.
+                        process::Spec::new("gsettings")
                             .args(["list-recursively", schema])
+                            .std_command()
                             .output()
                             .ok()
                             .filter(|output| output.status.success())

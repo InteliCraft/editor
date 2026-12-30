@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Intelicraft
+GenericName=Integrated Development Environment
+Comment=An IDE in the style of IntelliJ IDEA's New UI, built in Rust
+Exec=intelicraft %F
+Icon=dev.intelicraft.Intelicraft
+Terminal=false
+Categories=Development;IDE;TextEditor;
+Keywords=IDE;editor;code;programming;rust;
+MimeType=text/plain;inode/directory;
+StartupNotify=true
+StartupWMClass=dev.intelicraft.Intelicraft

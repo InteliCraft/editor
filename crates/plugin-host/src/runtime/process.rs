@@ -3,7 +3,7 @@
 use std::{
     io::{Read, Write},
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     time::{Duration, Instant},
 };
 
@@ -24,9 +24,14 @@ pub(crate) fn run(
     stdin: Option<Vec<u8>>,
     timeout: Duration,
 ) -> Result<ProcessOutput, HostError> {
-    let mut builder = Command::new(command);
+    // Started like every other child: login variables, and on the host
+    // inside a Flatpak.
+    let mut spec = ::process::Spec::new(command).args(args);
+    if let Some(cwd) = cwd {
+        spec = spec.cwd(cwd);
+    }
+    let mut builder = spec.std_command();
     builder
-        .args(args)
         .stdin(if stdin.is_some() {
             Stdio::piped()
         } else {
@@ -34,9 +39,6 @@ pub(crate) fn run(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(cwd) = cwd {
-        builder.current_dir(cwd);
-    }
     let mut child = builder.spawn().map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => HostError::NotFound(command.to_owned()),
         _ => HostError::Failed(format!("cannot start `{command}`: {error}")),

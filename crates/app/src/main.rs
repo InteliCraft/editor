@@ -84,6 +84,12 @@ fn main() {
         }
     };
 
+    // Started from the desktop menu (or in a Flatpak), the shell rc files'
+    // PATH is missing: read it from the login shell while the window opens.
+    if process::login_env_wanted(std::io::IsTerminal::is_terminal(&std::io::stdin())) {
+        process::start_login_env_capture();
+    }
+
     let mut options = AppOptions::for_user();
     let from_env = std::env::var_os("INTELICRAFT_PLUGINS_DEV");
     let env_dirs = from_env

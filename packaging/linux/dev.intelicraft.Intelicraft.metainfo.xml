@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.intelicraft.Intelicraft</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <name>Intelicraft</name>
+  <summary>An IDE in the style of IntelliJ IDEA's New UI, built in Rust</summary>
+  <developer id="dev.intelicraft">
+    <name>Intelicraft contributors</name>
+  </developer>
+  <description>
+    <p>
+      Intelicraft re-implements the look and workflow of IntelliJ IDEA's New UI
+      (the Islands themes) as a native Rust application.
+    </p>
+    <ul>
+      <li>Code insight through language servers: completion, diagnostics, quick fixes, navigation</li>
+      <li>Project and structure views, Search Everywhere, Find in Files</li>
+      <li>Git: commit, log, diff, blame and conflict resolution</li>
+      <li>A terminal, run configurations and a debugger</li>
+      <li>WebAssembly plugins from the Intelicraft marketplace</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">dev.intelicraft.Intelicraft.desktop</launchable>
+  <provides>
+    <binary>intelicraft</binary>
+  </provides>
+  <url type="homepage">https://intelicraft.dev</url>
+  <url type="bugtracker">https://github.com/InteliCraft/editor/issues</url>
+  <url type="vcs-browser">https://github.com/InteliCraft/editor</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>The main window in Islands Dark, with the terminal open</caption>
+      <image>https://raw.githubusercontent.com/InteliCraft/editor/main/docs/showcase-terminal-dark.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The main window in Islands Light</caption>
+      <image>https://raw.githubusercontent.com/InteliCraft/editor/main/docs/showcase-terminal-light.png</image>
+    </screenshot>
+  </screenshots>
+  <branding>
+    <color type="primary" scheme_preference="light">#d2eaff</color>
+    <color type="primary" scheme_preference="dark">#1856dc</color>
+  </branding>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-31">
+      <description>
+        <p>The first packaged release, as an AppImage and a Flatpak.</p>
+      </description>
+    </release>
+  </releases>
+</component>
