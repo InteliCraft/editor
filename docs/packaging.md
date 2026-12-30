@@ -102,8 +102,14 @@ The live site is the only copy, so no git history piles up. Pages caches
 everything for 10 minutes, so a release can take that long to reach
 `flatpak update`.
 
-**Signing:** the commits and summary are signed with the GPG key whose
-public half is `packaging/flatpak/intelicraft.gpg`. The private key is the
+**Signing:** the commits and summary are signed with the GPG key
+`D153A29129D560334E57974B94BE3E5B56141B1F`, whose public half is
+`packaging/flatpak/intelicraft.gpg`. The private key exists only as the
 `FLATPAK_GPG_PRIVATE_KEY` secret of the `flatpak-pages` environment, which
-only `v*` tags may use; an offline copy is kept by the maintainer. Losing it
-means users must re-add the remote with a new key.
+only `v*` tags may use; there is no other copy. To replace it: make a new
+key, set the secret, commit the new public key, and publish. Users then
+update the remote's key once:
+
+```sh
+flatpak remote-modify --user --gpg-import=intelicraft.gpg intelicraft
+```
