@@ -26,6 +26,9 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// The variables taken from the login shell: where toolchains live.
 const ADOPTED: &[&str] = &[
     "PATH",
+    // The user's shell, for the terminal: inside a Flatpak `$SHELL` is the
+    // sandbox's `/bin/sh`.
+    "SHELL",
     "CARGO_HOME",
     "RUSTUP_HOME",
     "RUSTUP_TOOLCHAIN",
@@ -97,12 +100,13 @@ pub fn host_env() -> &'static [(OsString, OsString)] {
 fn capture(sandbox: Sandbox, shell: Option<&str>) -> Result<Vec<(OsString, OsString)>, String> {
     let script = format!(
         "s=\"${{SHELL:-$(getent passwd \"$(id -un)\" 2>/dev/null | cut -d: -f7)}}\"; \
-         exec \"${{s:-/bin/sh}}\" -l -i -c 'printf %s {MARKER}; env -0'"
+         s=\"${{s:-/bin/sh}}\"; export SHELL=\"$s\"; \
+         exec \"$s\" -l -i -c 'printf %s {MARKER}; env -0'"
     );
     let mut command = match sandbox {
         Sandbox::None => Command::new("sh"),
         Sandbox::Flatpak => {
-            let mut command = Command::new("flatpak-spawn");
+            let mut command = Command::new(crate::host::FLATPAK_SPAWN);
             command.args(["--host", "--watch-bus", "sh"]);
             if let Some(shell) = shell {
                 command.arg(format!("--env=SHELL={shell}"));

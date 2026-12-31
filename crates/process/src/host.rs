@@ -34,6 +34,12 @@ fn detect(flatpak_info: &Path) -> Sandbox {
     }
 }
 
+/// From the Flatpak runtime. By full path, because the child's `PATH` is the
+/// host's.
+pub(crate) const FLATPAK_SPAWN: &str = "/usr/bin/flatpak-spawn";
+/// Bundled by the manifest (`packaging/flatpak/`).
+pub(crate) const HOST_SPAWN: &str = "/app/bin/host-spawn";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Piped,
@@ -110,7 +116,7 @@ pub(crate) fn invocation(
             args.push(spec.program.clone().into_os_string());
             args.extend(spec.args.iter().cloned());
             Invocation {
-                program: "flatpak-spawn".into(),
+                program: FLATPAK_SPAWN.into(),
                 args,
                 ..Invocation::default()
             }
@@ -142,7 +148,7 @@ pub(crate) fn invocation(
             args.push(spec.program.clone().into_os_string());
             args.extend(spec.args.iter().cloned());
             Invocation {
-                program: "host-spawn".into(),
+                program: HOST_SPAWN.into(),
                 args,
                 env,
                 ..Invocation::default()
@@ -221,7 +227,7 @@ mod tests {
     #[test]
     fn in_flatpak_piped_children_run_through_flatpak_spawn() {
         let run = invocation(&spec(), Kind::Piped, Sandbox::Flatpak, &host_env(), &[]);
-        assert_eq!(run.program, PathBuf::from("flatpak-spawn"));
+        assert_eq!(run.program, PathBuf::from("/usr/bin/flatpak-spawn"));
         assert_eq!(
             run.args,
             [
@@ -244,7 +250,7 @@ mod tests {
     #[test]
     fn in_flatpak_pty_children_run_through_host_spawn() {
         let run = invocation(&spec(), Kind::Pty, Sandbox::Flatpak, &host_env(), &[]);
-        assert_eq!(run.program, PathBuf::from("host-spawn"));
+        assert_eq!(run.program, PathBuf::from("/app/bin/host-spawn"));
         assert_eq!(
             run.args,
             [

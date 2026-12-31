@@ -114,9 +114,14 @@ pub fn set_default_shell(shell: impl Into<PathBuf>, cx: &mut App) {
     cx.set_global(ShellOverride(shell.into()));
 }
 
+/// The login shell's `$SHELL` (the host's, inside a Flatpak), else
 /// `$SHELL`, or `/bin/sh`.
 pub fn default_shell() -> PathBuf {
-    std::env::var_os("SHELL")
+    process::host_env()
+        .iter()
+        .find(|(key, _)| key == "SHELL")
+        .map(|(_, value)| value.clone())
+        .or_else(|| std::env::var_os("SHELL"))
         .filter(|shell| !shell.is_empty())
         .map_or_else(|| PathBuf::from("/bin/sh"), PathBuf::from)
 }
