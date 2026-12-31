@@ -185,7 +185,7 @@ impl SettingsDialog {
         };
         let version = labelled(
             "settings-app-version",
-            format!("Current version: Intelicraft {}", env!("CARGO_PKG_VERSION")),
+            format!("Current version: Intelicraft {}", self_update::VERSION),
         );
         let (Some(updater), Some(pending)) = (app_updater(cx), self.pending_updates) else {
             let source = match process::sandbox() {

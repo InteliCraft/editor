@@ -37,7 +37,7 @@ pub(crate) fn start(cx: &mut App) {
     let Some(file) = self_update::appimage() else {
         return;
     };
-    let Some(config) = Config::for_user(file, env!("CARGO_PKG_VERSION")) else {
+    let Some(config) = Config::for_user(file, self_update::VERSION) else {
         return;
     };
     let config = config

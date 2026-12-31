@@ -158,7 +158,7 @@ pub fn about_text() -> String {
     format!(
         "{PRODUCT_NAME} {}\n\nA Rust re-implementation of IntelliJ IDEA Community's New UI, built \
          on GPUI Kit.\n\nLicensed under the MIT or Apache-2.0 licence.",
-        env!("CARGO_PKG_VERSION")
+        self_update::VERSION
     )
 }
 

@@ -27,6 +27,15 @@ pub use release::{Asset, RELEASES, Release, ReleaseError, is_update};
 pub use settle::{NO_SETTLE, settle};
 pub use updater::{Config, MANIFEST_URL, NO_UPDATES, UPDATES, UpdateState, Updater};
 
+/// The version Intelicraft says it is: the release's, such as `0.1.0-rc.1`,
+/// when the release workflow sets `INTELICRAFT_VERSION`, else the crate's.
+/// The updater compares releases with it, and a new AppImage's `--version`
+/// must print it.
+pub const VERSION: &str = match option_env!("INTELICRAFT_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 /// The application id: the desktop file's and the icon's name.
 pub const APP_ID: &str = "dev.intelicraft.Intelicraft";
 

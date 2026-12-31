@@ -66,6 +66,11 @@ across updates, which AppImageUpdate's new-file-per-version scheme would
 break. Settling is skipped with `INTELICRAFT_NO_SETTLE=1`, update checks
 with `INTELICRAFT_NO_UPDATES=1`.
 
+The release build reports the release's version, `INTELICRAFT_VERSION`
+(such as `0.1.0-rc.1`), rather than the crate's. GitHub's
+`releases/latest` never points at a pre-release, so a release candidate
+updates itself only to the next final release, not to another candidate.
+
 **Trying an update locally:** `INTELICRAFT_UPDATES=<url of a latest.json>`
 points the updater elsewhere; the manifest must still be signed, and only a
 loopback URL (`http://127.0.0.1:…`) may also serve the download. To sign
@@ -95,7 +100,10 @@ on the host:
   `--env`/`--unset-env`;
 - the terminal through the bundled
   [host-spawn](https://github.com/1player/host-spawn), which gives the host
-  shell a real controlling terminal (job control, resizing).
+  shell a real controlling terminal (job control, resizing). The terminal
+  runs the host user's shell, the login shell's `SHELL`, since `$SHELL`
+  inside the sandbox is its `/bin/sh`. The pty belongs to the sandbox, so
+  `tty` in it prints "ttyname error".
 
 The manifest grants `--talk-name=org.freedesktop.Flatpak` for that, and
 `--filesystem=host` so that paths mean the same on both sides: home, `/opt`,

@@ -72,7 +72,7 @@ fn handle(phase: &mut Phase, request: &Value) -> Option<Value> {
         "initialize" if *phase == Phase::Initial => {
             *phase = Phase::Negotiating;
             json!({"protocolVersion":VERSION, "capabilities":{"tools":{}},
-                "serverInfo":{"name":"intelicraft","version":env!("CARGO_PKG_VERSION")}})
+                "serverInfo":{"name":"intelicraft","version":self_update::VERSION}})
         }
         "ping" => json!({}),
         _ if *phase != Phase::Ready => return Some(error(id, -32002, "Initialize first")),

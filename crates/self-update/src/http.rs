@@ -58,7 +58,7 @@ impl Http {
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_recv_response(Some(RESPONSE_TIMEOUT))
             .timeout_per_read(Some(READ_TIMEOUT))
-            .user_agent(concat!("Intelicraft/", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!("Intelicraft/{}", crate::VERSION))
             .build();
         ureq::Agent::new_with_config(config)
             .get(url)

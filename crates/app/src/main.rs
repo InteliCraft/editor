@@ -79,7 +79,7 @@ fn main() {
             return;
         }
         Ok(Command::Version) => {
-            println!("intelicraft {}", env!("CARGO_PKG_VERSION"));
+            println!("intelicraft {}", self_update::VERSION);
             return;
         }
         Err(error) => {
@@ -91,8 +91,7 @@ fn main() {
     // A freshly downloaded AppImage moves to ~/Applications and goes on as
     // that copy; this only returns when there was nothing to do, or when
     // it could not be done.
-    if let Err(error) = self_update::settle(env!("CARGO_PKG_VERSION"), std::env::args_os().skip(1))
-    {
+    if let Err(error) = self_update::settle(self_update::VERSION, std::env::args_os().skip(1)) {
         eprintln!("intelicraft: staying where it was started: {error:#}");
     }
 

@@ -64,6 +64,9 @@ jobs:
           key: appimage-${{ hashFiles('xtask/src/appimage.rs') }}
       - run: cargo xtask setup-zig
       - run: cargo build --profile dist -p intelicraft
+        env:
+          # What --version, About and the updater report (self_update::VERSION).
+          INTELICRAFT_VERSION: ${{ steps.version.outputs.version }}
       - run: cargo xtask appimage --binary target/dist/intelicraft --out dist --version "${{ steps.version.outputs.version }}"
       - uses: actions/upload-artifact@v4
         with:
