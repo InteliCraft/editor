@@ -176,7 +176,7 @@ items = [
 name = "Distribution"
 items = [
   { name = "CI: tests, clippy, deny, visual diff", status = "done", weight = 2 },
-  { name = "Linux packages (AppImage, Flatpak)", status = "planned", milestone = "later", weight = 2 },
+  { name = "Linux packages (AppImage, Flatpak)", status = "done", weight = 2 },
   { name = "Windows and macOS builds", status = "planned", milestone = "later", weight = 3 },
-  { name = "Auto-update", status = "planned", milestone = "later" },
+  { name = "Auto-update (AppImage, Flatpak; not Windows or macOS yet)", status = "partial" },
 ]

@@ -49,8 +49,8 @@ what it stands for.
 | Settings | 11 | 4 | 0 | 2 | 76% |
 | Plugins | 21 | 0 | 0 | 0 | 100% |
 | Marketplace | 11 | 0 | 0 | 1 | 92% |
-| Distribution | 2 | 0 | 0 | 6 | 25% |
-| **All** | 146 | 17 | 0 | 31 | 80% |
+| Distribution | 4 | 1 | 0 | 3 | 56% |
+| **All** | 148 | 18 | 0 | 28 | 81% |
 <!-- progress:end -->
 
 The map and table come from [`docs/progress.toml`](docs/progress.toml), a
@@ -74,6 +74,7 @@ host downloads, per-command permissions and an editable Settings › Keymap.
 
 - [Architecture](docs/architecture.md)
 - [Editing and recovery](docs/editing.md)
+- [Packaging](docs/packaging.md): the AppImage, the Flatpak and releases
 - [Writing plugins](docs/plugins.md), and publishing them to the marketplace
 - [Marketplace API](docs/marketplace-api.md): the contract between the
   editor, [the server](https://github.com/InteliCraft/marketplace),
@@ -93,6 +94,20 @@ host downloads, per-command permissions and an editable Settings › Keymap.
 | [actions](https://github.com/InteliCraft/actions) | `InteliCraft/actions/publish`, which builds, attests and lists a plugin release |
 | [official-plugins](https://github.com/InteliCraft/official-plugins) | Official language and theme plugins |
 | [hello-toolwindow](https://github.com/InteliCraft/hello-toolwindow) | A sample plugin |
+
+## Install
+
+On Linux, as a Flatpak, updated with `flatpak update`:
+
+```sh
+flatpak install --user https://flatpak.intelicraft.dev/dev.intelicraft.Intelicraft.flatpakref
+```
+
+Or as an AppImage from the [latest release](https://github.com/InteliCraft/editor/releases/latest):
+on first start it moves into `~/Applications`, adds itself to the app menu
+and from then on updates itself. See
+[Packaging](docs/packaging.md) for how both are made, and why the Flatpak
+runs your tools on the host.
 
 ## Building
 

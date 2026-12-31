@@ -1,18 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="438" viewBox="0 0 880 438" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
 <rect width="880" height="438" rx="6" fill="#0d1117"/>
-<text x="16" y="34" font-size="20" font-weight="600" fill="#e6edf3">Intelicraft: 79.6% done</text>
-<text x="864" y="33" font-size="13" fill="#8b949e" text-anchor="end">163 of 194 work units done or partial · 31 planned</text>
+<text x="16" y="34" font-size="20" font-weight="600" fill="#e6edf3">Intelicraft: 80.9% done</text>
+<text x="864" y="33" font-size="13" fill="#8b949e" text-anchor="end">166 of 194 work units done or partial · 28 planned</text>
 <g><title>All work, by status</title>
-<rect x="16.00" y="48" width="638.19" height="10" fill="#2ea043"/>
-<rect x="654.19" y="48" width="74.31" height="10" fill="#d29922"/>
-<rect x="728.49" y="48" width="135.51" height="10" fill="#6e7681" fill-opacity="0.45"/>
+<rect x="16.00" y="48" width="646.93" height="10" fill="#2ea043"/>
+<rect x="662.93" y="48" width="78.68" height="10" fill="#d29922"/>
+<rect x="741.61" y="48" width="122.39" height="10" fill="#6e7681" fill-opacity="0.45"/>
 </g>
 <rect x="16" y="72" width="14" height="14" rx="2" fill="#2ea043"/>
-<text x="35" y="83" font-size="12" fill="#8b949e">Done (146)</text>
+<text x="35" y="83" font-size="12" fill="#8b949e">Done (148)</text>
 <rect x="114" y="72" width="14" height="14" rx="2" fill="#d29922"/>
-<text x="133" y="83" font-size="12" fill="#8b949e">Partial (17)</text>
+<text x="133" y="83" font-size="12" fill="#8b949e">Partial (18)</text>
 <rect x="224.5" y="72.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
-<text x="243" y="83" font-size="12" fill="#8b949e">Planned: later (31)</text>
+<text x="243" y="83" font-size="12" fill="#8b949e">Planned: later (28)</text>
 <text x="16" y="115" font-size="13" fill="#e6edf3">Look and shell</text>
 <text x="214" y="115" font-size="12" fill="#8b949e" text-anchor="end">82%</text>
 <g><title>Islands Dark and Light, imported from IntelliJ data: done</title>
@@ -416,21 +416,21 @@
 <rect x="413.5" y="368.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
 </g>
 <text x="16" y="403" font-size="13" fill="#e6edf3">Distribution</text>
-<text x="214" y="403" font-size="12" fill="#8b949e" text-anchor="end">25%</text>
+<text x="214" y="403" font-size="12" fill="#8b949e" text-anchor="end">56%</text>
 <g><title>CI: tests, clippy, deny, visual diff: done</title>
 <rect x="226" y="392" width="14" height="14" rx="2" fill="#2ea043"/>
 <rect x="243" y="392" width="14" height="14" rx="2" fill="#2ea043"/>
 </g>
-<g><title>Linux packages (AppImage, Flatpak): planned, later</title>
-<rect x="260.5" y="392.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
-<rect x="277.5" y="392.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
+<g><title>Linux packages (AppImage, Flatpak): done</title>
+<rect x="260" y="392" width="14" height="14" rx="2" fill="#2ea043"/>
+<rect x="277" y="392" width="14" height="14" rx="2" fill="#2ea043"/>
+</g>
+<g><title>Auto-update (AppImage, Flatpak; not Windows or macOS yet): partial</title>
+<rect x="294" y="392" width="14" height="14" rx="2" fill="#d29922"/>
 </g>
 <g><title>Windows and macOS builds: planned, later</title>
-<rect x="294.5" y="392.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
 <rect x="311.5" y="392.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
 <rect x="328.5" y="392.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
-</g>
-<g><title>Auto-update: planned, later</title>
 <rect x="345.5" y="392.5" width="13" height="13" rx="2" fill="#6e7681" fill-opacity="0.18" stroke="#6e7681" stroke-width="1"/>
 </g>
 <text x="864" y="426" font-size="11" fill="#8b949e" text-anchor="end">Generated from docs/progress.toml by cargo xtask progress</text>
