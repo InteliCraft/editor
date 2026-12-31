@@ -76,6 +76,11 @@ pub fn run(root: &Path, args: Vec<String>) -> Result<()> {
             ),
         }
     }
+    // appimagetool runs inside `out`, so relative paths would point
+    // elsewhere there.
+    let cwd = env::current_dir()?;
+    let (binary, out) = (cwd.join(binary), cwd.join(out));
+    fs::create_dir_all(&out)?;
     if !binary.is_file() {
         println!("building the dist binary");
         run_command(
