@@ -46,6 +46,7 @@ pub fn settle(version: &str, args: impl IntoIterator<Item = OsString>) -> Result
     else {
         return Ok(());
     };
+    crate::files::close_inherited_on_exec();
     // Only returns when it fails.
     let error = Command::new(&place)
         .args(args)

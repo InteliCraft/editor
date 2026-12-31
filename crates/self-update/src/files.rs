@@ -14,6 +14,31 @@ use anyhow::{Context as _, Result, bail};
 use crate::NO_LAUNCHER;
 use crate::settle::NO_SETTLE;
 
+/// Marks every descriptor above stderr close-on-exec. The AppImage runtime
+/// hands its child a keep-alive pipe and its own file without that flag, and
+/// keeps its mount (and the replaced file) until every holder exits; an
+/// AppImage started from here would otherwise hold them for its whole life.
+/// Called just before this process starts or becomes another AppImage.
+pub(crate) fn close_inherited_on_exec() {
+    let Ok(entries) = fs::read_dir("/proc/self/fd") else {
+        return;
+    };
+    let fds: Vec<std::os::fd::RawFd> = entries
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .filter(|fd| *fd > 2)
+        .collect();
+    for fd in fds {
+        // SAFETY: borrowed for two fcntl calls only. The number came from
+        // /proc/self/fd; if it was closed since (read_dir's own one is), the
+        // calls fail with EBADF, and if it was reused, marking it
+        // close-on-exec is what every descriptor here should be anyway.
+        let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
+        if let Ok(flags) = rustix::io::fcntl_getfd(fd) {
+            let _ = rustix::io::fcntl_setfd(fd, flags | rustix::io::FdFlags::CLOEXEC);
+        }
+    }
+}
+
 /// What `--version` prints before the version.
 const VERSION_PREFIX: &str = "intelicraft ";
 
@@ -197,5 +222,15 @@ mod tests {
         assert!(!write_if_changed(&text, b"a").unwrap());
         assert!(write_if_changed(&text, b"b").unwrap());
         assert_eq!(fs::read(&text).unwrap(), b"b");
+    }
+
+    #[test]
+    fn inherited_descriptors_are_closed_on_exec() {
+        use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
+        let file = tempfile::tempfile().unwrap();
+        fcntl_setfd(&file, FdFlags::empty()).unwrap();
+        assert!(!fcntl_getfd(&file).unwrap().contains(FdFlags::CLOEXEC));
+        close_inherited_on_exec();
+        assert!(fcntl_getfd(&file).unwrap().contains(FdFlags::CLOEXEC));
     }
 }

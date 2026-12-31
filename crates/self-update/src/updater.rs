@@ -541,6 +541,7 @@ impl Updater {
 
     fn start(&self) -> Result<()> {
         let config = &self.0.config;
+        crate::files::close_inherited_on_exec();
         Command::new(&config.file)
             .args(&config.start_args)
             .env(NO_LAUNCHER.0, NO_LAUNCHER.1)

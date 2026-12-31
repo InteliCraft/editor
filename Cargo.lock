@@ -8715,6 +8715,7 @@ dependencies = [
  "dirs 6.0.0",
  "ed25519-dalek",
  "log",
+ "rustix",
  "semver",
  "serde",
  "serde_json",

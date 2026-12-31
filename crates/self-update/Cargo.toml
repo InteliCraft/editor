@@ -20,6 +20,8 @@ dirs = "6"
 # The signature of latest.json, as the marketplace index's.
 ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }
 log = "0.4"
+# fcntl, to keep the AppImage runtime's descriptors from a started copy.
+rustix = { version = "1", default-features = false, features = ["std"] }
 semver = "1"
 sha2 = "0.10"
 # The client the plugin marketplace already has in the tree.
